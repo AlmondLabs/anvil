@@ -55,7 +55,18 @@ import {
 } from "./context-pack.ts";
 import { completeTab, streamTabCompletion } from "./tab-engine.ts";
 import { predictNextEdit, runCmdKEdit } from "./edit-engine.ts";
-import { runCritiqueChatWithMcp } from "./chat-engine.ts";
+import {
+  compactPostChat,
+  getPostChatUsage,
+  resetPostChat,
+  runCritiqueChatWithMcp,
+} from "./chat-engine.ts";
+import { ChatHarnessManager } from "./chat-store.ts";
+import { AnvilCredentialStore } from "./credentials.ts";
+import { acquireDaemonLock } from "./lock.ts";
+import { createAnvilModels, registerCustomAnvilProviders } from "./pi-models.ts";
+import { AnvilProviders, deviceIdIn } from "./providers.ts";
+import type { MutableModels } from "@earendil-works/pi-ai";
 import type {
   ClearSecretsInput,
   CmdKRequest,
@@ -429,35 +440,51 @@ function mergeOverrideSettings(
   override?: Partial<WorkspaceSettings>,
 ): WorkspaceSettings {
   if (!override) return resolved;
-  const mergeCfg = (kind: keyof WorkspaceSettings["providerConfigs"]) => {
-    const incoming = override.providerConfigs?.[kind];
-    if (!incoming) return resolved.providerConfigs[kind];
-    return {
-      ...resolved.providerConfigs[kind],
-      ...incoming,
-      apiKey:
-        typeof incoming.apiKey === "string" && incoming.apiKey.trim().length > 0
-          ? incoming.apiKey.trim()
-          : resolved.providerConfigs[kind].apiKey,
+  const providerConfigs: WorkspaceSettings["providerConfigs"] = {};
+  const allKeys = new Set([
+    ...Object.keys(resolved.providerConfigs),
+    ...Object.keys(override.providerConfigs ?? {}),
+  ]);
+  for (const kind of allKeys) {
+    const base = resolved.providerConfigs[kind] ?? {
+      baseUrl: "",
+      model: "",
+      apiKey: "",
     };
-  };
-  const providerConfigs = {
-    anthropic: mergeCfg("anthropic"),
-    "openai-compatible": mergeCfg("openai-compatible"),
-    gemini: mergeCfg("gemini"),
-    "mlx-local": mergeCfg("mlx-local"),
-  };
+    const incoming = override.providerConfigs?.[kind];
+    providerConfigs[kind] = incoming
+      ? {
+          ...base,
+          ...incoming,
+          apiKey:
+            typeof incoming.apiKey === "string" && incoming.apiKey.trim().length > 0
+              ? incoming.apiKey.trim()
+              : base.apiKey,
+        }
+      : { ...base };
+  }
   const inlineModel = override.inlineModel
     ? {
         provider: override.inlineModel.provider,
         model:
           override.inlineModel.model?.trim() ||
-          providerConfigs[override.inlineModel.provider].model,
+          providerConfigs[override.inlineModel.provider]?.model ||
+          resolved.inlineModel.model,
+        ...(override.inlineModel.thinkingLevel
+          ? { thinkingLevel: override.inlineModel.thinkingLevel }
+          : resolved.inlineModel.thinkingLevel
+            ? { thinkingLevel: resolved.inlineModel.thinkingLevel }
+            : {}),
       }
     : override.activeProvider
       ? {
           provider: override.activeProvider,
-          model: providerConfigs[override.activeProvider].model,
+          model:
+            providerConfigs[override.activeProvider]?.model ||
+            resolved.inlineModel.model,
+          ...(resolved.inlineModel.thinkingLevel
+            ? { thinkingLevel: resolved.inlineModel.thinkingLevel }
+            : {}),
         }
       : resolved.inlineModel;
   const editorialModel = override.editorialModel
@@ -465,7 +492,13 @@ function mergeOverrideSettings(
         provider: override.editorialModel.provider,
         model:
           override.editorialModel.model?.trim() ||
-          providerConfigs[override.editorialModel.provider].model,
+          providerConfigs[override.editorialModel.provider]?.model ||
+          resolved.editorialModel.model,
+        ...(override.editorialModel.thinkingLevel
+          ? { thinkingLevel: override.editorialModel.thinkingLevel }
+          : resolved.editorialModel.thinkingLevel
+            ? { thinkingLevel: resolved.editorialModel.thinkingLevel }
+            : {}),
       }
     : resolved.editorialModel;
   return {
@@ -491,6 +524,15 @@ function mergeOverrideSettings(
   };
 }
 
+function postChatSqlitePath(dataDir: string, postId: string): string {
+  return path.join(
+    dataDir,
+    "posts",
+    path.basename(postId).replace(/[^a-zA-Z0-9._-]/g, ""),
+    "pi-durable.sqlite",
+  );
+}
+
 export function createAnvilServer(options?: AnvilServerOptions): http.Server {
   const dataDir = options?.dataDir ?? defaultDataDir();
   const authToken = options?.authToken ?? (process.env.ANVIL_DAEMON_TOKEN || undefined);
@@ -503,6 +545,43 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       secretsPromise = createKeychainSecrets();
     }
     return secretsPromise;
+  };
+
+  let piRuntimePromise: Promise<{
+    credentials: AnvilCredentialStore;
+    models: MutableModels;
+    providers: AnvilProviders;
+  }> | null = null;
+
+  const getPiRuntime = () => {
+    if (!piRuntimePromise) {
+      piRuntimePromise = (async () => {
+        const secrets = await getSecrets();
+        const { resolved } = await loadSettingsWithSecrets(dataDir, secrets);
+        const credentials = new AnvilCredentialStore(secrets);
+        const models = createAnvilModels({ credentials, settings: resolved });
+        const providers = new AnvilProviders({
+          models: () => models,
+          credentials,
+          deviceId: deviceIdIn(path.join(dataDir, "device-id")),
+        });
+        return { credentials, models, providers };
+      })();
+    }
+    return piRuntimePromise;
+  };
+
+  const harnessManager = new ChatHarnessManager(() => {
+    if (!piRuntimePromise) {
+      throw new Error("Pi models runtime is not initialized yet.");
+    }
+    return cachedModels!;
+  });
+  let cachedModels: MutableModels | null = null;
+  const ensureModels = async () => {
+    const rt = await getPiRuntime();
+    cachedModels = rt.models;
+    return rt;
   };
 
   const mcpManager =
@@ -625,6 +704,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           sendJson(res, 200, { project });
           return;
         }
+        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const combined = notes
           .map((n) => `## ${n.title}\n${n.markdown}`)
@@ -634,6 +714,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           sourceLabel: `${notes.length} project research note(s)`,
           rawText: combined,
           settings: resolved,
+          models: rt.models,
         });
         const nextPack = upsertProjectResearchDigest(project.contextPack, digest);
         const updated = saveProjectContextPack(dataDir, projectId, nextPack);
@@ -766,6 +847,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           return;
         }
         if (method === "DELETE") {
+          await harnessManager.closePost(postId);
           const ok = deletePost(dataDir, postId);
           sendJson(res, ok ? 200 : 404, { ok });
           return;
@@ -913,6 +995,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           role: "user",
           content: body.content ?? "",
         });
+        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         let projectContext:
           | {
@@ -945,14 +1028,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const writeSse = openSse(res);
         writeSse({ type: "user_message", userMessage });
 
-        const storageDir = path.join(
-          dataDir,
-          "posts",
-          path.basename(postId).replace(/[^a-zA-Z0-9._-]/g, ""),
-          "pi-durable",
-        );
+        const storageFile = postChatSqlitePath(dataDir, postId);
 
         let replyContent = "";
+        let replyThinking: string | undefined;
+        let replyModel: string | undefined;
+        let replyUsage: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["usage"];
         let proposedEdits: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedEdits"] = [];
         let proposedResearchUpdates: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedResearchUpdates"] = [];
         let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
@@ -960,6 +1041,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         try {
           const result = await runCritiqueChatWithMcp({
             settings: resolved,
+            postId,
             postTitle: post.meta.title,
             postType: post.meta.postType,
             markdown: post.markdown,
@@ -969,11 +1051,21 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             userContent: userMessage.content,
             mcpManager,
             mcpServers: resolved.mcpServers,
-            storageDir,
+            models: rt.models,
+            harnessManager,
+            storageFile,
+            readDraftAssetPath: (filename) => readAssetPath(dataDir, postId, filename),
+            readSiblingDraft: (draftId) => {
+              const sib = getPost(dataDir, draftId);
+              return sib ? { title: sib.meta.title, markdown: sib.markdown } : null;
+            },
             onEvent: (event) => writeSse(event),
             signal: controller.signal,
           });
           replyContent = result.content;
+          replyThinking = result.thinking;
+          replyModel = result.model;
+          replyUsage = result.usage;
           proposedEdits = result.proposedEdits;
           proposedResearchUpdates = result.proposedResearchUpdates;
           proposedToolCalls = result.proposedToolCalls;
@@ -984,6 +1076,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const assistantMessage = appendChatMessage(dataDir, postId, {
           role: "assistant",
           content: replyContent,
+          ...(replyThinking ? { thinking: replyThinking } : {}),
+          ...(replyModel ? { model: replyModel } : {}),
+          ...(replyUsage ? { usage: replyUsage } : {}),
           proposedEdits,
           proposedResearchUpdates,
           proposedToolCalls,
@@ -991,6 +1086,71 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         });
         writeSse({ type: "done", userMessage, assistantMessage });
         res.end();
+        return;
+      }
+
+      const chatCompactMatch = pathname.match(/^\/api\/posts\/([^/]+)\/chat\/compact$/);
+      if (chatCompactMatch && method === "POST") {
+        const postId = decodeURIComponent(chatCompactMatch[1]);
+        const post = getPost(dataDir, postId);
+        if (!post) {
+          sendJson(res, 404, { error: "Post not found" });
+          return;
+        }
+        await ensureModels();
+        const body = await readJsonBody<{ instructions?: string }>(req).catch(() => ({
+          instructions: undefined,
+        }));
+        const result = await compactPostChat(
+          harnessManager,
+          postId,
+          postChatSqlitePath(dataDir, postId),
+          body.instructions,
+        );
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const chatResetMatch = pathname.match(/^\/api\/posts\/([^/]+)\/chat\/reset$/);
+      if (chatResetMatch && method === "POST") {
+        const postId = decodeURIComponent(chatResetMatch[1]);
+        const post = getPost(dataDir, postId);
+        if (!post) {
+          sendJson(res, 404, { error: "Post not found" });
+          return;
+        }
+        await ensureModels();
+        const body = await readJsonBody<{ handoff?: string }>(req).catch(() => ({
+          handoff: undefined,
+        }));
+        await resetPostChat(
+          harnessManager,
+          postId,
+          postChatSqlitePath(dataDir, postId),
+          body.handoff,
+        );
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      const chatUsageMatch = pathname.match(/^\/api\/posts\/([^/]+)\/chat\/usage$/);
+      if (chatUsageMatch && method === "GET") {
+        const postId = decodeURIComponent(chatUsageMatch[1]);
+        const post = getPost(dataDir, postId);
+        if (!post) {
+          sendJson(res, 404, { error: "Post not found" });
+          return;
+        }
+        const rt = await ensureModels();
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const usage = await getPostChatUsage(
+          harnessManager,
+          postId,
+          postChatSqlitePath(dataDir, postId),
+          resolved,
+          rt.models,
+        );
+        sendJson(res, 200, usage);
         return;
       }
 
@@ -1007,6 +1167,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           role: "user",
           content: body.content ?? "",
         });
+        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         let projectContext:
           | {
@@ -1039,6 +1200,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           "pi-durable",
         );
         let replyContent = "";
+        let replyThinking: string | undefined;
+        let replyModel: string | undefined;
+        let replyUsage: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["usage"];
         let proposedEdits: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedEdits"] = [];
         let proposedResearchUpdates: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedResearchUpdates"] = [];
         let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
@@ -1046,6 +1210,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         try {
           const result = await runCritiqueChatWithMcp({
             settings: resolved,
+            postId,
             postTitle: post.meta.title,
             postType: post.meta.postType,
             markdown: post.markdown,
@@ -1055,9 +1220,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             userContent: userMessage.content,
             mcpManager,
             mcpServers: resolved.mcpServers,
+            models: rt.models,
             storageDir,
+            readDraftAssetPath: (filename) => readAssetPath(dataDir, postId, filename),
+            readSiblingDraft: (draftId) => {
+              const sib = getPost(dataDir, draftId);
+              return sib ? { title: sib.meta.title, markdown: sib.markdown } : null;
+            },
           });
           replyContent = result.content;
+          replyThinking = result.thinking;
+          replyModel = result.model;
+          replyUsage = result.usage;
           proposedEdits = result.proposedEdits;
           proposedResearchUpdates = result.proposedResearchUpdates;
           proposedToolCalls = result.proposedToolCalls;
@@ -1068,6 +1242,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const assistantMessage = appendChatMessage(dataDir, postId, {
           role: "assistant",
           content: replyContent,
+          ...(replyThinking ? { thinking: replyThinking } : {}),
+          ...(replyModel ? { model: replyModel } : {}),
+          ...(replyUsage ? { usage: replyUsage } : {}),
           proposedEdits,
           proposedResearchUpdates,
           proposedToolCalls,
@@ -1110,21 +1287,30 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           sendJson(res, 404, { error: "Post not found" });
           return;
         }
+        const body = await readJsonBody<{ decision: "approve" | "reject" }>(req);
+        if (body.decision !== "approve" && body.decision !== "reject") {
+          sendJson(res, 400, { error: "decision must be 'approve' or 'reject'" });
+          return;
+        }
+        // Live parked tool call inside running pi-durable Harness: wake and continue turn.
+        const liveResolved = harnessManager.resolveApproval(
+          callId,
+          body.decision === "approve",
+        );
+        if (liveResolved) {
+          sendJson(res, 200, { ok: true, live: true, chatMessages: post.chatMessages });
+          return;
+        }
         const call = findChatToolCall(dataDir, postId, callId);
         if (!call) {
           sendJson(res, 404, { error: "Tool call proposal not found" });
           return;
         }
-        const body = await readJsonBody<{ decision: "approve" | "reject" }>(req);
         if (body.decision === "reject") {
           const chatMessages = updateChatProposalStatus(dataDir, postId, callId, {
             status: "rejected",
           });
           sendJson(res, 200, { chatMessages: chatMessages ?? post.chatMessages });
-          return;
-        }
-        if (body.decision !== "approve") {
-          sendJson(res, 400, { error: "decision must be 'approve' or 'reject'" });
           return;
         }
 
@@ -1185,6 +1371,153 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         return;
       }
 
+      // -----------------------------------------------------------------
+      // Pi-native Providers & Model Catalog API
+      // -----------------------------------------------------------------
+      if (pathname === "/api/providers" && method === "GET") {
+        const rt = await ensureModels();
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const providers = await rt.providers.list(resolved);
+        sendJson(res, 200, { providers });
+        return;
+      }
+
+      if (pathname === "/api/models" && method === "GET") {
+        const rt = await ensureModels();
+        const configuredOnly = parsedUrl.searchParams.get("configuredOnly") === "1";
+        const provider = parsedUrl.searchParams.get("provider") ?? undefined;
+        const models = await rt.providers.listModels({ configuredOnly, provider });
+        sendJson(res, 200, { models });
+        return;
+      }
+
+      if (pathname === "/api/providers/refresh" && method === "POST") {
+        const rt = await ensureModels();
+        const body = await readJsonBody<{ providerId?: string }>(req).catch(() => ({
+          providerId: undefined,
+        }));
+        const { errors } = await rt.providers.refresh(body.providerId);
+        const models = await rt.providers.listModels();
+        sendJson(res, 200, { models, errors });
+        return;
+      }
+
+      const providerConnectMatch = pathname.match(/^\/api\/providers\/([^/]+)\/connect$/);
+      if (providerConnectMatch && method === "POST") {
+        const providerId = decodeURIComponent(providerConnectMatch[1]);
+        const rt = await ensureModels();
+        const body = await readJsonBody<{
+          apiKey?: string;
+          baseUrl?: string;
+          model?: string;
+          verify?: boolean;
+        }>(req);
+
+        const secrets = await getSecrets();
+        const currentBundle = await loadSettingsWithSecrets(dataDir, secrets);
+        const patch: Partial<WorkspaceSettings> = {};
+        if (typeof body.baseUrl === "string" && body.baseUrl.trim()) {
+          const prevCfg = currentBundle.resolved.providerConfigs[providerId] ?? {
+            baseUrl: "",
+            model: "",
+            apiKey: "",
+          };
+          patch.providerConfigs = {
+            ...currentBundle.publicSettings.providerConfigs,
+            [providerId]: {
+              ...prevCfg,
+              apiKey: "",
+              baseUrl: body.baseUrl.trim(),
+              ...(typeof body.model === "string" && body.model.trim()
+                ? { model: body.model.trim() }
+                : {}),
+            },
+          };
+          patch.customEndpoints = {
+            ...currentBundle.resolved.customEndpoints,
+            [providerId]: {
+              baseUrl: body.baseUrl.trim(),
+              ...(typeof body.model === "string" && body.model.trim()
+                ? { model: body.model.trim() }
+                : {}),
+            },
+          };
+        }
+
+        if (Object.keys(patch).length > 0) {
+          const updated = await saveSettingsWithSecrets(dataDir, secrets, patch);
+          registerCustomAnvilProviders(rt.models, updated.resolved);
+        }
+
+        if (typeof body.apiKey === "string" && body.apiKey.trim()) {
+          await rt.providers.connectKey(providerId, body.apiKey, {
+            verify: body.verify,
+          });
+        } else if (providerId === "mlx-local") {
+          await rt.providers.refresh(providerId).catch(() => {});
+        }
+
+        const nextBundle = await loadSettingsWithSecrets(dataDir, secrets);
+        const providers = await rt.providers.list(nextBundle.resolved);
+        const models = await rt.providers.listModels();
+        sendJson(res, 200, {
+          provider: providers.find((p) => p.id === providerId) ?? null,
+          providers,
+          models,
+          settings: nextBundle.publicSettings,
+          secretStatus: nextBundle.secretStatus,
+        });
+        return;
+      }
+
+      const providerDisconnectMatch = pathname.match(/^\/api\/providers\/([^/]+)\/disconnect$/);
+      if (providerDisconnectMatch && method === "POST") {
+        const providerId = decodeURIComponent(providerDisconnectMatch[1]);
+        const rt = await ensureModels();
+        await rt.providers.disconnect(providerId);
+        const nextBundle = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const providers = await rt.providers.list(nextBundle.resolved);
+        const models = await rt.providers.listModels();
+        sendJson(res, 200, {
+          providers,
+          models,
+          secretStatus: nextBundle.secretStatus,
+        });
+        return;
+      }
+
+      const providerSignInMatch = pathname.match(/^\/api\/providers\/([^/]+)\/signin$/);
+      if (providerSignInMatch && method === "POST") {
+        const providerId = decodeURIComponent(providerSignInMatch[1]);
+        const rt = await ensureModels();
+        const result = await rt.providers.signIn(providerId);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const providerFinishMatch = pathname.match(/^\/api\/providers\/([^/]+)\/signin\/finish$/);
+      if (providerFinishMatch && method === "POST") {
+        const providerId = decodeURIComponent(providerFinishMatch[1]);
+        const rt = await ensureModels();
+        const body = await readJsonBody<{ code: string }>(req);
+        rt.providers.finishSignIn(providerId, body.code ?? "");
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      const providerStatusMatch = pathname.match(/^\/api\/providers\/([^/]+)\/signin\/status$/);
+      if (providerStatusMatch && method === "GET") {
+        const providerId = decodeURIComponent(providerStatusMatch[1]);
+        const rt = await ensureModels();
+        const signIn = rt.providers.getSignInStatus(providerId);
+        const check = await rt.models.checkAuth(providerId).catch(() => undefined);
+        sendJson(res, 200, {
+          ...signIn,
+          connected: Boolean(check),
+        });
+        return;
+      }
+
       if (pathname === "/api/settings" && method === "GET") {
         const bundle = await loadSettingsWithSecrets(dataDir, await getSecrets());
         sendJson(res, 200, {
@@ -1205,6 +1538,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           settingsPatch,
           clearSecrets,
         );
+        const rt = await ensureModels();
+        rt.credentials.invalidate();
+        registerCustomAnvilProviders(rt.models, bundle.resolved);
         await mcpManager.syncServers(bundle.resolved.mcpServers);
         sendJson(res, 200, {
           settings: bundle.publicSettings,
@@ -1227,6 +1563,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             }
           }
         }
+        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const effectiveSettings =
           body.postId === "__playground__" && body.overrideSettings
@@ -1243,6 +1580,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             effectiveSettings,
             (suggestion) => writeSse({ type: "delta", suggestion }),
             controller.signal,
+            rt.models,
           );
           writeSse({ type: "done", ...result });
         } catch (err) {
@@ -1272,6 +1610,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             }
           }
         }
+        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const effectiveSettings =
           body.postId === "__playground__" && body.overrideSettings
@@ -1281,7 +1620,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
         });
-        const result = await completeTab(body, effectiveSettings, controller.signal);
+        const result = await completeTab(
+          body,
+          effectiveSettings,
+          controller.signal,
+          rt.models,
+        );
         sendJson(res, 200, result);
         return;
       }
@@ -1298,12 +1642,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             }
           }
         }
+        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const controller = new AbortController();
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
         });
-        const result = await predictNextEdit(body, resolved, controller.signal);
+        const result = await predictNextEdit(
+          body,
+          resolved,
+          controller.signal,
+          rt.models,
+        );
         sendJson(res, 200, result);
         return;
       }
@@ -1320,12 +1670,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             }
           }
         }
+        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const controller = new AbortController();
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
         });
-        const result = await runCmdKEdit(body, resolved, controller.signal);
+        const result = await runCmdKEdit(
+          body,
+          resolved,
+          controller.signal,
+          rt.models,
+        );
         sendJson(res, 200, result);
         return;
       }
@@ -1376,6 +1732,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
   });
 
   server.on("close", () => {
+    void harnessManager.closeAll();
     void mcpManager.closeAll();
   });
 
@@ -1388,6 +1745,11 @@ const isMain =
 
 if (isMain) {
   const dataDir = defaultDataDir();
+  const lock = acquireDaemonLock(path.join(dataDir, "daemon.lock"));
+  if ("heldBy" in lock) {
+    console.error(`Anvil daemon is already running (pid ${lock.heldBy}) for ${dataDir}`);
+    process.exit(3);
+  }
   ensureStarterPost(dataDir);
   const port = Number(process.env.ANVIL_PORT ?? 42424);
   const server = createAnvilServer({ dataDir });
@@ -1397,8 +1759,14 @@ if (isMain) {
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref?.();
+    server.close(() => {
+      lock.release();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      lock.release();
+      process.exit(0);
+    }, 2000).unref?.();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

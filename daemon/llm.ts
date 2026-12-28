@@ -1,14 +1,18 @@
+import type { Context, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type {
   ModelSlotRole,
+  ReasoningEffort,
   TabProviderKind,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import { normalizeProviderId, resolvePiModel } from "./pi-models.ts";
 
 export interface ResolvedModelConfig {
   provider: TabProviderKind;
   model: string;
   baseUrl: string;
   apiKey: string;
+  thinkingLevel?: ReasoningEffort;
 }
 
 export interface LlmSystemBlock {
@@ -23,15 +27,26 @@ export interface LlmRequestOptions {
   temperature: number;
   stopSequences?: string[];
   signal?: AbortSignal;
+  models?: Models;
+  thinkingLevel?: ReasoningEffort;
 }
 
 export type LlmStreamEvent =
   | { type: "delta"; text: string }
-  | { type: "usage"; cachedInputTokens?: number };
+  | {
+      type: "usage";
+      cachedInputTokens?: number;
+      inputTokens?: number;
+      outputTokens?: number;
+      costUsd?: number;
+    };
 
 export interface LlmCompleteResult {
   text: string;
   cachedInputTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
 }
 
 export function resolveModelSlot(
@@ -41,17 +56,36 @@ export function resolveModelSlot(
   const slot =
     role === "inline" ? settings.inlineModel : settings.editorialModel;
   const provider = slot?.provider ?? settings.activeProvider;
-  const cfg = settings.providerConfigs[provider];
+  const cfg = settings.providerConfigs[provider] ??
+    settings.providerConfigs[normalizeProviderId(provider)];
   return {
     provider,
-    model: slot?.model?.trim() || cfg.model,
-    baseUrl: cfg.baseUrl,
-    apiKey: cfg.apiKey ?? "",
+    model: slot?.model?.trim() || cfg?.model || "",
+    baseUrl: cfg?.baseUrl ?? "",
+    apiKey: cfg?.apiKey ?? "",
+    thinkingLevel: slot?.thinkingLevel,
   };
 }
 
 export function hasSlotCredentials(cfg: ResolvedModelConfig): boolean {
   return cfg.provider === "mlx-local" || cfg.apiKey.trim().length > 0;
+}
+
+export async function hasSlotCredentialsAsync(
+  cfg: ResolvedModelConfig,
+  models?: Models,
+): Promise<boolean> {
+  if (cfg.provider === "mlx-local") return true;
+  if (models) {
+    const targetId = models.getProvider(cfg.provider)
+      ? cfg.provider
+      : normalizeProviderId(cfg.provider);
+    if (models.getProvider(targetId)) {
+      const check = await models.checkAuth(targetId).catch(() => undefined);
+      if (check) return true;
+    }
+  }
+  return cfg.apiKey.trim().length > 0;
 }
 
 async function* parseSseStream(
@@ -344,15 +378,78 @@ async function* streamGemini(
   }
 }
 
+async function* streamViaPiModels(
+  cfg: ResolvedModelConfig,
+  opts: LlmRequestOptions,
+): AsyncGenerator<LlmStreamEvent> {
+  const models = opts.models!;
+  const model = resolvePiModel(models, cfg.provider, cfg.model);
+  if (!model) {
+    throw new Error(`Unknown model or provider: ${cfg.provider}/${cfg.model}`);
+  }
+  const systemPrompt = opts.systemBlocks
+    .map((b) => b.text)
+    .filter(Boolean)
+    .join("\n\n");
+  const context: Context = {
+    ...(systemPrompt ? { systemPrompt } : {}),
+    messages: [
+      {
+        role: "user",
+        content: opts.user,
+        timestamp: Date.now(),
+      },
+    ],
+  };
+
+  const supportsTemp =
+    (model.compat as { supportsTemperature?: boolean } | undefined)
+      ?.supportsTemperature !== false;
+  const effort = opts.thinkingLevel ?? cfg.thinkingLevel;
+  const streamOpts: SimpleStreamOptions = {
+    maxTokens: opts.maxTokens,
+    ...(supportsTemp ? { temperature: opts.temperature } : {}),
+    cacheRetention: "short",
+    ...(effort && effort !== "off" && model.reasoning
+      ? { reasoning: effort }
+      : {}),
+    signal: opts.signal,
+  };
+
+  const stream = models.streamSimple(model, context, streamOpts);
+  for await (const ev of stream) {
+    if (ev.type === "text_delta" && ev.delta) {
+      yield { type: "delta", text: ev.delta };
+    } else if (ev.type === "done") {
+      const usage = ev.message.usage;
+      if (usage) {
+        yield {
+          type: "usage",
+          cachedInputTokens: usage.cacheRead,
+          inputTokens: usage.input,
+          outputTokens: usage.output,
+          costUsd: usage.cost?.total,
+        };
+      }
+    } else if (ev.type === "error") {
+      throw new Error(ev.error.errorMessage || "Model request failed.");
+    }
+  }
+}
+
 export async function* streamProviderText(
   cfg: ResolvedModelConfig,
   opts: LlmRequestOptions,
 ): AsyncGenerator<LlmStreamEvent> {
+  if (opts.models) {
+    yield* streamViaPiModels(cfg, opts);
+    return;
+  }
   if (cfg.provider === "anthropic") {
     yield* streamAnthropic(cfg, opts);
     return;
   }
-  if (cfg.provider === "gemini") {
+  if (cfg.provider === "gemini" || cfg.provider === "google") {
     yield* streamGemini(cfg, opts);
     return;
   }
@@ -365,12 +462,18 @@ export async function completeProviderText(
 ): Promise<LlmCompleteResult> {
   let text = "";
   let cachedInputTokens: number | undefined;
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let costUsd: number | undefined;
   for await (const ev of streamProviderText(cfg, opts)) {
     if (ev.type === "delta") {
       text += ev.text;
-    } else if (ev.type === "usage" && ev.cachedInputTokens !== undefined) {
-      cachedInputTokens = ev.cachedInputTokens;
+    } else if (ev.type === "usage") {
+      if (ev.cachedInputTokens !== undefined) cachedInputTokens = ev.cachedInputTokens;
+      if (ev.inputTokens !== undefined) inputTokens = ev.inputTokens;
+      if (ev.outputTokens !== undefined) outputTokens = ev.outputTokens;
+      if (ev.costUsd !== undefined) costUsd = ev.costUsd;
     }
   }
-  return { text, cachedInputTokens };
+  return { text, cachedInputTokens, inputTokens, outputTokens, costUsd };
 }

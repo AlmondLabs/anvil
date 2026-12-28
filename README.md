@@ -1,6 +1,6 @@
 # Anvil
 
-Mac-first hybrid local AI writing studio built on **Bun**, React 19, Vite, Tailwind v4, TipTap/ProseMirror, `@earendil-works/pi-durable`, `@earendil-works/pi-ai`, and Electron. Features streaming pause-triggered Tab autocomplete, block-settled Next-Edit jumps, `⌘K` inline diffs, independent Fast Inline & Editorial model slots, Projects with shared Research Notes & Context Packs, generic multi-server MCP integration (HTTP & stdio), durable streaming critique-first side chat with approval-gated write tools, macOS Keychain secret storage, and local append-only edit-trajectory capture.
+Mac-first hybrid local AI writing studio built on **Bun**, React 19, Vite, Tailwind v4, TipTap/ProseMirror, `streamdown`, `@earendil-works/pi-durable` (`1.12.0` + native `pi-images`), `@earendil-works/pi-ai` (`builtinModels` + Keychain OAuth/API keys), and Electron. Features streaming pause-triggered Tab autocomplete, block-settled Next-Edit jumps, `⌘K` inline diffs, independent Fast Inline & Editorial model slots across 40+ built-in providers + local MLX/Ollama/LM Studio, Projects with shared Research Notes & Context Packs, generic multi-server MCP integration (HTTP & stdio), long-lived SQLite `pi-durable` Editorial Chat with `beforeTool` parked approvals, thinking blocks, usage/cost readout, and workspace read tools, macOS Keychain secret storage, and local append-only edit-trajectory capture.
 
 See [docs/spec.md](docs/spec.md) for the full product and technical spec.
 

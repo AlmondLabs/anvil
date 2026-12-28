@@ -9,10 +9,12 @@ import {
   X,
 } from "lucide-react";
 import type {
+  CatalogModelInfo,
   ClearSecretsInput,
+  ConnectProviderInfo,
+  ModelSlot,
   PostType,
   SecretStatus,
-  TabProviderKind,
   WorkspaceSettings,
 } from "../../../shared/types.ts";
 import {
@@ -36,11 +38,19 @@ export type SettingsSection =
 interface SettingsModalProps {
   initialSettings: WorkspaceSettings;
   secretStatus: SecretStatus;
+  providers: ConnectProviderInfo[];
+  models: CatalogModelInfo[];
   initialSection?: SettingsSection;
   onSave: (
     next: WorkspaceSettings,
     clearSecrets?: ClearSecretsInput,
   ) => Promise<void>;
+  onProvidersChanged: (payload: {
+    providers: ConnectProviderInfo[];
+    models: CatalogModelInfo[];
+    settings?: WorkspaceSettings;
+  }) => void;
+  onRefreshCatalog: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -55,8 +65,12 @@ const SECTION_TITLES: Record<SettingsSection, string> = {
 export function SettingsModal({
   initialSettings,
   secretStatus,
+  providers,
+  models,
   initialSection = "providers",
   onSave,
+  onProvidersChanged,
+  onRefreshCatalog,
   onClose,
 }: SettingsModalProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -65,9 +79,6 @@ export function SettingsModal({
   );
   const [voiceTab, setVoiceTab] = useState<PostType>("long-form");
   const [saving, setSaving] = useState(false);
-  const [clearProviders, setClearProviders] = useState<Set<TabProviderKind>>(
-    () => new Set(),
-  );
   const [clearMcpIds, setClearMcpIds] = useState<Set<string>>(() => new Set());
   const [serverForm, setServerForm] = useState<ServerDraft | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -90,15 +101,10 @@ export function SettingsModal({
 
   const buildClearSecrets = (): ClearSecretsInput | undefined => {
     const clearSecrets: ClearSecretsInput = {};
-    if (clearProviders.size > 0) {
-      clearSecrets.providers = Array.from(clearProviders);
-    }
     if (clearMcpIds.size > 0) {
       clearSecrets.mcpServers = Array.from(clearMcpIds);
     }
-    return clearSecrets.providers || clearSecrets.mcpServers
-      ? clearSecrets
-      : undefined;
+    return clearSecrets.mcpServers ? clearSecrets : undefined;
   };
 
   const handleSave = async () => {
@@ -223,12 +229,11 @@ export function SettingsModal({
             {section === "providers" && (
               <ProvidersSection
                 draft={draft}
-                secretStatus={secretStatus}
-                clearProviders={clearProviders}
-                onUpdateSlot={(role, patch) =>
+                providers={providers}
+                models={models}
+                onUpdateSlot={(role, nextSlot: ModelSlot) =>
                   setDraft((prev) => {
                     const key = role === "inline" ? "inlineModel" : "editorialModel";
-                    const nextSlot = { ...prev[key], ...patch };
                     return {
                       ...prev,
                       [key]: nextSlot,
@@ -238,32 +243,17 @@ export function SettingsModal({
                     };
                   })
                 }
-                onUpdateProviderConfig={(kind, patch) => {
-                  if (typeof patch.apiKey === "string" && patch.apiKey.length > 0) {
-                    setClearProviders((prev) => {
-                      const next = new Set(prev);
-                      next.delete(kind);
-                      return next;
-                    });
+                onProvidersChanged={(payload) => {
+                  onProvidersChanged(payload);
+                  if (payload.settings) {
+                    setDraft((prev) => ({
+                      ...prev,
+                      providerConfigs: payload.settings!.providerConfigs,
+                      customEndpoints: payload.settings!.customEndpoints,
+                    }));
                   }
-                  setDraft((prev) => ({
-                    ...prev,
-                    providerConfigs: {
-                      ...prev.providerConfigs,
-                      [kind]: {
-                        ...prev.providerConfigs[kind],
-                        ...patch,
-                      },
-                    },
-                  }));
                 }}
-                onClearStoredKey={(kind) =>
-                  setClearProviders((prev) => {
-                    const next = new Set(prev);
-                    next.add(kind);
-                    return next;
-                  })
-                }
+                onRefreshCatalog={onRefreshCatalog}
               />
             )}
 

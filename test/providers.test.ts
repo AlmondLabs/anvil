@@ -1,0 +1,346 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import {
+  createModels,
+  createProvider,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
+import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
+import { runCritiqueChatWithMcp, type ChatStreamEvent } from "../daemon/chat-engine.ts";
+import { ChatHarnessManager } from "../daemon/chat-store.ts";
+import { AnvilCredentialStore } from "../daemon/credentials.ts";
+import { prepareDraftImage } from "../daemon/images.ts";
+import { completeProviderText } from "../daemon/llm.ts";
+import type { McpClientManager } from "../daemon/mcp-client.ts";
+import { createAnvilModels, resolvePiModel } from "../daemon/pi-models.ts";
+import { AnvilProviders, NO_SIGN_IN } from "../daemon/providers.ts";
+import { createMemorySecrets } from "../daemon/secrets.ts";
+
+let tempDir = "";
+
+beforeEach(() => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "anvil-providers-test-"));
+});
+
+afterEach(() => {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+describe("AnvilCredentialStore", () => {
+  it("supports arbitrary provider IDs, legacy plaintext keys, and gemini->google fallback", async () => {
+    const secrets = createMemorySecrets();
+    secrets.entries.set("provider:anthropic", "sk-legacy-plain");
+    secrets.entries.set("provider:gemini", "gem-legacy-key");
+
+    const store = new AnvilCredentialStore(secrets);
+    expect(await store.read("anthropic")).toEqual({
+      type: "api_key",
+      key: "sk-legacy-plain",
+    });
+    expect(await store.read("google")).toEqual({
+      type: "api_key",
+      key: "gem-legacy-key",
+    });
+
+    await store.modify("openrouter", async () => ({
+      type: "api_key",
+      key: "sk-or-123",
+    }));
+    const list = await store.list();
+    expect(list.some((c) => c.providerId === "openrouter")).toBe(true);
+    expect(list.some((c) => c.providerId === "anthropic")).toBe(true);
+
+    await store.delete("openrouter");
+    expect(await store.read("openrouter")).toBeUndefined();
+  });
+});
+
+describe("AnvilProviders & pi-ai catalog", () => {
+  it("lists built-in + custom providers, excludes Anthropic OAuth, and rolls back rejected keys", async () => {
+    const secrets = createMemorySecrets();
+    const credentials = new AnvilCredentialStore(secrets);
+    const models = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+
+    const providers = new AnvilProviders({ models, credentials });
+    const list = await providers.list(DEFAULT_SETTINGS);
+
+    const anthropic = list.find((p) => p.id === "anthropic");
+    expect(anthropic).toBeDefined();
+    expect(NO_SIGN_IN.has("anthropic")).toBe(true);
+    expect(anthropic?.authMethods.some((m) => m.id === "oauth")).toBe(false);
+
+    const mlx = list.find((p) => p.id === "mlx-local");
+    expect(mlx?.connected).toBe(true);
+    expect(mlx?.supportsBaseUrl).toBe(true);
+
+    const openai = list.find((p) => p.id === "openai");
+    expect(openai?.authMethods.some((m) => m.id === "oauth")).toBe(true);
+
+    const catalog = await providers.listModels({ provider: "anthropic" });
+    expect(catalog.length).toBeGreaterThan(0);
+    expect(catalog.some((m) => m.id === "claude-sonnet-4-6")).toBe(true);
+
+    // Legacy "gemini" alias resolves cleanly to pi-ai's "google" provider.
+    const gemModel = resolvePiModel(models, "gemini", "gemini-2.5-flash-lite");
+    expect(gemModel?.provider).toBe("google");
+
+    // Verify rollback on connectKey failure when a provider's refreshModels throws.
+    const failingModels = createModels({ credentials });
+    failingModels.setProvider(
+      createProvider({
+        id: "flaky",
+        name: "Flaky",
+        baseUrl: "http://127.0.0.1:1",
+        auth: {
+          apiKey: {
+            name: "Flaky key",
+            login: async () => ({ type: "api_key", key: "k" }),
+            resolve: async ({ credential }) =>
+              credential?.key ? { auth: { apiKey: credential.key } } : undefined,
+          },
+        },
+        models: [],
+        fetchModels: async () => {
+          throw new Error("401 Unauthorized");
+        },
+        api: {
+          stream: () => {
+            throw new Error("unused");
+          },
+          streamSimple: () => {
+            throw new Error("unused");
+          },
+        },
+      }),
+    );
+
+    const flakyProviders = new AnvilProviders({
+      models: failingModels,
+      credentials,
+    });
+    await expect(flakyProviders.connectKey("flaky", "bad-key")).rejects.toThrow(
+      /rejected the key/i,
+    );
+    expect(await credentials.read("flaky")).toBeUndefined();
+  });
+
+  it("routes llm.ts through pi-ai Models and returns token/cost usage", async () => {
+    const faux = fauxProvider({
+      provider: "faux-inline",
+      models: [{ id: "faux-fast" }],
+    });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([fauxAssistantMessage([fauxText("crisp line.")])]);
+
+    const res = await completeProviderText(
+      {
+        provider: "faux-inline",
+        model: "faux-fast",
+        baseUrl: "",
+        apiKey: "",
+      },
+      {
+        systemBlocks: [{ text: "sys" }],
+        user: "continue",
+        maxTokens: 32,
+        temperature: 0.2,
+        models,
+      },
+    );
+    expect(res.text).toBe("crisp line.");
+    expect(typeof res.outputTokens).toBe("number");
+  });
+});
+
+describe("Durable SQLite chat, parked approvals, workspace tools & pi-images", () => {
+  it("suspends inside beforeTool on non-read-only MCP calls and resumes with real tool output after approval", async () => {
+    const called: string[] = [];
+    const fakeMcp = {
+      discoverAllTools: async () => ({
+        tools: [
+          {
+            callName: "srv__mutate",
+            serverId: "srv",
+            serverName: "Srv",
+            toolName: "mutate",
+            description: "Write external item",
+            inputSchema: { type: "object", properties: { val: { type: "string" } } },
+            readOnly: false,
+          },
+        ],
+        byCallName: new Map([
+          [
+            "srv__mutate",
+            {
+              server: {
+                id: "srv",
+                name: "Srv",
+                enabled: true,
+                transport: "http" as const,
+                url: "http://127.0.0.1:49999/mcp",
+              },
+              toolName: "mutate",
+              readOnly: false,
+            },
+          ],
+        ]),
+      }),
+      callTool: async (_server: unknown, toolName: string, args: Record<string, unknown>) => {
+        called.push(`${toolName}:${String(args.val ?? "")}`);
+        return { text: `mutated:${String(args.val ?? "")}`, isError: false };
+      },
+    } as unknown as McpClientManager;
+
+    const faux = fauxProvider({
+      provider: "faux-chat",
+      models: [{ id: "faux-editor" }],
+    });
+    const models = createModels();
+    models.setProvider(faux.provider);
+
+    faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("srv__mutate", { val: "ok" }, { id: "tc-live-1" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Done — external write completed.")]),
+    ]);
+
+    const manager = new ChatHarnessManager(models);
+    const storageFile = path.join(tempDir, "post-live", "pi-durable.sqlite");
+    const events: ChatStreamEvent[] = [];
+
+    let approvalTriggered = false;
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      editorialModel: { provider: "faux-chat", model: "faux-editor" },
+      mcpServers: [
+        {
+          id: "srv",
+          name: "Srv",
+          enabled: true,
+          transport: "http" as const,
+          url: "http://127.0.0.1:49999/mcp",
+        },
+      ],
+    };
+
+    try {
+      const result = await runCritiqueChatWithMcp({
+        settings,
+        postId: "post-live",
+        postTitle: "Live Approval Essay",
+        postType: "long-form",
+        markdown: "Draft paragraph.",
+        contextPack: "",
+        history: [],
+        userContent: "Run mutate",
+        mcpManager: fakeMcp,
+        mcpServers: settings.mcpServers,
+        models,
+        harnessManager: manager,
+        storageFile,
+        modelsOverride: {
+          models,
+          modelRef: { provider: "faux-chat", modelId: "faux-editor" },
+        },
+        onEvent: (ev) => {
+          events.push(ev);
+          if (ev.type === "proposed_tool_call") {
+            approvalTriggered = true;
+            setTimeout(() => {
+              manager.resolveApproval(ev.call.id, true);
+            }, 15);
+          }
+        },
+      });
+
+      expect(approvalTriggered).toBe(true);
+      expect(called).toEqual(["mutate:ok"]);
+      expect(result.content).toContain("external write completed");
+      expect(result.proposedToolCalls[0]?.status).toBe("approved");
+      expect(events.some((e) => e.type === "tool_trace")).toBe(true);
+    } finally {
+      await manager.closeAll();
+    }
+  });
+
+  it("reads full sections of long (>12k char) drafts and searches project research via workspace tools", async () => {
+    const longDraft = Array.from(
+      { length: 120 },
+      (_, i) => `Paragraph ${i + 1}: ${"Detailed editorial analysis sentence. ".repeat(4)}`,
+    ).join("\n\n");
+    expect(longDraft.length).toBeGreaterThan(12_000);
+
+    const faux = fauxProvider({
+      provider: "faux-tools",
+      models: [{ id: "faux-editor" }],
+    });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("read_draft_sections", { fromBlock: 118, toBlock: 120 }, { id: "t1" }),
+          fauxToolCall("search_project_research", { query: "benchmark" }, { id: "t2" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Inspected ending paragraphs and research.")]),
+    ]);
+
+    const res = await runCritiqueChatWithMcp({
+      settings: DEFAULT_SETTINGS,
+      postTitle: "Long Essay",
+      postType: "long-form",
+      markdown: longDraft,
+      contextPack: "",
+      project: {
+        id: "proj-1",
+        name: "Project",
+        contextPack: "",
+        researchNotes: [
+          {
+            id: "note-1",
+            title: "Benchmarks",
+            markdown: "Our internal benchmark showed 2x faster turnaround.",
+            createdAt: "2026-12-28T00:00:00Z",
+            updatedAt: "2026-12-28T00:00:00Z",
+          },
+        ],
+        siblingDrafts: [],
+      },
+      history: [],
+      userContent: "Check the ending and search benchmark notes",
+      mcpManager: null,
+      mcpServers: [],
+      modelsOverride: {
+        models,
+        modelRef: { provider: "faux-tools", modelId: "faux-editor" },
+      },
+    });
+    expect(res.content).toContain("Inspected ending paragraphs");
+  });
+
+  it("fits draft images using pi-durable's native pi-images WASM pipeline", async () => {
+    // Minimal 1x1 transparent PNG
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const imgPath = path.join(tempDir, "pixel.png");
+    fs.writeFileSync(imgPath, Buffer.from(pngBase64, "base64"));
+
+    const prepared = await prepareDraftImage(imgPath);
+    expect("image" in prepared).toBe(true);
+    if ("image" in prepared) {
+      expect(prepared.image.type).toBe("image");
+      expect(prepared.image.mimeType).toBe("image/png");
+      expect(prepared.image.data.length).toBeGreaterThan(0);
+    }
+  });
+});

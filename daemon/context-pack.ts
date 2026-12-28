@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Models } from "@earendil-works/pi-ai";
 import type {
   ContextPackStaleStatus,
   McpServerConfig,
@@ -8,7 +9,7 @@ import type {
 import type { McpClientManager } from "./mcp-client.ts";
 import {
   completeProviderText,
-  hasSlotCredentials,
+  hasSlotCredentialsAsync,
   resolveModelSlot,
 } from "./llm.ts";
 
@@ -93,9 +94,10 @@ export async function distillSourceContent(input: {
   rawText: string;
   settings: WorkspaceSettings;
   signal?: AbortSignal;
+  models?: Models;
 }): Promise<string> {
   const cfg = resolveModelSlot(input.settings, "editorial");
-  if (hasSlotCredentials(cfg)) {
+  if (await hasSlotCredentialsAsync(cfg, input.models)) {
     const system = [
       "You distill research notes into a compact, cache-stable Context Pack for a human writer.",
       "Preserve exact statistics, dates, names, and verbatim quotes.",
@@ -118,6 +120,7 @@ export async function distillSourceContent(input: {
         maxTokens: 450,
         temperature: 0.1,
         signal: input.signal,
+        models: input.models,
       });
       const distilled = text.trim();
       if (distilled.length > 0) return distilled;

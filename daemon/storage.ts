@@ -958,24 +958,23 @@ export function readAssetPath(
 }
 
 function mergeSettings(raw: Partial<WorkspaceSettings>): WorkspaceSettings {
-  const providerConfigs = {
-    anthropic: {
-      ...DEFAULT_SETTINGS.providerConfigs.anthropic,
-      ...raw.providerConfigs?.anthropic,
-    },
-    "openai-compatible": {
-      ...DEFAULT_SETTINGS.providerConfigs["openai-compatible"],
-      ...raw.providerConfigs?.["openai-compatible"],
-    },
-    gemini: {
-      ...DEFAULT_SETTINGS.providerConfigs.gemini,
-      ...raw.providerConfigs?.gemini,
-    },
-    "mlx-local": {
-      ...DEFAULT_SETTINGS.providerConfigs["mlx-local"],
-      ...raw.providerConfigs?.["mlx-local"],
-    },
-  };
+  const providerConfigs: WorkspaceSettings["providerConfigs"] = {};
+  for (const [key, defCfg] of Object.entries(DEFAULT_SETTINGS.providerConfigs)) {
+    providerConfigs[key] = {
+      ...defCfg,
+      ...raw.providerConfigs?.[key],
+    };
+  }
+  if (raw.providerConfigs) {
+    for (const [key, cfg] of Object.entries(raw.providerConfigs)) {
+      if (!cfg) continue;
+      providerConfigs[key] = {
+        baseUrl: cfg.baseUrl ?? providerConfigs[key]?.baseUrl ?? "",
+        model: cfg.model ?? providerConfigs[key]?.model ?? "",
+        apiKey: cfg.apiKey ?? providerConfigs[key]?.apiKey ?? "",
+      };
+    }
+  }
 
   const legacyProvider = raw.activeProvider ?? DEFAULT_SETTINGS.activeProvider;
   const inlineProvider = raw.inlineModel?.provider ?? legacyProvider;
@@ -983,8 +982,13 @@ function mergeSettings(raw: Partial<WorkspaceSettings>): WorkspaceSettings {
     provider: inlineProvider,
     model:
       raw.inlineModel?.model?.trim() ||
-      providerConfigs[inlineProvider].model ||
+      providerConfigs[inlineProvider]?.model ||
       DEFAULT_SETTINGS.inlineModel.model,
+    ...(raw.inlineModel?.thinkingLevel
+      ? { thinkingLevel: raw.inlineModel.thinkingLevel }
+      : DEFAULT_SETTINGS.inlineModel.thinkingLevel
+        ? { thinkingLevel: DEFAULT_SETTINGS.inlineModel.thinkingLevel }
+        : {}),
   };
 
   const editorialProvider = raw.editorialModel?.provider
@@ -997,8 +1001,14 @@ function mergeSettings(raw: Partial<WorkspaceSettings>): WorkspaceSettings {
     model:
       raw.editorialModel?.model?.trim() ||
       (raw.activeProvider && !raw.editorialModel
-        ? providerConfigs[editorialProvider].model
+        ? providerConfigs[editorialProvider]?.model ||
+          DEFAULT_SETTINGS.editorialModel.model
         : DEFAULT_SETTINGS.editorialModel.model),
+    ...(raw.editorialModel?.thinkingLevel
+      ? { thinkingLevel: raw.editorialModel.thinkingLevel }
+      : DEFAULT_SETTINGS.editorialModel.thinkingLevel
+        ? { thinkingLevel: DEFAULT_SETTINGS.editorialModel.thinkingLevel }
+        : {}),
   };
 
   return {
@@ -1006,6 +1016,7 @@ function mergeSettings(raw: Partial<WorkspaceSettings>): WorkspaceSettings {
     inlineModel,
     editorialModel,
     providerConfigs,
+    ...(raw.customEndpoints ? { customEndpoints: raw.customEndpoints } : {}),
     coreTabPrompt:
       typeof raw.coreTabPrompt === "string"
         ? raw.coreTabPrompt
@@ -1046,24 +1057,16 @@ export function saveSettings(
 ): WorkspaceSettings {
   ensureDir(dataDir);
   const current = getSettings(dataDir);
-  const providerConfigs = {
-    anthropic: {
-      ...current.providerConfigs.anthropic,
-      ...next.providerConfigs?.anthropic,
-    },
-    "openai-compatible": {
-      ...current.providerConfigs["openai-compatible"],
-      ...next.providerConfigs?.["openai-compatible"],
-    },
-    gemini: {
-      ...current.providerConfigs.gemini,
-      ...next.providerConfigs?.gemini,
-    },
-    "mlx-local": {
-      ...current.providerConfigs["mlx-local"],
-      ...next.providerConfigs?.["mlx-local"],
-    },
-  };
+  const providerConfigs: WorkspaceSettings["providerConfigs"] = {};
+  const allKeys = new Set([
+    ...Object.keys(current.providerConfigs),
+    ...Object.keys(next.providerConfigs ?? {}),
+  ]);
+  for (const key of allKeys) {
+    const prev = current.providerConfigs[key] ?? { baseUrl: "", model: "", apiKey: "" };
+    const inc = next.providerConfigs?.[key];
+    providerConfigs[key] = inc ? { ...prev, ...inc } : { ...prev };
+  }
 
   // Preserve compatibility when legacy callers only patch `activeProvider`.
   const inlineModel = next.inlineModel
@@ -1071,12 +1074,23 @@ export function saveSettings(
         provider: next.inlineModel.provider,
         model:
           next.inlineModel.model?.trim() ||
-          providerConfigs[next.inlineModel.provider].model,
+          providerConfigs[next.inlineModel.provider]?.model ||
+          current.inlineModel.model,
+        ...(next.inlineModel.thinkingLevel
+          ? { thinkingLevel: next.inlineModel.thinkingLevel }
+          : current.inlineModel.thinkingLevel
+            ? { thinkingLevel: current.inlineModel.thinkingLevel }
+            : {}),
       }
     : next.activeProvider && next.activeProvider !== current.inlineModel.provider
       ? {
           provider: next.activeProvider,
-          model: providerConfigs[next.activeProvider].model,
+          model:
+            providerConfigs[next.activeProvider]?.model ||
+            current.inlineModel.model,
+          ...(current.inlineModel.thinkingLevel
+            ? { thinkingLevel: current.inlineModel.thinkingLevel }
+            : {}),
         }
       : current.inlineModel;
 
@@ -1085,9 +1099,19 @@ export function saveSettings(
         provider: next.editorialModel.provider,
         model:
           next.editorialModel.model?.trim() ||
-          providerConfigs[next.editorialModel.provider].model,
+          providerConfigs[next.editorialModel.provider]?.model ||
+          current.editorialModel.model,
+        ...(next.editorialModel.thinkingLevel
+          ? { thinkingLevel: next.editorialModel.thinkingLevel }
+          : current.editorialModel.thinkingLevel
+            ? { thinkingLevel: current.editorialModel.thinkingLevel }
+            : {}),
       }
     : current.editorialModel;
+
+  const customEndpoints = next.customEndpoints
+    ? { ...current.customEndpoints, ...next.customEndpoints }
+    : current.customEndpoints;
 
   const merged = mergeSettings({
     ...current,
@@ -1096,6 +1120,7 @@ export function saveSettings(
     inlineModel,
     editorialModel,
     providerConfigs,
+    ...(customEndpoints ? { customEndpoints } : {}),
     voiceProfiles: {
       "long-form": {
         ...current.voiceProfiles["long-form"],

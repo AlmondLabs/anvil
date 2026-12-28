@@ -44,16 +44,18 @@ export const DEFAULT_SETTINGS: WorkspaceSettings = {
   activeProvider: "anthropic",
   inlineModel: {
     provider: "anthropic",
-    model: "claude-3-5-haiku-latest",
+    model: "claude-haiku-4-5",
+    thinkingLevel: "off",
   },
   editorialModel: {
     provider: "anthropic",
-    model: "claude-sonnet-4-5",
+    model: "claude-sonnet-4-6",
+    thinkingLevel: "medium",
   },
   providerConfigs: {
     anthropic: {
       baseUrl: "https://api.anthropic.com/v1",
-      model: "claude-3-5-haiku-latest",
+      model: "claude-haiku-4-5",
       apiKey: "",
     },
     "openai-compatible": {

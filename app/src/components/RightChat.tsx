@@ -1,31 +1,130 @@
-import { useState } from "react";
+import { useState, type AnchorHTMLAttributes } from "react";
 import {
   ArrowUp,
   BookOpen,
+  Brain,
   Check,
+  ChevronDown,
+  ChevronRight,
   Eye,
   Layers,
+  Minimize2,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Square,
   Wrench,
   X,
 } from "lucide-react";
+import { Streamdown } from "streamdown";
 import type {
+  CatalogModelInfo,
   ChatMessage,
   ChatToolTrace,
+  ChatUsageInfo,
+  ConnectProviderInfo,
+  ModelSlot,
   ProposedEdit,
   ProposedResearchUpdate,
+  ProposedToolCall,
   ResearchUpdateAction,
 } from "../../../shared/types.ts";
+import { invokeDesktop, isDesktop } from "../desktop.ts";
+import { ModelPicker } from "./ModelPicker.tsx";
+
+function SafeChatLink({
+  href,
+  children,
+  title,
+  className,
+}: AnchorHTMLAttributes<HTMLAnchorElement>) {
+  if (!href) return <span className={className}>{children}</span>;
+  const isSafe =
+    href.startsWith("https://") ||
+    href.startsWith("http://") ||
+    href.startsWith("mailto:");
+  if (!isSafe) return <span className={className}>{children}</span>;
+  return (
+    <a
+      href={href}
+      title={title ?? href}
+      className={className}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => {
+        if (isDesktop()) {
+          e.preventDefault();
+          void invokeDesktop("open_url", { url: href });
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+const STREAMDOWN_COMPONENTS = { a: SafeChatLink };
+
+function ThinkingBlock({
+  thinking,
+  streaming = false,
+}: {
+  thinking: string;
+  streaming?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!thinking.trim()) return null;
+  return (
+    <div className="ml-5 rounded-[7px] border border-[rgba(55,53,47,0.08)] bg-[#f8f8f7]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1 text-left text-[11px] font-medium text-[#6f6e69] hover:text-[#37352f]"
+      >
+        {open ? (
+          <ChevronDown className="h-3 w-3 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0" />
+        )}
+        <Brain
+          className={`h-3 w-3 shrink-0 text-[#6e56cf] ${streaming ? "animate-pulse" : ""}`}
+        />
+        <span>{streaming ? "Thinking…" : "Thought process"}</span>
+      </button>
+      {open && (
+        <div className="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-[rgba(55,53,47,0.06)] px-2.5 py-1.5 font-mono text-[10.5px] leading-relaxed text-[#6f6e69]">
+          {thinking}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
 
 interface RightChatProps {
   messages: ChatMessage[];
   sending: boolean;
-  streamingReply?: { content: string; toolTraces: ChatToolTrace[] } | null;
+  streamingReply?: {
+    content: string;
+    thinking: string;
+    toolTraces: ChatToolTrace[];
+    proposedToolCalls: ProposedToolCall[];
+  } | null;
+  editorialModel: ModelSlot;
+  catalogModels: CatalogModelInfo[];
+  providers: ConnectProviderInfo[];
+  chatUsage?: ChatUsageInfo | null;
   projectName?: string;
   draftInput: string;
   onChangeDraftInput: (value: string) => void;
+  onChangeEditorialModel: (next: ModelSlot) => void;
+  onCompactChat?: () => void;
+  onResetChat?: () => void;
   onSend: (content: string) => void;
   onCancel?: () => void;
   onPreviewEdit: (edit: ProposedEdit) => boolean;
@@ -58,9 +157,16 @@ export function RightChat({
   messages,
   sending,
   streamingReply,
+  editorialModel,
+  catalogModels,
+  providers,
+  chatUsage,
   projectName,
   draftInput,
   onChangeDraftInput,
+  onChangeEditorialModel,
+  onCompactChat,
+  onResetChat,
   onSend,
   onCancel,
   onPreviewEdit,
@@ -118,11 +224,11 @@ export function RightChat({
 
   return (
     <aside className="flex h-full w-[336px] shrink-0 flex-col border-l border-[rgba(55,53,47,0.09)] bg-white">
-      <div className="anvil-drag flex h-11 shrink-0 items-center justify-between px-3.5">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="anvil-drag flex h-11 shrink-0 items-center justify-between gap-1 px-3">
+        <div className="flex min-w-0 items-center gap-1.5">
           <Sparkles className="h-4 w-4 shrink-0 text-[#6e56cf]" />
           <h2 className="truncate text-[13px] font-semibold text-[#37352f]">
-            Editorial Chat
+            Editorial
           </h2>
           {projectName && (
             <span className="truncate rounded-full bg-[#f7f6f3] px-1.5 py-0.5 text-[10px] font-medium text-[#6f6e69]">
@@ -130,14 +236,59 @@ export function RightChat({
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          title="Close panel (⌘⇧\)"
-          className="anvil-no-drag flex h-6 w-6 items-center justify-center rounded-[5px] text-[#9b9a97] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="anvil-no-drag flex shrink-0 items-center gap-0.5">
+          {onCompactChat && (
+            <button
+              type="button"
+              disabled={sending || messages.length === 0}
+              onClick={onCompactChat}
+              title="Compact thread context"
+              className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[#9b9a97] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f] disabled:opacity-40"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onResetChat && (
+            <button
+              type="button"
+              disabled={sending || messages.length === 0}
+              onClick={onResetChat}
+              title="Reset model context"
+              className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[#9b9a97] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f] disabled:opacity-40"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close panel (⌘⇧\)"
+            className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[#9b9a97] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between border-b border-[rgba(55,53,47,0.06)] px-3 pb-1.5">
+        <ModelPicker
+          compact
+          showEffort
+          align="left"
+          value={editorialModel}
+          models={catalogModels}
+          providers={providers}
+          onChange={onChangeEditorialModel}
+        />
+        {chatUsage && (chatUsage.inputTokens > 0 || chatUsage.outputTokens > 0) && (
+          <span
+            className="font-mono text-[10px] tabular-nums text-[#9b9a97]"
+            title={`Input: ${chatUsage.inputTokens} · Cache read: ${chatUsage.cacheReadTokens} · Output: ${chatUsage.outputTokens}`}
+          >
+            {formatCompactTokens(chatUsage.inputTokens + chatUsage.cacheReadTokens + chatUsage.outputTokens)} tok
+            {chatUsage.totalCostUsd > 0 ? ` · $${chatUsage.totalCostUsd.toFixed(3)}` : ""}
+          </span>
+        )}
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto px-4 pb-4 pt-2">
@@ -196,11 +347,15 @@ export function RightChat({
                 </div>
               )}
 
+              {msg.thinking && <ThinkingBlock thinking={msg.thinking} />}
+
               {msg.content && (
                 <div className="flex items-start gap-2">
                   <Sparkles className="mt-1 h-3.5 w-3.5 shrink-0 text-[#6e56cf]" />
-                  <div className="min-w-0 flex-1 whitespace-pre-wrap">
-                    {msg.content}
+                  <div className="anvil-chat-md min-w-0 flex-1">
+                    <Streamdown components={STREAMDOWN_COMPONENTS}>
+                      {msg.content}
+                    </Streamdown>
                   </div>
                 </div>
               )}
@@ -459,11 +614,71 @@ export function RightChat({
                 ))}
               </div>
             )}
+            {streamingReply?.thinking && (
+              <ThinkingBlock thinking={streamingReply.thinking} streaming />
+            )}
+            {streamingReply && streamingReply.proposedToolCalls.length > 0 && (
+              <div className="space-y-2 pl-5">
+                {streamingReply.proposedToolCalls.map((call) => {
+                  const status = call.status ?? "pending";
+                  return (
+                    <div
+                      key={call.id}
+                      className="rounded-[10px] border border-[rgba(203,145,47,0.3)] bg-[#fdfaf2] p-2.5 text-[12px]"
+                    >
+                      <div className="mb-1 flex items-center gap-1.5 text-[10.5px] font-medium text-[#8f6216]">
+                        <ShieldAlert className="h-3 w-3 shrink-0" />
+                        <span>Approval required · {call.serverName}</span>
+                      </div>
+                      <div className="font-mono text-[11px] font-medium text-[#37352f]">
+                        {call.toolName}
+                      </div>
+                      <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap rounded-[6px] border border-[rgba(55,53,47,0.08)] bg-white p-2 font-mono text-[10px] leading-snug text-[#37352f]">
+                        {JSON.stringify(call.arguments, null, 2)}
+                      </pre>
+                      {status === "pending" && (
+                        <div className="mt-2 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={resolvingToolId === call.id}
+                            onClick={() =>
+                              void handleToolDecision(call.id, "approve")
+                            }
+                            className="rounded-[6px] bg-[#2383e2] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1b6ec2] disabled:opacity-50"
+                          >
+                            {resolvingToolId === call.id
+                              ? "Approving…"
+                              : "Approve & Run"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingToolId === call.id}
+                            onClick={() =>
+                              void handleToolDecision(call.id, "reject")
+                            }
+                            className="rounded-[6px] px-2 py-1 text-[11px] text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                      {status !== "pending" && (
+                        <div className="mt-2 text-[10.5px] font-medium text-[#6f6e69]">
+                          {status === "approved" ? "Approved — continuing…" : "Rejected"}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <div className="flex items-start gap-2">
               <Sparkles className="mt-1 h-3.5 w-3.5 shrink-0 animate-pulse text-[#6e56cf]" />
               {streamingReply?.content ? (
-                <div className="min-w-0 flex-1 whitespace-pre-wrap">
-                  {streamingReply.content}
+                <div className="anvil-chat-md min-w-0 flex-1">
+                  <Streamdown components={STREAMDOWN_COMPONENTS} isAnimating>
+                    {streamingReply.content}
+                  </Streamdown>
                 </div>
               ) : (
                 <span className="text-[12.5px] text-[#9b9a97]">Thinking…</span>

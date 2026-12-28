@@ -1,12 +1,35 @@
-import { createModels, createProvider, type Model, type Models } from "@earendil-works/pi-ai";
+import {
+  createModels,
+  createProvider,
+  type Api,
+  type CredentialStore,
+  type Model,
+  type Models,
+  type ModelsStore,
+  type MutableModels,
+} from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
+import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+import type { WorkspaceSettings } from "../shared/types.ts";
 import type { ResolvedModelConfig } from "./llm.ts";
+
+let oauthRegistered = false;
+function ensureOAuthFlowsRegistered(): void {
+  if (oauthRegistered) return;
+  oauthRegistered = true;
+  registerBunOAuthFlows();
+}
 
 export interface PiModelsBundle {
   models: Models;
   modelRef: { provider: string; modelId: string };
+}
+
+export function normalizeProviderId(providerId: string): string {
+  return providerId === "gemini" ? "google" : providerId;
 }
 
 function normalizeAnthropicBaseUrl(raw: string): string {
@@ -15,10 +38,214 @@ function normalizeAnthropicBaseUrl(raw: string): string {
   return trimmed.endsWith("/v1") ? trimmed.slice(0, -3) : trimmed;
 }
 
+const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+function makeOpenAICompatModel(
+  providerId: string,
+  baseUrl: string,
+  id: string,
+): Model<"openai-completions"> {
+  return {
+    id,
+    name: id,
+    api: "openai-completions",
+    provider: providerId,
+    baseUrl,
+    reasoning: false,
+    input: ["text"],
+    cost: ZERO_COST,
+    contextWindow: 128_000,
+    maxTokens: 4096,
+  };
+}
+
+async function fetchOpenAICompatModels(
+  providerId: string,
+  baseUrl: string,
+  apiKey: string | undefined,
+  signal: AbortSignal,
+): Promise<Model<"openai-completions">[]> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  timeout.unref?.();
+  const onParentAbort = () => controller.abort();
+  signal.addEventListener("abort", onParentAbort, { once: true });
+  try {
+    const headers: Record<string, string> = {};
+    if (apiKey?.trim()) {
+      headers.authorization = `Bearer ${apiKey.trim()}`;
+    }
+    const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/models`, {
+      headers,
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      data?: Array<{ id?: string; name?: string }>;
+    };
+    const items = Array.isArray(data.data) ? data.data : [];
+    return items
+      .filter((m): m is { id: string; name?: string } => typeof m?.id === "string" && m.id.trim().length > 0)
+      .map((m) => ({
+        ...makeOpenAICompatModel(providerId, baseUrl, m.id.trim()),
+        name: typeof m.name === "string" && m.name.trim() ? m.name.trim() : m.id.trim(),
+      }));
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", onParentAbort);
+  }
+}
+
+export function registerCustomAnvilProviders(
+  models: MutableModels,
+  settings: WorkspaceSettings,
+): void {
+  const mlxCfg = settings.customEndpoints?.["mlx-local"] ?? settings.providerConfigs["mlx-local"];
+  const mlxBase = (mlxCfg?.baseUrl || "http://127.0.0.1:8080/v1").trim().replace(/\/+$/, "");
+  const mlxDefaultModel = mlxCfg?.model?.trim() || "mlx-community/Qwen2.5-1.5B-Instruct-4bit";
+
+  models.setProvider(
+    createProvider({
+      id: "mlx-local",
+      name: "Local MLX / Ollama / LM Studio",
+      baseUrl: mlxBase,
+      auth: {
+        apiKey: {
+          name: "Optional API key",
+          resolve: async ({ credential }) => {
+            const key = credential?.key?.trim();
+            return {
+              auth: key ? { apiKey: key } : {},
+              source: "Local",
+            };
+          },
+        },
+      },
+      models: [makeOpenAICompatModel("mlx-local", mlxBase, mlxDefaultModel)],
+      fetchModels: async (ctx) => {
+        const key = ctx.credential?.type === "api_key" ? ctx.credential.key : undefined;
+        return fetchOpenAICompatModels("mlx-local", mlxBase, key, ctx.signal);
+      },
+      api: openAICompletionsApi(),
+    }),
+  );
+
+  const oaiCfg =
+    settings.customEndpoints?.["openai-compatible"] ??
+    settings.providerConfigs["openai-compatible"];
+  const oaiBase = (oaiCfg?.baseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, "");
+  const oaiDefaultModel = oaiCfg?.model?.trim() || "gpt-4.1-mini";
+
+  models.setProvider(
+    createProvider({
+      id: "openai-compatible",
+      name: "Custom OpenAI-Compatible",
+      baseUrl: oaiBase,
+      auth: {
+        apiKey: {
+          name: "API key",
+          login: async (interaction) => {
+            interaction.signal.throwIfAborted();
+            const key = await interaction.prompt({
+              type: "secret",
+              message: "Enter API key",
+            });
+            return { type: "api_key", key };
+          },
+          resolve: async ({ ctx, credential, signal }) => {
+            signal.throwIfAborted();
+            const key = credential?.key?.trim();
+            if (key) {
+              return { auth: { apiKey: key }, source: "stored credential" };
+            }
+            const envKey = await ctx.env("OPENAI_API_KEY");
+            if (envKey) {
+              return { auth: { apiKey: envKey }, source: "OPENAI_API_KEY" };
+            }
+            return undefined;
+          },
+        },
+      },
+      models: [makeOpenAICompatModel("openai-compatible", oaiBase, oaiDefaultModel)],
+      fetchModels: async (ctx) => {
+        const key = ctx.credential?.type === "api_key" ? ctx.credential.key : undefined;
+        return fetchOpenAICompatModels("openai-compatible", oaiBase, key, ctx.signal);
+      },
+      api: openAICompletionsApi(),
+    }),
+  );
+}
+
+export function createAnvilModels(options: {
+  credentials?: CredentialStore;
+  modelsStore?: ModelsStore;
+  settings: WorkspaceSettings;
+}): MutableModels {
+  ensureOAuthFlowsRegistered();
+  const models = builtinModels({
+    ...(options.credentials ? { credentials: options.credentials } : {}),
+    ...(options.modelsStore ? { modelsStore: options.modelsStore } : {}),
+  });
+  registerCustomAnvilProviders(models, options.settings);
+  return models;
+}
+
+/**
+ * Resolves a (providerId, modelId) pair against the live pi-ai Models registry.
+ * Transparently maps legacy `"gemini"` -> `"google"`, and creates a fallback
+ * model descriptor on the provider's base API if a custom/new model ID isn't
+ * yet listed in the static catalog.
+ */
+export function resolvePiModel(
+  models: Models,
+  providerId: string,
+  modelId: string,
+): Model<Api> | undefined {
+  const targetProvider = models.getProvider(providerId)
+    ? providerId
+    : normalizeProviderId(providerId);
+  const provider = models.getProvider(targetProvider);
+  if (!provider) return undefined;
+
+  const exact = models.getModel(targetProvider, modelId);
+  if (exact) return exact;
+
+  const fallbackTemplate = provider.getModels()[0];
+  if (fallbackTemplate) {
+    return {
+      ...fallbackTemplate,
+      id: modelId,
+      name: modelId,
+    };
+  }
+
+  const firstApi = provider.chatApis?.[0];
+  if (firstApi && provider.baseUrl) {
+    return {
+      id: modelId,
+      name: modelId,
+      api: firstApi,
+      provider: targetProvider,
+      baseUrl: provider.baseUrl,
+      reasoning: false,
+      input: ["text"],
+      cost: ZERO_COST,
+      contextWindow: 128_000,
+      maxTokens: 4096,
+    };
+  }
+
+  return undefined;
+}
+
+/**
+ * Backwards-compatible single-slot Models bundle used by isolated unit tests.
+ */
 export function createPiModelsForSlot(cfg: ResolvedModelConfig): PiModelsBundle {
   const models = createModels();
   const providerId = `anvil-${cfg.provider}`;
-  const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
   if (cfg.provider === "anthropic") {
     const baseUrl = normalizeAnthropicBaseUrl(cfg.baseUrl);
@@ -30,7 +257,7 @@ export function createPiModelsForSlot(cfg: ResolvedModelConfig): PiModelsBundle 
       baseUrl,
       reasoning: false,
       input: ["text"],
-      cost: zeroCost,
+      cost: ZERO_COST,
       contextWindow: 200_000,
       maxTokens: 4096,
       compat: {
@@ -46,9 +273,7 @@ export function createPiModelsForSlot(cfg: ResolvedModelConfig): PiModelsBundle 
           apiKey: {
             name: "Anthropic",
             resolve: async () =>
-              cfg.apiKey.trim()
-                ? { auth: { apiKey: cfg.apiKey.trim() } }
-                : undefined,
+              cfg.apiKey.trim() ? { auth: { apiKey: cfg.apiKey.trim() } } : undefined,
           },
         },
         models: [model],
@@ -58,7 +283,7 @@ export function createPiModelsForSlot(cfg: ResolvedModelConfig): PiModelsBundle 
     return { models, modelRef: { provider: providerId, modelId: cfg.model } };
   }
 
-  if (cfg.provider === "gemini") {
+  if (cfg.provider === "gemini" || cfg.provider === "google") {
     const baseUrl = cfg.baseUrl.trim().replace(/\/+$/, "");
     const model: Model<"google-generative-ai"> = {
       id: cfg.model,
@@ -68,7 +293,7 @@ export function createPiModelsForSlot(cfg: ResolvedModelConfig): PiModelsBundle 
       baseUrl,
       reasoning: false,
       input: ["text"],
-      cost: zeroCost,
+      cost: ZERO_COST,
       contextWindow: 128_000,
       maxTokens: 4096,
     };
@@ -81,9 +306,7 @@ export function createPiModelsForSlot(cfg: ResolvedModelConfig): PiModelsBundle 
           apiKey: {
             name: "Google Gemini",
             resolve: async () =>
-              cfg.apiKey.trim()
-                ? { auth: { apiKey: cfg.apiKey.trim() } }
-                : undefined,
+              cfg.apiKey.trim() ? { auth: { apiKey: cfg.apiKey.trim() } } : undefined,
           },
         },
         models: [model],
@@ -93,21 +316,9 @@ export function createPiModelsForSlot(cfg: ResolvedModelConfig): PiModelsBundle 
     return { models, modelRef: { provider: providerId, modelId: cfg.model } };
   }
 
-  // openai-compatible and mlx-local
   const baseUrl = cfg.baseUrl.trim().replace(/\/+$/, "");
   const isLocal = cfg.provider === "mlx-local";
-  const model: Model<"openai-completions"> = {
-    id: cfg.model,
-    name: cfg.model,
-    api: "openai-completions",
-    provider: providerId,
-    baseUrl,
-    reasoning: false,
-    input: ["text"],
-    cost: zeroCost,
-    contextWindow: 128_000,
-    maxTokens: 4096,
-  };
+  const model = makeOpenAICompatModel(providerId, baseUrl, cfg.model);
   models.setProvider(
     createProvider({
       id: providerId,

@@ -1,60 +1,136 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  RefreshCw,
+  Search,
+} from "lucide-react";
 import type {
+  CatalogModelInfo,
+  ConnectProviderInfo,
   ModelSlot,
   ModelSlotRole,
-  SecretStatus,
-  TabProviderKind,
   WorkspaceSettings,
 } from "../../../../shared/types.ts";
+import {
+  apiConnectProvider,
+  apiDisconnectProvider,
+  apiFinishProviderSignIn,
+  apiProviderSignInStatus,
+  apiRefreshProviders,
+  apiStartProviderSignIn,
+} from "../../api.ts";
+import { invokeDesktop, isDesktop } from "../../desktop.ts";
+import { ModelPicker } from "../ModelPicker.tsx";
 
-const PROVIDER_OPTIONS: Array<{ kind: TabProviderKind; label: string; short: string }> = [
-  { kind: "anthropic", label: "Anthropic (prompt-cached)", short: "Anthropic" },
-  { kind: "openai-compatible", label: "OpenAI-Compatible", short: "OpenAI-Compat" },
-  { kind: "gemini", label: "Google Gemini", short: "Gemini" },
-  { kind: "mlx-local", label: "Local Apple Silicon MLX (HTTP)", short: "Local MLX" },
+const SHORTLIST_IDS = [
+  "anthropic",
+  "openai",
+  "google",
+  "openrouter",
+  "github-copilot",
+  "groq",
+  "mlx-local",
+  "openai-compatible",
 ];
 
 interface ProvidersSectionProps {
   draft: WorkspaceSettings;
-  secretStatus: SecretStatus;
-  clearProviders: Set<TabProviderKind>;
-  onUpdateSlot: (role: ModelSlotRole, patch: Partial<ModelSlot>) => void;
-  onUpdateProviderConfig: (
-    kind: TabProviderKind,
-    patch: Partial<{ baseUrl: string; model: string; apiKey: string }>,
-  ) => void;
-  onClearStoredKey: (kind: TabProviderKind) => void;
+  providers: ConnectProviderInfo[];
+  models: CatalogModelInfo[];
+  onUpdateSlot: (role: ModelSlotRole, next: ModelSlot) => void;
+  onProvidersChanged: (payload: {
+    providers: ConnectProviderInfo[];
+    models: CatalogModelInfo[];
+    settings?: WorkspaceSettings;
+  }) => void;
+  onRefreshCatalog: () => Promise<void>;
+}
+
+function authBadgeLabel(p: ConnectProviderInfo): string {
+  if (p.authType === "oauth") return "Signed in";
+  if (p.authType === "env") return p.authSource ? `Env · ${p.authSource}` : "Env";
+  if (p.authType === "local") return "Local";
+  return "API key";
+}
+
+function openExternalUrl(url: string): void {
+  if (isDesktop()) {
+    void invokeDesktop("open_url", { url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
 }
 
 export function ProvidersSection({
   draft,
-  secretStatus,
-  clearProviders,
+  providers,
+  models,
   onUpdateSlot,
-  onUpdateProviderConfig,
-  onClearStoredKey,
+  onProvidersChanged,
+  onRefreshCatalog,
 }: ProvidersSectionProps) {
-  const [credTab, setCredTab] = useState<TabProviderKind>(
-    draft.inlineModel.provider,
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [addingOpen, setAddingOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [refreshingAll, setRefreshingAll] = useState(false);
+
+  const connected = useMemo(
+    () => providers.filter((p) => p.connected),
+    [providers],
   );
-  const credConfig = draft.providerConfigs[credTab];
-  const hasStoredKey =
-    secretStatus.providers[credTab] && !clearProviders.has(credTab);
+  const unconnected = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return providers
+      .filter((p) => !p.connected)
+      .filter(
+        (p) =>
+          !q ||
+          p.name.toLowerCase().includes(q) ||
+          p.id.toLowerCase().includes(q),
+      );
+  }, [providers, filter]);
+
+  const shortlistPreview = useMemo(
+    () =>
+      providers
+        .filter((p) => SHORTLIST_IDS.includes(p.id) && !p.connected)
+        .map((p) => p.name)
+        .slice(0, 5),
+    [providers],
+  );
+
+  const isSlotReady = (slot: ModelSlot): boolean => {
+    if (slot.provider === "mlx-local") return true;
+    const normalized = slot.provider === "gemini" ? "google" : slot.provider;
+    return providers.some(
+      (p) =>
+        (p.id === slot.provider || p.id === normalized) && p.connected,
+    );
+  };
+
+  const handleRefreshAll = async () => {
+    setRefreshingAll(true);
+    try {
+      const res = await apiRefreshProviders();
+      onProvidersChanged({ providers, models: res.models });
+      await onRefreshCatalog();
+    } finally {
+      setRefreshingAll(false);
+    }
+  };
 
   const renderSlotCard = (
     role: ModelSlotRole,
     title: string,
     subtitle: string,
     slot: ModelSlot,
+    showEffort: boolean,
   ) => {
-    const ready =
-      slot.provider === "mlx-local" ||
-      (secretStatus.providers[slot.provider] &&
-        !clearProviders.has(slot.provider)) ||
-      Boolean(draft.providerConfigs[slot.provider].apiKey?.trim());
-
+    const ready = isSlotReady(slot);
     return (
-      <div className="space-y-3 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-[#f8f8f7] p-3.5">
+      <div className="space-y-2.5 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-[#f8f8f7] p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-[13px] font-semibold text-[#37352f]">
@@ -69,45 +145,17 @@ export function ProvidersSection({
                 : "bg-[#fbf3db] text-[#8f6216]"
             }`}
           >
-            {ready ? "Ready" : "Key needed"}
+            {ready ? "Ready" : "Connect provider"}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-[#6f6e69]">
-              Provider
-            </span>
-            <select
-              value={slot.provider}
-              onChange={(e) => {
-                const nextProvider = e.target.value as TabProviderKind;
-                onUpdateSlot(role, {
-                  provider: nextProvider,
-                  model: draft.providerConfigs[nextProvider].model,
-                });
-                setCredTab(nextProvider);
-              }}
-              className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 text-[12.5px] text-[#37352f] outline-none focus:border-[#2383e2]"
-            >
-              {PROVIDER_OPTIONS.map((opt) => (
-                <option key={opt.kind} value={opt.kind}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-[#6f6e69]">Model</span>
-            <input
-              type="text"
-              value={slot.model}
-              onChange={(e) => onUpdateSlot(role, { model: e.target.value })}
-              className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
-            />
-          </label>
-        </div>
+        <ModelPicker
+          value={slot}
+          models={models}
+          providers={providers}
+          showEffort={showEffort}
+          onChange={(next) => onUpdateSlot(role, next)}
+        />
       </div>
     );
   };
@@ -115,121 +163,457 @@ export function ProvidersSection({
   return (
     <div className="space-y-6">
       <div className="space-y-3">
-        <div>
-          <h3 className="text-[13px] font-semibold text-[#37352f]">
-            Model Routing
-          </h3>
-          <p className="text-[12.5px] text-[#6f6e69]">
-            Keep inline completions ultra-fast while giving critique chat, ⌘K,
-            and distillation a stronger model. Both slots share Keychain keys.
-          </p>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-[13px] font-semibold text-[#37352f]">
+              Model Routing
+            </h3>
+            <p className="text-[12.5px] text-[#6f6e69]">
+              Route Tab autocomplete to an ultra-fast model and give Editorial
+              Chat, ⌘K, and distillation a stronger reasoning model.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={refreshingAll}
+            onClick={() => void handleRefreshAll()}
+            title="Refresh dynamic model catalogs"
+            className="flex shrink-0 items-center gap-1 rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white px-2 py-1 text-[11px] font-medium text-[#6f6e69] hover:bg-[#f7f6f3] hover:text-[#37352f] disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${refreshingAll ? "animate-spin" : ""}`}
+            />
+            Refresh
+          </button>
         </div>
 
         <div className="grid gap-3">
           {renderSlotCard(
             "inline",
             "Fast Inline",
-            "Tab autocomplete & block-settled Next-Edit (streaming fetch)",
+            "Tab autocomplete & block-settled Next-Edit (streaming via pi-ai)",
             draft.inlineModel,
+            false,
           )}
           {renderSlotCard(
             "editorial",
             "Editorial",
-            "Right Chat (pi-durable), ⌘K rewrites & Context Pack distillation",
+            "Right Chat (pi-durable SQLite), ⌘K rewrites & Context Pack distillation",
             draft.editorialModel,
+            true,
           )}
         </div>
       </div>
 
-      <div className="space-y-3 border-t border-[rgba(55,53,47,0.08)] pt-5">
+      <div className="space-y-2.5 border-t border-[rgba(55,53,47,0.08)] pt-5">
         <div>
           <h3 className="text-[13px] font-semibold text-[#37352f]">
-            Provider Credentials &amp; Endpoints
+            Connected Providers
           </h3>
           <p className="text-[12.5px] text-[#6f6e69]">
-            API keys are stored securely in macOS Keychain.
+            API keys and OAuth tokens are stored in your OS Keychain. Anthropic
+            uses API keys; ChatGPT, OpenRouter, GitHub Copilot, and others also
+            support browser sign-in.
           </p>
         </div>
 
-        <div className="inline-flex flex-wrap rounded-[7px] bg-[#f7f6f3] p-0.5">
-          {PROVIDER_OPTIONS.map((opt) => {
-            const configured =
-              opt.kind === "mlx-local" ||
-              (secretStatus.providers[opt.kind] && !clearProviders.has(opt.kind)) ||
-              Boolean(draft.providerConfigs[opt.kind].apiKey?.trim());
-            return (
-              <button
-                key={opt.kind}
-                type="button"
-                onClick={() => setCredTab(opt.kind)}
-                className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                  credTab === opt.kind
-                    ? "bg-white text-[#37352f] shadow-[0_1px_2px_rgba(15,15,15,0.08)]"
-                    : "text-[#6f6e69] hover:text-[#37352f]"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    configured ? "bg-[#448361]" : "bg-[#cfcec9]"
-                  }`}
-                />
-                <span>{opt.short}</span>
-              </button>
-            );
-          })}
+        <div className="divide-y divide-[rgba(55,53,47,0.07)] overflow-hidden rounded-[8px] border border-[rgba(55,53,47,0.1)] bg-white">
+          {connected.length === 0 && (
+            <div className="px-3.5 py-3 text-[12.5px] text-[#6f6e69]">
+              No providers connected yet. Add one below to choose a model.
+            </div>
+          )}
+          {connected.map((p) => (
+            <ProviderRow
+              key={p.id}
+              provider={p}
+              open={expandedId === p.id}
+              onToggle={() =>
+                setExpandedId((cur) => (cur === p.id ? null : p.id))
+              }
+              onChanged={(res) => {
+                onProvidersChanged(res);
+                setExpandedId(null);
+              }}
+            />
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-2.5 border-t border-[rgba(55,53,47,0.08)] pt-5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[13px] font-semibold text-[#37352f]">
+              Add a Provider
+            </h3>
+            {!addingOpen && (
+              <p className="text-[12px] text-[#6f6e69]">
+                {unconnected.length} available
+                {shortlistPreview.length > 0
+                  ? ` — ${shortlistPreview.join(", ")} and more`
+                  : ""}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setAddingOpen((v) => !v);
+              setFilter("");
+            }}
+            className="rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-3 py-1.5 text-[12px] font-medium text-[#37352f] hover:bg-[#f7f6f3]"
+          >
+            {addingOpen ? "Hide list" : "Add Provider…"}
+          </button>
         </div>
 
-        <div className="max-w-lg space-y-3">
-          <label className="block space-y-1">
-            <span className="text-[12px] font-medium text-[#37352f]">
-              Base URL
-            </span>
-            <input
-              type="text"
-              value={credConfig.baseUrl}
-              onChange={(e) =>
-                onUpdateProviderConfig(credTab, { baseUrl: e.target.value })
-              }
-              className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-3 py-2 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
-            />
-          </label>
+        {addingOpen && (
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 focus-within:border-[#2383e2]">
+              <Search className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+              <input
+                type="text"
+                autoFocus
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder={`Filter ${providers.length - connected.length} providers…`}
+                className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[#37352f] placeholder:text-[#9b9a97] outline-none"
+              />
+            </div>
 
-          <label className="block space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[#37352f]">
+            <div className="max-h-80 divide-y divide-[rgba(55,53,47,0.07)] overflow-y-auto rounded-[8px] border border-[rgba(55,53,47,0.1)] bg-white">
+              {unconnected.length === 0 && (
+                <div className="px-3.5 py-3 text-[12px] text-[#6f6e69]">
+                  No providers match “{filter}”.
+                </div>
+              )}
+              {unconnected.map((p) => (
+                <ProviderRow
+                  key={p.id}
+                  provider={p}
+                  open={expandedId === p.id}
+                  onToggle={() =>
+                    setExpandedId((cur) => (cur === p.id ? null : p.id))
+                  }
+                  onChanged={(res) => {
+                    onProvidersChanged(res);
+                    setExpandedId(null);
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ProviderRow({
+  provider,
+  open,
+  onToggle,
+  onChanged,
+}: {
+  provider: ConnectProviderInfo;
+  open: boolean;
+  onToggle: () => void;
+  onChanged: (payload: {
+    providers: ConnectProviderInfo[];
+    models: CatalogModelInfo[];
+    settings?: WorkspaceSettings;
+  }) => void;
+}) {
+  const defaultMethod = provider.authMethods[0]?.id ?? "api_key";
+  const [method, setMethod] = useState<"api_key" | "oauth" | "local">(
+    defaultMethod,
+  );
+  const [apiKey, setApiKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState(provider.baseUrl ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [signInState, setSignInState] = useState<{
+    url: string;
+    instructions: string | null;
+    userCode?: string;
+  } | null>(null);
+  const [manualCode, setManualCode] = useState("");
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    setBaseUrl(provider.baseUrl ?? "");
+  }, [provider.baseUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    };
+  }, []);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  const handleConnect = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (method === "oauth") {
+        const res = await apiStartProviderSignIn(provider.id);
+        setSignInState(res);
+        openExternalUrl(res.url);
+        stopPolling();
+        pollTimerRef.current = setInterval(() => {
+          void apiProviderSignInStatus(provider.id)
+            .then(async (status) => {
+              if (status.status === "done" || status.connected) {
+                stopPolling();
+                setSignInState(null);
+                setBusy(false);
+                const refreshed = await apiConnectProvider(provider.id, {
+                  verify: false,
+                });
+                onChanged({
+                  providers: refreshed.providers,
+                  models: refreshed.models,
+                  settings: refreshed.settings,
+                });
+              } else if (status.status === "error") {
+                stopPolling();
+                setBusy(false);
+                setSignInState(null);
+                setError(status.error ?? "Sign-in failed.");
+              }
+            })
+            .catch(() => {});
+        }, 1200);
+        return;
+      }
+
+      const res = await apiConnectProvider(provider.id, {
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(provider.supportsBaseUrl && baseUrl.trim()
+          ? { baseUrl: baseUrl.trim() }
+          : {}),
+        verify: method === "api_key",
+      });
+      setApiKey("");
+      onChanged({
+        providers: res.providers,
+        models: res.models,
+        settings: res.settings,
+      });
+      setBusy(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+
+  const handleFinishManualCode = async () => {
+    if (!manualCode.trim()) return;
+    setError(null);
+    try {
+      await apiFinishProviderSignIn(provider.id, manualCode.trim());
+      setManualCode("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setBusy(true);
+    setError(null);
+    stopPolling();
+    setSignInState(null);
+    try {
+      const res = await apiDisconnectProvider(provider.id);
+      onChanged({ providers: res.providers, models: res.models });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canSubmit =
+    method === "oauth" ||
+    method === "local" ||
+    apiKey.trim().length > 0 ||
+    (provider.supportsBaseUrl && baseUrl.trim() !== (provider.baseUrl ?? ""));
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[#f8f8f7]"
+      >
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+        )}
+        <span
+          className={`h-2 w-2 shrink-0 rounded-full ${
+            provider.connected ? "bg-[#448361]" : "bg-[#d5d4cf]"
+          }`}
+        />
+        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[#37352f]">
+          {provider.name}
+        </span>
+        <span className="shrink-0 font-mono text-[10px] text-[#9b9a97]">
+          {provider.modelCount > 0 ? `${provider.modelCount} models` : ""}
+        </span>
+        {provider.connected && (
+          <span className="shrink-0 rounded-full bg-[#edf3ec] px-2 py-0.5 text-[10px] font-medium text-[#2f6b4a]">
+            {authBadgeLabel(provider)}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div className="space-y-3 border-t border-[rgba(55,53,47,0.06)] bg-[#fafaf9] px-9 py-3">
+          {provider.authMethods.length > 1 && (
+            <div className="inline-flex rounded-[6px] bg-[#eeede9] p-0.5">
+              {provider.authMethods.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setMethod(m.id);
+                    setError(null);
+                  }}
+                  className={`rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                    method === m.id
+                      ? "bg-white text-[#37352f] shadow-[0_1px_2px_rgba(15,15,15,0.08)]"
+                      : "text-[#6f6e69] hover:text-[#37352f]"
+                  }`}
+                >
+                  {m.id === "oauth" ? "Browser sign-in" : m.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {provider.supportsBaseUrl && (
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[#6f6e69]">
+                Base URL
+              </span>
+              <input
+                type="text"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="http://127.0.0.1:8080/v1"
+                className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
+              />
+            </label>
+          )}
+
+          {method !== "oauth" && (
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[#6f6e69]">
                 API Key{" "}
-                {credTab === "mlx-local" && (
+                {method === "local" && (
                   <span className="font-normal text-[#9b9a97]">(optional)</span>
                 )}
               </span>
-              {hasStoredKey && (
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && canSubmit && !busy) {
+                    void handleConnect();
+                  }
+                }}
+                placeholder={
+                  provider.connected && method !== "local"
+                    ? "Saved in Keychain — enter to replace"
+                    : method === "local"
+                      ? "Optional Bearer token"
+                      : "Paste API key (checked before saving)"
+                }
+                className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
+              />
+            </label>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy || !canSubmit}
+              onClick={() => void handleConnect()}
+              className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#2383e2] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#1b6ec2] disabled:opacity-50"
+            >
+              {method === "oauth" && <ExternalLink className="h-3 w-3" />}
+              {method === "oauth"
+                ? busy
+                  ? "Waiting for browser…"
+                  : provider.connected
+                    ? "Sign in again"
+                    : "Sign in with browser"
+                : busy
+                  ? "Checking…"
+                  : method === "local"
+                    ? "Save & refresh models"
+                    : provider.connected
+                      ? "Replace key"
+                      : "Connect"}
+            </button>
+
+            {provider.connected && provider.id !== "mlx-local" && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDisconnect()}
+                className="rounded-[6px] px-2.5 py-1.5 text-[12px] font-medium text-[#d44c47] hover:bg-[#fdebeb]"
+              >
+                Disconnect
+              </button>
+            )}
+          </div>
+
+          {signInState && (
+            <div className="space-y-2 rounded-[6px] border border-[rgba(35,131,226,0.2)] bg-white p-2.5 text-[12px]">
+              {signInState.instructions && (
+                <div className="text-[#37352f]">{signInState.instructions}</div>
+              )}
+              {signInState.userCode && (
+                <div className="font-mono text-[14px] font-semibold tracking-wider text-[#2383e2]">
+                  {signInState.userCode}
+                </div>
+              )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleFinishManualCode();
+                  }}
+                  placeholder="Browser didn’t return? Paste redirect URL…"
+                  className="min-w-0 flex-1 rounded-[5px] border border-[rgba(55,53,47,0.16)] px-2 py-1 font-mono text-[11px] outline-none focus:border-[#2383e2]"
+                />
                 <button
                   type="button"
-                  onClick={() => onClearStoredKey(credTab)}
-                  className="text-[11px] font-medium text-[#d44c47] hover:underline"
+                  disabled={!manualCode.trim()}
+                  onClick={() => void handleFinishManualCode()}
+                  className="rounded-[5px] bg-[#37352f] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
                 >
-                  Clear saved
+                  Finish
                 </button>
-              )}
+              </div>
             </div>
-            <input
-              type="password"
-              value={credConfig.apiKey ?? ""}
-              onChange={(e) =>
-                onUpdateProviderConfig(credTab, { apiKey: e.target.value })
-              }
-              placeholder={
-                hasStoredKey
-                  ? "Saved in Keychain — enter to replace"
-                  : credTab === "mlx-local"
-                    ? "Not required for localhost"
-                    : "sk-..."
-              }
-              className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-3 py-2 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
-            />
-          </label>
+          )}
+
+          {error && <p className="text-[11.5px] text-[#c2413c]">{error}</p>}
         </div>
-      </div>
+      )}
     </div>
   );
 }

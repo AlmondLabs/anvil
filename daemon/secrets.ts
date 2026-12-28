@@ -15,12 +15,28 @@ export interface SecretBackend {
 }
 
 const KEYCHAIN_SERVICE = "anvil";
-const PROVIDER_KINDS: TabProviderKind[] = [
+const DEFAULT_PROVIDER_KINDS: TabProviderKind[] = [
   "anthropic",
   "openai-compatible",
   "gemini",
   "mlx-local",
 ];
+
+function extractSecretKey(raw: string | null): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { type?: string; key?: string; access?: string };
+      if (parsed.type === "api_key") return parsed.key?.trim() ?? "";
+      if (parsed.type === "oauth") return parsed.access ? "__oauth__" : "";
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
 
 export function providerSecretAccount(kind: TabProviderKind): string {
   return `provider:${kind}`;
@@ -115,17 +131,13 @@ export async function createKeychainSecrets(): Promise<SecretBackend> {
 export function stripSettingsSecrets(
   settings: WorkspaceSettings,
 ): WorkspaceSettings {
+  const providerConfigs: WorkspaceSettings["providerConfigs"] = {};
+  for (const [kind, cfg] of Object.entries(settings.providerConfigs)) {
+    providerConfigs[kind] = { ...cfg, apiKey: "" };
+  }
   return {
     ...settings,
-    providerConfigs: {
-      anthropic: { ...settings.providerConfigs.anthropic, apiKey: "" },
-      "openai-compatible": {
-        ...settings.providerConfigs["openai-compatible"],
-        apiKey: "",
-      },
-      gemini: { ...settings.providerConfigs.gemini, apiKey: "" },
-      "mlx-local": { ...settings.providerConfigs["mlx-local"], apiKey: "" },
-    },
+    providerConfigs,
     mcpServers: settings.mcpServers.map((s) => ({
       ...s,
       bearerToken: "",
@@ -136,21 +148,19 @@ export function stripSettingsSecrets(
 function buildSecretStatus(
   backend: SecretBackend["backend"],
   resolved: WorkspaceSettings,
+  extraProviders?: Record<string, boolean>,
 ): SecretStatus {
   const mcpServers: Record<string, boolean> = {};
   for (const server of resolved.mcpServers) {
     mcpServers[server.id] = Boolean(server.bearerToken?.trim());
   }
+  const providers: Record<string, boolean> = { ...extraProviders };
+  for (const [kind, cfg] of Object.entries(resolved.providerConfigs)) {
+    providers[kind] = Boolean(providers[kind] || cfg.apiKey?.trim());
+  }
   return {
     backend,
-    providers: {
-      anthropic: Boolean(resolved.providerConfigs.anthropic.apiKey?.trim()),
-      "openai-compatible": Boolean(
-        resolved.providerConfigs["openai-compatible"].apiKey?.trim(),
-      ),
-      gemini: Boolean(resolved.providerConfigs.gemini.apiKey?.trim()),
-      "mlx-local": Boolean(resolved.providerConfigs["mlx-local"].apiKey?.trim()),
-    },
+    providers,
     mcpServers,
   };
 }
@@ -161,18 +171,30 @@ export interface LoadedSettingsBundle {
   secretStatus: SecretStatus;
 }
 
+function collectProviderKeys(settings: WorkspaceSettings): string[] {
+  const keys = new Set<string>(DEFAULT_PROVIDER_KINDS);
+  for (const k of Object.keys(settings.providerConfigs)) keys.add(k);
+  if (settings.inlineModel?.provider) keys.add(settings.inlineModel.provider);
+  if (settings.editorialModel?.provider) keys.add(settings.editorialModel.provider);
+  return Array.from(keys);
+}
+
 export async function loadSettingsWithSecrets(
   dataDir: string,
   secrets: SecretBackend,
 ): Promise<LoadedSettingsBundle> {
   const disk = getSettings(dataDir);
+  const providerKeys = collectProviderKeys(disk);
 
   if (secrets.backend !== "file") {
     let migrated = false;
-    for (const kind of PROVIDER_KINDS) {
-      const diskKey = disk.providerConfigs[kind].apiKey?.trim();
+    for (const kind of providerKeys) {
+      const diskKey = disk.providerConfigs[kind]?.apiKey?.trim();
       if (diskKey) {
-        await secrets.set(providerSecretAccount(kind), diskKey);
+        await secrets.set(
+          providerSecretAccount(kind),
+          JSON.stringify({ type: "api_key", key: diskKey }),
+        );
         migrated = true;
       }
     }
@@ -188,9 +210,21 @@ export async function loadSettingsWithSecrets(
     }
 
     const resolved: WorkspaceSettings = structuredClone(stripSettingsSecrets(disk));
-    for (const kind of PROVIDER_KINDS) {
-      const val = await secrets.get(providerSecretAccount(kind));
-      resolved.providerConfigs[kind].apiKey = val ?? "";
+    const extraProviders: Record<string, boolean> = {};
+    for (const kind of providerKeys) {
+      const raw = await secrets.get(providerSecretAccount(kind));
+      const val = extractSecretKey(raw);
+      if (val === "__oauth__") {
+        extraProviders[kind] = true;
+        if (resolved.providerConfigs[kind]) {
+          resolved.providerConfigs[kind].apiKey = "";
+        }
+      } else {
+        if (resolved.providerConfigs[kind]) {
+          resolved.providerConfigs[kind].apiKey = val;
+        }
+        extraProviders[kind] = Boolean(val);
+      }
     }
     for (const server of resolved.mcpServers) {
       const token = await secrets.get(mcpServerSecretAccount(server.id));
@@ -200,7 +234,7 @@ export async function loadSettingsWithSecrets(
     return {
       resolved,
       publicSettings: stripSettingsSecrets(resolved),
-      secretStatus: buildSecretStatus(secrets.backend, resolved),
+      secretStatus: buildSecretStatus(secrets.backend, resolved, extraProviders),
     };
   }
 
@@ -218,14 +252,21 @@ export async function saveSettingsWithSecrets(
   clearSecrets?: ClearSecretsInput,
 ): Promise<LoadedSettingsBundle> {
   const currentDisk = getSettings(dataDir);
+  const allKinds = new Set<string>(collectProviderKeys(currentDisk));
+  if (patch.providerConfigs) {
+    for (const k of Object.keys(patch.providerConfigs)) allKinds.add(k);
+  }
 
   if (secrets.backend !== "file") {
     // Write newly supplied non-empty provider secrets; empty/undefined preserves stored value.
     if (patch.providerConfigs) {
-      for (const kind of PROVIDER_KINDS) {
+      for (const kind of allKinds) {
         const nextKey = patch.providerConfigs[kind]?.apiKey;
         if (typeof nextKey === "string" && nextKey.trim().length > 0) {
-          await secrets.set(providerSecretAccount(kind), nextKey.trim());
+          await secrets.set(
+            providerSecretAccount(kind),
+            JSON.stringify({ type: "api_key", key: nextKey.trim() }),
+          );
         }
       }
     }
@@ -262,34 +303,23 @@ export async function saveSettingsWithSecrets(
       ? patch.mcpServers.map((s) => ({ ...s, bearerToken: "" }))
       : undefined;
 
+    const sanitizedProviderConfigs: WorkspaceSettings["providerConfigs"] | undefined =
+      patch.providerConfigs ? {} : undefined;
+    if (sanitizedProviderConfigs && patch.providerConfigs) {
+      for (const kind of allKinds) {
+        const prev = currentDisk.providerConfigs[kind];
+        const inc = patch.providerConfigs[kind];
+        sanitizedProviderConfigs[kind] = {
+          baseUrl: inc?.baseUrl ?? prev?.baseUrl ?? "",
+          model: inc?.model ?? prev?.model ?? "",
+          apiKey: "",
+        };
+      }
+    }
+
     const sanitizedPatch: Partial<WorkspaceSettings> = {
       ...patch,
-      ...(patch.providerConfigs
-        ? {
-            providerConfigs: {
-              anthropic: {
-                ...currentDisk.providerConfigs.anthropic,
-                ...patch.providerConfigs.anthropic,
-                apiKey: "",
-              },
-              "openai-compatible": {
-                ...currentDisk.providerConfigs["openai-compatible"],
-                ...patch.providerConfigs["openai-compatible"],
-                apiKey: "",
-              },
-              gemini: {
-                ...currentDisk.providerConfigs.gemini,
-                ...patch.providerConfigs.gemini,
-                apiKey: "",
-              },
-              "mlx-local": {
-                ...currentDisk.providerConfigs["mlx-local"],
-                ...patch.providerConfigs["mlx-local"],
-                apiKey: "",
-              },
-            },
-          }
-        : {}),
+      ...(sanitizedProviderConfigs ? { providerConfigs: sanitizedProviderConfigs } : {}),
       ...(sanitizedServers ? { mcpServers: sanitizedServers } : {}),
     };
     saveSettings(dataDir, sanitizedPatch);
@@ -299,15 +329,16 @@ export async function saveSettingsWithSecrets(
   // File fallback mode: keep non-empty values, apply explicit clears.
   const nextProviderConfigs = structuredClone(currentDisk.providerConfigs);
   if (patch.providerConfigs) {
-    for (const kind of PROVIDER_KINDS) {
+    for (const kind of allKinds) {
       const incoming = patch.providerConfigs[kind];
       if (!incoming) continue;
+      const prev = currentDisk.providerConfigs[kind] ?? { baseUrl: "", model: "", apiKey: "" };
       const incomingKey =
         typeof incoming.apiKey === "string" && incoming.apiKey.trim().length > 0
           ? incoming.apiKey.trim()
-          : currentDisk.providerConfigs[kind].apiKey;
+          : prev.apiKey;
       nextProviderConfigs[kind] = {
-        ...currentDisk.providerConfigs[kind],
+        ...prev,
         ...incoming,
         apiKey: incomingKey,
       };
@@ -315,7 +346,9 @@ export async function saveSettingsWithSecrets(
   }
   if (clearSecrets?.providers) {
     for (const kind of clearSecrets.providers) {
-      nextProviderConfigs[kind].apiKey = "";
+      if (nextProviderConfigs[kind]) {
+        nextProviderConfigs[kind].apiKey = "";
+      }
     }
   }
 

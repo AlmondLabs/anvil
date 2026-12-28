@@ -1,9 +1,12 @@
 import type {
+  CatalogModelInfo,
   ChatMessage,
   ChatToolTrace,
+  ChatUsageInfo,
   ClearSecretsInput,
   CmdKRequest,
   CmdKResponse,
+  ConnectProviderInfo,
   ContextPackStaleStatus,
   McpServerStatus,
   NextEditRequest,
@@ -458,10 +461,12 @@ export async function apiSendChat(
 export interface StreamChatHandlers {
   onUserMessage?: (msg: ChatMessage) => void;
   onDelta?: (text: string) => void;
+  onThinkingDelta?: (text: string) => void;
   onToolTrace?: (trace: ChatToolTrace) => void;
   onProposedEdit?: (edit: ProposedEdit) => void;
   onProposedResearch?: (update: ProposedResearchUpdate) => void;
   onProposedToolCall?: (call: ProposedToolCall) => void;
+  onUsage?: (usage: NonNullable<ChatMessage["usage"]>) => void;
 }
 
 export async function apiStreamChat(
@@ -486,6 +491,8 @@ export async function apiStreamChat(
       handlers.onUserMessage?.(ev.userMessage as ChatMessage);
     } else if (ev.type === "delta" && typeof ev.text === "string") {
       handlers.onDelta?.(ev.text);
+    } else if (ev.type === "thinking_delta" && typeof ev.text === "string") {
+      handlers.onThinkingDelta?.(ev.text);
     } else if (ev.type === "tool_trace" && ev.trace) {
       handlers.onToolTrace?.(ev.trace as ChatToolTrace);
     } else if (ev.type === "proposed_edit" && ev.edit) {
@@ -494,6 +501,8 @@ export async function apiStreamChat(
       handlers.onProposedResearch?.(ev.update as ProposedResearchUpdate);
     } else if (ev.type === "proposed_tool_call" && ev.call) {
       handlers.onProposedToolCall?.(ev.call as ProposedToolCall);
+    } else if (ev.type === "usage" && ev.usage) {
+      handlers.onUsage?.(ev.usage as NonNullable<ChatMessage["usage"]>);
     } else if (ev.type === "done" && ev.userMessage && ev.assistantMessage) {
       finalResult = {
         userMessage: ev.userMessage as ChatMessage,
@@ -505,6 +514,130 @@ export async function apiStreamChat(
     throw new Error("Chat stream ended before returning a final message.");
   }
   return finalResult;
+}
+
+export async function apiCompactChat(
+  postId: string,
+  instructions?: string,
+): Promise<{ ok: boolean; compacted: boolean }> {
+  return jsonRequest(`/api/posts/${encodeURIComponent(postId)}/chat/compact`, {
+    method: "POST",
+    body: JSON.stringify({ instructions }),
+  });
+}
+
+export async function apiResetChat(
+  postId: string,
+  handoff?: string,
+): Promise<{ ok: boolean }> {
+  return jsonRequest(`/api/posts/${encodeURIComponent(postId)}/chat/reset`, {
+    method: "POST",
+    body: JSON.stringify({ handoff }),
+  });
+}
+
+export async function apiGetChatUsage(postId: string): Promise<ChatUsageInfo> {
+  return jsonRequest<ChatUsageInfo>(
+    `/api/posts/${encodeURIComponent(postId)}/chat/usage`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Pi-native Providers & Models API
+// ---------------------------------------------------------------------------
+
+export async function apiListProviders(): Promise<{
+  providers: ConnectProviderInfo[];
+}> {
+  return jsonRequest<{ providers: ConnectProviderInfo[] }>("/api/providers");
+}
+
+export async function apiListModels(opts?: {
+  configuredOnly?: boolean;
+  provider?: string;
+}): Promise<{ models: CatalogModelInfo[] }> {
+  const params = new URLSearchParams();
+  if (opts?.configuredOnly) params.set("configuredOnly", "1");
+  if (opts?.provider) params.set("provider", opts.provider);
+  const qs = params.toString();
+  return jsonRequest<{ models: CatalogModelInfo[] }>(
+    `/api/models${qs ? `?${qs}` : ""}`,
+  );
+}
+
+export async function apiConnectProvider(
+  providerId: string,
+  body: { apiKey?: string; baseUrl?: string; model?: string; verify?: boolean },
+): Promise<{
+  provider: ConnectProviderInfo | null;
+  providers: ConnectProviderInfo[];
+  models: CatalogModelInfo[];
+  settings: WorkspaceSettings;
+  secretStatus: SettingsEnvelope["secretStatus"];
+}> {
+  return jsonRequest(
+    `/api/providers/${encodeURIComponent(providerId)}/connect`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export async function apiDisconnectProvider(
+  providerId: string,
+): Promise<{
+  providers: ConnectProviderInfo[];
+  models: CatalogModelInfo[];
+  secretStatus: SettingsEnvelope["secretStatus"];
+}> {
+  return jsonRequest(
+    `/api/providers/${encodeURIComponent(providerId)}/disconnect`,
+    { method: "POST" },
+  );
+}
+
+export async function apiStartProviderSignIn(
+  providerId: string,
+): Promise<{ url: string; instructions: string | null; userCode?: string }> {
+  return jsonRequest(
+    `/api/providers/${encodeURIComponent(providerId)}/signin`,
+    { method: "POST" },
+  );
+}
+
+export async function apiFinishProviderSignIn(
+  providerId: string,
+  code: string,
+): Promise<{ ok: boolean }> {
+  return jsonRequest(
+    `/api/providers/${encodeURIComponent(providerId)}/signin/finish`,
+    {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    },
+  );
+}
+
+export async function apiProviderSignInStatus(
+  providerId: string,
+): Promise<{
+  status: "idle" | "waiting" | "done" | "error";
+  error?: string;
+  connected: boolean;
+}> {
+  return jsonRequest(
+    `/api/providers/${encodeURIComponent(providerId)}/signin/status`,
+  );
+}
+
+export async function apiRefreshProviders(
+  providerId?: string,
+): Promise<{ models: CatalogModelInfo[]; errors: Record<string, string> }> {
+  return jsonRequest("/api/providers/refresh", {
+    method: "POST",
+    body: JSON.stringify(providerId ? { providerId } : {}),
+  });
 }
 
 export async function apiUpdateChatProposalStatus(
@@ -529,6 +662,8 @@ export async function apiResolveChatToolCall(
   callId: string,
   decision: "approve" | "reject",
 ): Promise<{
+  ok?: boolean;
+  live?: boolean;
   chatMessages: ChatMessage[];
   result?: { text: string; isError: boolean };
 }> {

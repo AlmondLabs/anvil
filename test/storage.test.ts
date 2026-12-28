@@ -412,7 +412,7 @@ describe("daemon HTTP API", () => {
       const chatStreamBody = await chatStreamRes.text();
       expect(chatStreamBody).toContain('"type":"user_message"');
       expect(chatStreamBody).toContain('"type":"done"');
-      expect(chatStreamBody).toContain("No API key is configured");
+      expect(chatStreamBody).toContain("No credentials configured");
 
       const nextEditRes = await fetch(`${base}/api/tab/next-edit`, {
         method: "POST",

@@ -21,6 +21,18 @@ function copyKeyringNative(): void {
   }
 }
 
+function copyPiImagesWasm(): void {
+  const src = join(
+    root,
+    "node_modules",
+    "@earendil-works",
+    "pi-images",
+    "pi-images.wasm",
+  );
+  if (!existsSync(src)) return;
+  cpSync(src, join(DAEMON_OUT, "pi-images.wasm"));
+}
+
 export async function buildDaemon(): Promise<void> {
   rmSync(DAEMON_OUT, { recursive: true, force: true });
   mkdirSync(DAEMON_OUT, { recursive: true });
@@ -41,6 +53,7 @@ export async function buildDaemon(): Promise<void> {
   }
 
   copyKeyringNative();
+  copyPiImagesWasm();
 }
 
 if (import.meta.main) {

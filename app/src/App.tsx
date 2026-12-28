@@ -319,12 +319,23 @@ export function App() {
     ws.activeView.kind === "research" || ws.activeView.kind === "project-context"
       ? ws.projectBundles[ws.activeView.projectId] ?? null
       : activeProject;
-  const hasInlineKey =
-    ws.settings.inlineModel.provider === "mlx-local" ||
-    ws.secretStatus.providers[ws.settings.inlineModel.provider];
-  const hasEditorialKey =
-    ws.settings.editorialModel.provider === "mlx-local" ||
-    ws.secretStatus.providers[ws.settings.editorialModel.provider];
+  const isProviderReady = (providerId: string) => {
+    if (providerId === "mlx-local") return true;
+    const normalized = providerId === "gemini" ? "google" : providerId;
+    if (
+      ws.providers.some(
+        (p) => (p.id === providerId || p.id === normalized) && p.connected,
+      )
+    ) {
+      return true;
+    }
+    return Boolean(
+      ws.secretStatus.providers[providerId] ||
+        ws.secretStatus.providers[normalized],
+    );
+  };
+  const hasInlineKey = isProviderReady(ws.settings.inlineModel.provider);
+  const hasEditorialKey = isProviderReady(ws.settings.editorialModel.provider);
   const hasProviderKey = hasInlineKey && hasEditorialKey;
   const staleCount =
     (ws.staleStatus?.staleIds.length ?? 0) +
@@ -685,9 +696,18 @@ export function App() {
               messages={activePost.chatMessages}
               sending={ws.sendingChat}
               streamingReply={ws.streamingReply}
+              editorialModel={ws.settings.editorialModel}
+              catalogModels={ws.catalogModels}
+              providers={ws.providers}
+              chatUsage={ws.chatUsage}
               projectName={activeProject?.meta.name}
               draftInput={chatDraftInput}
               onChangeDraftInput={setChatDraftInput}
+              onChangeEditorialModel={(next) =>
+                void ws.handleSelectEditorialModel(next)
+              }
+              onCompactChat={() => void ws.handleCompactChat()}
+              onResetChat={() => void ws.handleResetChat()}
               onSend={(content) => void ws.handleSendChat(content)}
               onCancel={ws.handleCancelChat}
               onPreviewEdit={handlePreviewChatEdit}
@@ -713,8 +733,12 @@ export function App() {
         <SettingsModal
           initialSettings={ws.settings}
           secretStatus={ws.secretStatus}
+          providers={ws.providers}
+          models={ws.catalogModels}
           initialSection={settingsSection}
           onSave={ws.handleSaveSettings}
+          onProvidersChanged={ws.handleProvidersChanged}
+          onRefreshCatalog={ws.refreshProviderCatalog}
           onClose={() => setSettingsOpen(false)}
         />
       )}

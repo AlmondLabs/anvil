@@ -47,8 +47,10 @@ describe("secrets & keychain migration", () => {
     const secrets = createMemorySecrets();
     const loaded = await loadSettingsWithSecrets(tempDir, secrets);
 
-    // Migrated into secret backend
-    expect(await secrets.get(providerSecretAccount("anthropic"))).toBe("sk-ant-legacy-secret");
+    // Migrated into secret backend as canonical pi-ai ApiKeyCredential JSON
+    expect(await secrets.get(providerSecretAccount("anthropic"))).toBe(
+      JSON.stringify({ type: "api_key", key: "sk-ant-legacy-secret" }),
+    );
     expect(await secrets.get(mcpServerSecretAccount("research"))).toBe("mcp-legacy-token");
 
     // Resolved internally for daemon calls

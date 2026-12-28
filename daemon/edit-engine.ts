@@ -1,3 +1,4 @@
+import type { Models } from "@earendil-works/pi-ai";
 import type {
   CmdKRequest,
   CmdKResponse,
@@ -7,7 +8,7 @@ import type {
 } from "../shared/types.ts";
 import {
   completeProviderText,
-  hasSlotCredentials,
+  hasSlotCredentialsAsync,
   resolveModelSlot,
 } from "./llm.ts";
 
@@ -38,6 +39,7 @@ export async function predictNextEdit(
   req: NextEditRequest,
   settings: WorkspaceSettings,
   signal?: AbortSignal,
+  models?: Models,
 ): Promise<NextEditResponse> {
   const start = performance.now();
   const cfg = resolveModelSlot(settings, "inline");
@@ -60,7 +62,7 @@ export async function predictNextEdit(
       skippedReason: "no_recent_edits",
     };
   }
-  if (!hasSlotCredentials(cfg)) {
+  if (!(await hasSlotCredentialsAsync(cfg, models))) {
     return {
       suggestion: null,
       provider: cfg.provider,
@@ -116,6 +118,8 @@ export async function predictNextEdit(
     maxTokens: 450,
     temperature: 0.15,
     signal,
+    models,
+    thinkingLevel: cfg.thinkingLevel ?? "off",
   });
   const parsed = extractJsonObject<{
     none?: boolean;
@@ -183,6 +187,7 @@ export async function runCmdKEdit(
   req: CmdKRequest,
   settings: WorkspaceSettings,
   signal?: AbortSignal,
+  models?: Models,
 ): Promise<CmdKResponse> {
   const start = performance.now();
   const cfg = resolveModelSlot(settings, "editorial");
@@ -198,14 +203,14 @@ export async function runCmdKEdit(
     };
   }
 
-  if (!hasSlotCredentials(cfg)) {
+  if (!(await hasSlotCredentialsAsync(cfg, models))) {
     return {
       replacementText: req.selectedText,
       summary: "",
       provider: cfg.provider,
       model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
-      error: "No API key configured for the Editorial model. Open Settings to add a key or configure local MLX.",
+      error: "No API key configured for the Editorial model. Open Settings to connect a provider.",
     };
   }
 
@@ -250,6 +255,8 @@ export async function runCmdKEdit(
     maxTokens: 700,
     temperature: 0.2,
     signal,
+    models,
+    thinkingLevel: cfg.thinkingLevel,
   });
   const latencyMs = Math.round(performance.now() - start);
   const parsed = extractJsonObject<{

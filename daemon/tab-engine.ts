@@ -1,3 +1,4 @@
+import type { Models } from "@earendil-works/pi-ai";
 import type {
   TabCompletionRequest,
   TabCompletionResponse,
@@ -6,7 +7,7 @@ import type {
 } from "../shared/types.ts";
 import {
   completeProviderText,
-  hasSlotCredentials,
+  hasSlotCredentialsAsync,
   resolveModelSlot,
   streamProviderText,
   type LlmSystemBlock,
@@ -220,6 +221,7 @@ export async function completeTab(
   req: TabCompletionRequest,
   settings: WorkspaceSettings,
   signal?: AbortSignal,
+  models?: Models,
 ): Promise<TabCompletionResponse> {
   const start = performance.now();
   const cfg = resolveModelSlot(settings, "inline");
@@ -234,7 +236,7 @@ export async function completeTab(
     };
   }
 
-  if (!hasSlotCredentials(cfg)) {
+  if (!(await hasSlotCredentialsAsync(cfg, models))) {
     return {
       suggestion: "",
       provider: cfg.provider,
@@ -255,6 +257,8 @@ export async function completeTab(
     temperature: 0.2,
     stopSequences: ["\n\n"],
     signal,
+    models,
+    thinkingLevel: cfg.thinkingLevel ?? "off",
   });
 
   const suggestion = cleanCompletion(
@@ -277,6 +281,7 @@ export async function streamTabCompletion(
   settings: WorkspaceSettings,
   onDelta: (partialSuggestion: string) => void,
   signal?: AbortSignal,
+  models?: Models,
 ): Promise<TabCompletionResponse> {
   const start = performance.now();
   const cfg = resolveModelSlot(settings, "inline");
@@ -291,7 +296,7 @@ export async function streamTabCompletion(
     };
   }
 
-  if (!hasSlotCredentials(cfg)) {
+  if (!(await hasSlotCredentialsAsync(cfg, models))) {
     return {
       suggestion: "",
       provider: cfg.provider,
@@ -325,6 +330,8 @@ export async function streamTabCompletion(
       temperature: 0.2,
       stopSequences: ["\n\n"],
       signal: innerController.signal,
+      models,
+      thinkingLevel: cfg.thinkingLevel ?? "off",
     })) {
       if (ev.type === "usage") {
         if (ev.cachedInputTokens !== undefined) {

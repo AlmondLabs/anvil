@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiApplyResearchUpdate,
+  apiCompactChat,
   apiContextPackStatus,
   apiCreatePost,
   apiCreateProject,
@@ -10,18 +11,22 @@ import {
   apiDeleteProject,
   apiDeleteResearchNote,
   apiDistillProjectContextPack,
+  apiGetChatUsage,
   apiGetPost,
   apiGetProject,
   apiGetResearchNote,
   apiGetSettings,
+  apiListModels,
   apiListPosts,
   apiListProjects,
+  apiListProviders,
   apiMcpStatus,
   apiPinMcpSource,
   apiPinProjectMcpSource,
   apiProjectContextPackStatus,
   apiRefreshContextPack,
   apiRefreshProjectContextPack,
+  apiResetChat,
   apiResolveChatToolCall,
   apiRestoreSnapshot,
   apiSaveContextPack,
@@ -39,16 +44,21 @@ import type { WorkspaceView } from "../components/LeftBinder.tsx";
 import { EntitySaveQueue } from "../saveQueue.ts";
 import { DEFAULT_SETTINGS } from "../../../shared/defaults.ts";
 import type {
+  CatalogModelInfo,
   ChatToolTrace,
+  ChatUsageInfo,
   ClearSecretsInput,
+  ConnectProviderInfo,
   ContextPackStaleStatus,
   McpServerStatus,
+  ModelSlot,
   PostBundle,
   PostMeta,
   PostType,
   ProjectBundle,
   ProjectMeta,
   ProposedResearchUpdate,
+  ProposedToolCall,
   ResearchNote,
   SecretStatus,
   WorkspaceSettings,
@@ -89,6 +99,9 @@ export function useWorkspace() {
 
   const [settings, setSettings] = useState<WorkspaceSettings>(DEFAULT_SETTINGS);
   const [secretStatus, setSecretStatus] = useState<SecretStatus>(DEFAULT_SECRET_STATUS);
+  const [providers, setProviders] = useState<ConnectProviderInfo[]>([]);
+  const [catalogModels, setCatalogModels] = useState<CatalogModelInfo[]>([]);
+  const [chatUsage, setChatUsage] = useState<ChatUsageInfo | null>(null);
   const [mcpStatuses, setMcpStatuses] = useState<McpServerStatus[]>([]);
   const [staleStatus, setStaleStatus] = useState<ContextPackStaleStatus | null>(null);
   const [projectStaleStatus, setProjectStaleStatus] =
@@ -97,7 +110,9 @@ export function useWorkspace() {
   const [sendingChat, setSendingChat] = useState(false);
   const [streamingReply, setStreamingReply] = useState<{
     content: string;
+    thinking: string;
     toolTraces: ChatToolTrace[];
+    proposedToolCalls: ProposedToolCall[];
   } | null>(null);
   const [toast, setToast] = useState<{ message: string; isError?: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -179,6 +194,32 @@ export function useWorkspace() {
     }
   }, []);
 
+  const refreshProviderCatalog = useCallback(async () => {
+    try {
+      const [provRes, modelRes] = await Promise.all([
+        apiListProviders(),
+        apiListModels(),
+      ]);
+      setProviders(provRes.providers);
+      setCatalogModels(modelRes.models);
+    } catch {
+      // Non-fatal; catalog stays as last loaded.
+    }
+  }, []);
+
+  const refreshChatUsage = useCallback(async (postId?: string) => {
+    if (!postId) {
+      setChatUsage(null);
+      return;
+    }
+    try {
+      const usage = await apiGetChatUsage(postId);
+      setChatUsage(usage);
+    } catch {
+      // Ignore usage read errors.
+    }
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
     try {
       const [postList, projectList, settingsEnv] = await Promise.all([
@@ -190,6 +231,7 @@ export function useWorkspace() {
       setSecretStatus(settingsEnv.secretStatus);
       setPosts(postList);
       setProjects(projectList);
+      void refreshProviderCatalog();
 
       const bundles = await Promise.all(
         projectList.map((p) => apiGetProject(p.id).catch(() => null)),
@@ -220,6 +262,7 @@ export function useWorkspace() {
         activeProjId = created.meta.projectId;
       }
       void refreshMcpHealth(activeId, activeProjId);
+      void refreshChatUsage(activeId);
       setError(null);
     } catch (err) {
       setError(
@@ -228,7 +271,7 @@ export function useWorkspace() {
     } finally {
       setLoading(false);
     }
-  }, [refreshMcpHealth]);
+  }, [refreshMcpHealth, refreshProviderCatalog, refreshChatUsage]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -246,6 +289,7 @@ export function useWorkspace() {
       setActiveNote(null);
       setActiveView({ kind: "post", postId: bundle.meta.id });
       void refreshMcpHealth(bundle.meta.id, bundle.meta.projectId);
+      void refreshChatUsage(bundle.meta.id);
     } catch (err) {
       reportError("Could not open draft", err);
     }
@@ -673,7 +717,12 @@ export function useWorkspace() {
     chatAbortRef.current = controller;
 
     setSendingChat(true);
-    setStreamingReply({ content: "", toolTraces: [] });
+    setStreamingReply({
+      content: "",
+      thinking: "",
+      toolTraces: [],
+      proposedToolCalls: [],
+    });
     let addedUserId: string | null = null;
     try {
       await flushAllSaves();
@@ -697,13 +746,33 @@ export function useWorkspace() {
           onDelta: (text) => {
             setStreamingReply((prev) => ({
               content: (prev?.content ?? "") + text,
+              thinking: prev?.thinking ?? "",
               toolTraces: prev?.toolTraces ?? [],
+              proposedToolCalls: prev?.proposedToolCalls ?? [],
+            }));
+          },
+          onThinkingDelta: (text) => {
+            setStreamingReply((prev) => ({
+              content: prev?.content ?? "",
+              thinking: (prev?.thinking ?? "") + text,
+              toolTraces: prev?.toolTraces ?? [],
+              proposedToolCalls: prev?.proposedToolCalls ?? [],
             }));
           },
           onToolTrace: (trace) => {
             setStreamingReply((prev) => ({
               content: prev?.content ?? "",
+              thinking: prev?.thinking ?? "",
               toolTraces: [...(prev?.toolTraces ?? []), trace],
+              proposedToolCalls: prev?.proposedToolCalls ?? [],
+            }));
+          },
+          onProposedToolCall: (call) => {
+            setStreamingReply((prev) => ({
+              content: prev?.content ?? "",
+              thinking: prev?.thinking ?? "",
+              toolTraces: prev?.toolTraces ?? [],
+              proposedToolCalls: [...(prev?.proposedToolCalls ?? []), call],
             }));
           },
         },
@@ -720,6 +789,7 @@ export function useWorkspace() {
           chatMessages: [...withUser, assistantMessage],
         };
       });
+      void refreshChatUsage(postId);
     } catch (err) {
       if ((err as { name?: string })?.name !== "AbortError") {
         reportError("Chat request failed", err);
@@ -730,6 +800,52 @@ export function useWorkspace() {
       }
       setStreamingReply(null);
       setSendingChat(false);
+    }
+  };
+
+  const handleCompactChat = async () => {
+    if (!activePost) return;
+    try {
+      const res = await apiCompactChat(activePost.meta.id);
+      showToast(res.compacted ? "Chat context compacted" : "Nothing to compact yet");
+      void refreshChatUsage(activePost.meta.id);
+    } catch (err) {
+      reportError("Compaction failed", err);
+    }
+  };
+
+  const handleResetChat = async () => {
+    if (!activePost) return;
+    try {
+      await apiResetChat(activePost.meta.id);
+      showToast("Model context reset (history preserved)");
+      void refreshChatUsage(activePost.meta.id);
+    } catch (err) {
+      reportError("Could not reset context", err);
+    }
+  };
+
+  const handleSelectEditorialModel = async (nextSlot: ModelSlot) => {
+    setSettings((prev) => ({ ...prev, editorialModel: nextSlot }));
+    try {
+      const saved = await apiSaveSettings({ editorialModel: nextSlot });
+      setSettings(saved.settings);
+      setSecretStatus(saved.secretStatus);
+      void refreshChatUsage(activePost?.meta.id);
+    } catch (err) {
+      reportError("Could not switch model", err);
+    }
+  };
+
+  const handleProvidersChanged = (payload: {
+    providers: ConnectProviderInfo[];
+    models: CatalogModelInfo[];
+    settings?: WorkspaceSettings;
+  }) => {
+    setProviders(payload.providers);
+    setCatalogModels(payload.models);
+    if (payload.settings) {
+      setSettings(payload.settings);
     }
   };
 
@@ -764,6 +880,21 @@ export function useWorkspace() {
         callId,
         decision,
       );
+      if (res.live) {
+        setStreamingReply((prev) =>
+          prev
+            ? {
+                ...prev,
+                proposedToolCalls: prev.proposedToolCalls.map((c) =>
+                  c.id === callId
+                    ? { ...c, status: decision === "approve" ? "approved" : "rejected" }
+                    : c,
+                ),
+              }
+            : prev,
+        );
+        return;
+      }
       setActivePost((prev) =>
         prev && prev.meta.id === activePost.meta.id
           ? { ...prev, chatMessages: res.chatMessages }
@@ -841,6 +972,8 @@ export function useWorkspace() {
       const saved = await apiSaveSettings(next, clearSecrets);
       setSettings(saved.settings);
       setSecretStatus(saved.secretStatus);
+      void refreshProviderCatalog();
+      void refreshChatUsage(activePost?.meta.id);
       void refreshMcpHealth(activePost?.meta.id, activePost?.meta.projectId);
       showToast("Settings saved");
     } catch (err) {
@@ -860,6 +993,9 @@ export function useWorkspace() {
     distillingProject,
     settings,
     secretStatus,
+    providers,
+    catalogModels,
+    chatUsage,
     mcpStatuses,
     staleStatus,
     projectStaleStatus,
@@ -871,6 +1007,11 @@ export function useWorkspace() {
     loading,
     error,
     loadWorkspace,
+    refreshProviderCatalog,
+    handleProvidersChanged,
+    handleSelectEditorialModel,
+    handleCompactChat,
+    handleResetChat,
     flushAllSaves,
     handleSelectPost,
     handleCreatePost,

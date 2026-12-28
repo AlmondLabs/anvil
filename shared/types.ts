@@ -2,17 +2,73 @@ export type PostType = "long-form" | "short-form";
 
 export type CadenceMode = "standard" | "quiet" | "off";
 
-export type TabProviderKind =
-  | "anthropic"
-  | "openai-compatible"
-  | "gemini"
-  | "mlx-local";
+export type TabProviderKind = string;
+
+export type ReasoningEffort =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
 
 export type ModelSlotRole = "inline" | "editorial";
 
 export interface ModelSlot {
   provider: TabProviderKind;
   model: string;
+  thinkingLevel?: ReasoningEffort;
+}
+
+export interface ProviderAuthMethodInfo {
+  id: "api_key" | "oauth" | "local";
+  label: string;
+  description?: string;
+  placeholder?: string;
+}
+
+export interface ConnectProviderInfo {
+  id: string;
+  name: string;
+  authMethods: ProviderAuthMethodInfo[];
+  connected: boolean;
+  authType?: "api_key" | "oauth" | "env" | "local";
+  authSource?: string;
+  baseUrl?: string;
+  supportsBaseUrl?: boolean;
+  defaultModel?: string;
+  modelCount: number;
+}
+
+export interface CatalogModelInfo {
+  id: string;
+  name: string;
+  provider: string;
+  providerName: string;
+  contextWindow: number;
+  maxTokens: number;
+  reasoning: boolean;
+  supportedThinkingLevels: ReasoningEffort[];
+  supportsImages: boolean;
+  supportsCache: boolean;
+  cost: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+  };
+}
+
+export interface ChatUsageInfo {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalCostUsd: number;
+  contextWindow: number;
+  modelId: string;
+  provider: string;
 }
 
 export interface ProviderConfig {
@@ -76,7 +132,8 @@ export interface WorkspaceSettings {
   activeProvider: TabProviderKind;
   inlineModel: ModelSlot;
   editorialModel: ModelSlot;
-  providerConfigs: Record<TabProviderKind, ProviderConfig>;
+  providerConfigs: Record<string, ProviderConfig>;
+  customEndpoints?: Record<string, { baseUrl: string; model?: string }>;
   coreTabPrompt: string;
   voiceProfiles: Record<PostType, VoiceProfile>;
   mcpServers: McpServerConfig[];
@@ -84,7 +141,7 @@ export interface WorkspaceSettings {
 
 export interface SecretStatus {
   backend: "keychain" | "memory" | "file";
-  providers: Record<TabProviderKind, boolean>;
+  providers: Record<string, boolean>;
   mcpServers: Record<string, boolean>;
 }
 
@@ -215,6 +272,14 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   createdAt: string;
+  thinking?: string;
+  model?: string;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    costUsd?: number;
+  };
   proposedEdits?: ProposedEdit[];
   proposedResearchUpdates?: ProposedResearchUpdate[];
   proposedToolCalls?: ProposedToolCall[];
@@ -351,6 +416,10 @@ export interface TrajectoryEventInput {
   latencyMs: number;
   outcome: TrajectoryOutcome;
   acceptedText?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  costUsd?: number;
 }
 
 export interface TrajectorySettleInput {
@@ -376,6 +445,10 @@ export interface TrajectoryLogEntry {
   latencyMs: number;
   outcome: TrajectoryOutcome;
   acceptedText?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  costUsd?: number;
 }
 
 export interface TrajectorySettleEntry {

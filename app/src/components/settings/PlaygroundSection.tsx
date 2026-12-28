@@ -6,7 +6,7 @@ import type {
   TabTelemetryStats,
   WorkspaceSettings,
 } from "../../../../shared/types.ts";
-import { apiCompleteTab, apiGetTrajectoryStats } from "../../api.ts";
+import { apiGetTrajectoryStats, apiStreamTabCompletion } from "../../api.ts";
 
 interface PlaygroundSectionProps {
   draft: WorkspaceSettings;
@@ -34,7 +34,7 @@ export function PlaygroundSection({ draft }: PlaygroundSectionProps) {
     setTestResult(null);
     try {
       const controller = new AbortController();
-      const res = await apiCompleteTab(
+      const res = await apiStreamTabCompletion(
         {
           postId: "__playground__",
           postType,
@@ -48,6 +48,13 @@ export function PlaygroundSection({ draft }: PlaygroundSectionProps) {
           cadence: "standard",
           overrideSettings: draft,
         },
+        (partial) =>
+          setTestResult({
+            suggestion: partial,
+            provider: draft.inlineModel.provider,
+            model: draft.inlineModel.model,
+            latencyMs: 0,
+          }),
         controller.signal,
       );
       setTestResult(res);
