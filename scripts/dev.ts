@@ -137,15 +137,13 @@ if (vite === "other") {
 const desktopBuild = buildDesktop();
 
 if (!hot) {
-  if (!existsSync(join(root, "app", "dist", "index.html"))) {
-    console.error("anvil dev: building app/dist…");
-    const proc = spawnSync(
-      process.execPath,
-      ["x", "--bun", "vite", "build", "--config", "app/vite.config.ts"],
-      { cwd: root, stdio: "inherit", env },
-    );
-    if (proc.status !== 0) process.exit(proc.status ?? 1);
-  }
+  console.error("anvil dev: building app/dist…");
+  const proc = spawnSync(
+    process.execPath,
+    ["x", "--bun", "vite", "build", "--config", "app/vite.config.ts"],
+    { cwd: root, stdio: "inherit", env },
+  );
+  if (proc.status !== 0) process.exit(proc.status ?? 1);
   delete env.ANVIL_DEV_URL;
   console.error("anvil dev: launching Electron with built app/dist on anvil://app");
 } else {

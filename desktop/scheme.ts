@@ -151,7 +151,7 @@ export async function serveApp(
 
   const cacheControl = file.startsWith("assets/")
     ? "public, max-age=31536000, immutable"
-    : "no-cache";
+    : "no-store";
   const headers: Record<string, string> = {
     "content-type": contentType(file),
     "cache-control": cacheControl,

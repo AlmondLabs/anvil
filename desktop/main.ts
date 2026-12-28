@@ -246,7 +246,7 @@ void app.whenReady().then(async () => {
         if (reloadTimer) clearTimeout(reloadTimer);
         reloadTimer = setTimeout(() => {
           for (const win of BrowserWindow.getAllWindows()) {
-            win.webContents.reload();
+            win.webContents.reloadIgnoringCache();
           }
         }, 250);
       });
