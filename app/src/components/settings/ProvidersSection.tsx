@@ -3,12 +3,15 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Play,
   RefreshCw,
   Search,
+  Square,
 } from "lucide-react";
 import type {
   CatalogModelInfo,
   ConnectProviderInfo,
+  MlxServerStatus,
   ModelSlot,
   ModelSlotRole,
   WorkspaceSettings,
@@ -39,6 +42,7 @@ interface ProvidersSectionProps {
   draft: WorkspaceSettings;
   providers: ConnectProviderInfo[];
   models: CatalogModelInfo[];
+  mlxStatus: MlxServerStatus | null;
   onUpdateSlot: (role: ModelSlotRole, next: ModelSlot) => void;
   onProvidersChanged: (payload: {
     providers: ConnectProviderInfo[];
@@ -46,12 +50,15 @@ interface ProvidersSectionProps {
     settings?: WorkspaceSettings;
   }) => void;
   onRefreshCatalog: () => Promise<void>;
+  onRefreshMlx: () => Promise<MlxServerStatus | null>;
+  onStartMlx: (opts?: { model?: string; baseUrl?: string }) => Promise<void>;
+  onStopMlx: () => Promise<void>;
 }
 
 function authBadgeLabel(p: ConnectProviderInfo): string {
   if (p.authType === "oauth") return "Signed in";
   if (p.authType === "env") return p.authSource ? `Env · ${p.authSource}` : "Env";
-  if (p.authType === "local") return "Local";
+  if (p.authType === "local") return p.authSource || "Local";
   return "API key";
 }
 
@@ -67,14 +74,27 @@ export function ProvidersSection({
   draft,
   providers,
   models,
+  mlxStatus,
   onUpdateSlot,
   onProvidersChanged,
   onRefreshCatalog,
+  onRefreshMlx,
+  onStartMlx,
+  onStopMlx,
 }: ProvidersSectionProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [addingOpen, setAddingOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [refreshingAll, setRefreshingAll] = useState(false);
+
+  // Poll MLX status while the managed server is starting / downloading weights.
+  useEffect(() => {
+    if (mlxStatus?.state !== "starting") return;
+    const timer = setInterval(() => {
+      void onRefreshMlx();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [mlxStatus?.state, onRefreshMlx]);
 
   const connected = useMemo(
     () => providers.filter((p) => p.connected),
@@ -101,14 +121,44 @@ export function ProvidersSection({
     [providers],
   );
 
-  const isSlotReady = (slot: ModelSlot): boolean => {
-    if (slot.provider === "mlx-local") return true;
+  const getSlotStatus = (
+    slot: ModelSlot,
+  ): { label: string; tone: "ok" | "warn" | "info" } => {
+    if (slot.provider === "mlx-local") {
+      if (!mlxStatus) return { label: "Ready", tone: "ok" };
+      if (mlxStatus.state === "running") {
+        return {
+          label: mlxStatus.managed ? "Running" : "Running (ext)",
+          tone: "ok",
+        };
+      }
+      if (mlxStatus.state === "starting") {
+        return { label: "Starting…", tone: "info" };
+      }
+      if (mlxStatus.state === "stopped") {
+        return { label: "Auto-starts", tone: "ok" };
+      }
+      if (mlxStatus.state === "missing_runtime") {
+        return { label: "Install mlx-lm", tone: "warn" };
+      }
+      return { label: "Server error", tone: "warn" };
+    }
     const normalized = slot.provider === "gemini" ? "google" : slot.provider;
-    return providers.some(
-      (p) =>
-        (p.id === slot.provider || p.id === normalized) && p.connected,
+    const ready = providers.some(
+      (p) => (p.id === slot.provider || p.id === normalized) && p.connected,
     );
+    return ready
+      ? { label: "Ready", tone: "ok" }
+      : { label: "Connect provider", tone: "warn" };
   };
+
+  const preferredMlxModel =
+    draft.editorialModel.provider === "mlx-local"
+      ? draft.editorialModel.model
+      : draft.inlineModel.provider === "mlx-local"
+        ? draft.inlineModel.model
+        : draft.providerConfigs["mlx-local"]?.model ||
+          "mlx-community/Qwen2.5-1.5B-Instruct-4bit";
 
   const handleRefreshAll = async () => {
     setRefreshingAll(true);
@@ -128,7 +178,7 @@ export function ProvidersSection({
     slot: ModelSlot,
     showEffort: boolean,
   ) => {
-    const ready = isSlotReady(slot);
+    const badge = getSlotStatus(slot);
     return (
       <div className="space-y-2.5 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-[#f8f8f7] p-3.5">
         <div className="flex items-start justify-between gap-2">
@@ -140,12 +190,14 @@ export function ProvidersSection({
           </div>
           <span
             className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-              ready
+              badge.tone === "ok"
                 ? "bg-[#edf3ec] text-[#2f6b4a]"
-                : "bg-[#fbf3db] text-[#8f6216]"
+                : badge.tone === "info"
+                  ? "bg-[#e8f1fb] text-[#1b6ec2]"
+                  : "bg-[#fbf3db] text-[#8f6216]"
             }`}
           >
-            {ready ? "Ready" : "Connect provider"}
+            {badge.label}
           </span>
         </div>
 
@@ -228,6 +280,10 @@ export function ProvidersSection({
               key={p.id}
               provider={p}
               open={expandedId === p.id}
+              mlxStatus={p.id === "mlx-local" ? mlxStatus : undefined}
+              preferredMlxModel={preferredMlxModel}
+              onStartMlx={onStartMlx}
+              onStopMlx={onStopMlx}
               onToggle={() =>
                 setExpandedId((cur) => (cur === p.id ? null : p.id))
               }
@@ -292,6 +348,10 @@ export function ProvidersSection({
                   key={p.id}
                   provider={p}
                   open={expandedId === p.id}
+                  mlxStatus={p.id === "mlx-local" ? mlxStatus : undefined}
+                  preferredMlxModel={preferredMlxModel}
+                  onStartMlx={onStartMlx}
+                  onStopMlx={onStopMlx}
                   onToggle={() =>
                     setExpandedId((cur) => (cur === p.id ? null : p.id))
                   }
@@ -312,11 +372,19 @@ export function ProvidersSection({
 function ProviderRow({
   provider,
   open,
+  mlxStatus,
+  preferredMlxModel,
+  onStartMlx,
+  onStopMlx,
   onToggle,
   onChanged,
 }: {
   provider: ConnectProviderInfo;
   open: boolean;
+  mlxStatus?: MlxServerStatus | null;
+  preferredMlxModel: string;
+  onStartMlx: (opts?: { model?: string; baseUrl?: string }) => Promise<void>;
+  onStopMlx: () => Promise<void>;
   onToggle: () => void;
   onChanged: (payload: {
     providers: ConnectProviderInfo[];
@@ -477,6 +545,88 @@ function ProviderRow({
 
       {open && (
         <div className="space-y-3 border-t border-[rgba(55,53,47,0.06)] bg-[#fafaf9] px-9 py-3">
+          {provider.id === "mlx-local" && mlxStatus && (
+            <div className="space-y-2 rounded-[7px] border border-[rgba(55,53,47,0.1)] bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-semibold text-[#37352f]">
+                    Anvil Managed MLX Server
+                  </div>
+                  <div className="truncate font-mono text-[10.5px] text-[#6f6e69]">
+                    {mlxStatus.state === "running"
+                      ? mlxStatus.managed
+                        ? `Running (managed · PID ${mlxStatus.pid ?? "?"})`
+                        : "Running (external server adopted)"
+                      : mlxStatus.state === "starting"
+                        ? `Starting & loading ${mlxStatus.model ?? preferredMlxModel}…`
+                        : mlxStatus.state === "missing_runtime"
+                          ? "mlx-lm not installed"
+                          : mlxStatus.state === "error"
+                            ? "Server error"
+                            : "Stopped (auto-starts on use)"}
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {mlxStatus.state === "running" && mlxStatus.managed ? (
+                    <button
+                      type="button"
+                      onClick={() => void onStopMlx()}
+                      className="inline-flex items-center gap-1 rounded-[5px] border border-[rgba(212,76,71,0.3)] bg-white px-2.5 py-1 text-[11px] font-medium text-[#c2413c] hover:bg-[#fdebeb]"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      Stop Server
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={
+                        mlxStatus.state === "starting" ||
+                        mlxStatus.state === "missing_runtime"
+                      }
+                      onClick={() =>
+                        void onStartMlx({
+                          model: preferredMlxModel,
+                          baseUrl: baseUrl.trim() || undefined,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-[5px] bg-[#2383e2] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1b6ec2] disabled:opacity-50"
+                    >
+                      <Play className="h-2.5 w-2.5 fill-current" />
+                      {mlxStatus.state === "starting"
+                        ? "Starting…"
+                        : "Start Server"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(mlxStatus.model || mlxStatus.loadedModels.length > 0) && (
+                <div className="text-[10.5px] text-[#6f6e69]">
+                  Model:{" "}
+                  <span className="font-mono text-[#37352f]">
+                    {mlxStatus.loadedModels[0] ?? mlxStatus.model}
+                  </span>
+                </div>
+              )}
+
+              {mlxStatus.state === "missing_runtime" && (
+                <div className="rounded-[5px] bg-[#fbf3db] px-2.5 py-1.5 font-mono text-[10.5px] text-[#8f6216]">
+                  uv tool install mlx-lm &nbsp;(or: pip install mlx-lm)
+                </div>
+              )}
+
+              {mlxStatus.state === "error" && mlxStatus.error && (
+                <div className="rounded-[5px] bg-[#fdebeb] px-2.5 py-1.5 text-[11px] text-[#c2413c]">
+                  <div>{mlxStatus.error}</div>
+                  <div className="mt-0.5 font-mono text-[10px] opacity-80">
+                    Log: {mlxStatus.logFile}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {provider.authMethods.length > 1 && (
             <div className="inline-flex rounded-[6px] bg-[#eeede9] p-0.5">
               {provider.authMethods.map((m) => (

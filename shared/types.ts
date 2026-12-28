@@ -71,6 +71,26 @@ export interface ChatUsageInfo {
   provider: string;
 }
 
+export type MlxServerState =
+  | "stopped"
+  | "starting"
+  | "running"
+  | "error"
+  | "missing_runtime";
+
+export interface MlxServerStatus {
+  state: MlxServerState;
+  managed: boolean;
+  baseUrl: string;
+  port: number;
+  model: string | null;
+  loadedModels: string[];
+  pid: number | null;
+  runtime: string | null;
+  logFile: string;
+  error: string | null;
+}
+
 export interface ProviderConfig {
   baseUrl: string;
   model: string;

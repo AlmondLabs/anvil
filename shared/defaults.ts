@@ -69,7 +69,7 @@ export const DEFAULT_SETTINGS: WorkspaceSettings = {
       apiKey: "",
     },
     "mlx-local": {
-      baseUrl: "http://127.0.0.1:8080/v1",
+      baseUrl: "http://127.0.0.1:42425/v1",
       model: "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
       apiKey: "",
     },

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   createModels,
   createProvider,
@@ -15,6 +18,47 @@ import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { WorkspaceSettings } from "../shared/types.ts";
 import type { ResolvedModelConfig } from "./llm.ts";
+import { DEFAULT_MLX_BASE_URL } from "./mlx-manager.ts";
+
+export const CURATED_MLX_MODELS = [
+  "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+  "mlx-community/Qwen2.5-3B-Instruct-4bit",
+  "mlx-community/Qwen2.5-7B-Instruct-4bit",
+  "mlx-community/Qwen3-4B-4bit",
+  "mlx-community/Qwen3-8B-4bit",
+  "mlx-community/Llama-3.2-3B-Instruct-4bit",
+];
+
+function discoverLocalCachedMlxModels(): string[] {
+  const hfHome =
+    process.env.HF_HOME?.trim() || path.join(os.homedir(), ".cache", "huggingface");
+  const hubDir = path.join(hfHome, "hub");
+  try {
+    return fs
+      .readdirSync(hubDir)
+      .filter((name) => name.startsWith("models--mlx-community--"))
+      .map((name) => name.slice("models--".length).replace("--", "/"))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function buildBaselineMlxModelIds(defaultModel: string): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const id of [
+    defaultModel,
+    ...discoverLocalCachedMlxModels(),
+    ...CURATED_MLX_MODELS,
+  ]) {
+    const trimmed = id.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    ordered.push(trimmed);
+  }
+  return ordered;
+}
 
 let oauthRegistered = false;
 function ensureOAuthFlowsRegistered(): void {
@@ -103,13 +147,16 @@ export function registerCustomAnvilProviders(
   settings: WorkspaceSettings,
 ): void {
   const mlxCfg = settings.customEndpoints?.["mlx-local"] ?? settings.providerConfigs["mlx-local"];
-  const mlxBase = (mlxCfg?.baseUrl || "http://127.0.0.1:8080/v1").trim().replace(/\/+$/, "");
+  const mlxBase = (mlxCfg?.baseUrl || DEFAULT_MLX_BASE_URL).trim().replace(/\/+$/, "");
   const mlxDefaultModel = mlxCfg?.model?.trim() || "mlx-community/Qwen2.5-1.5B-Instruct-4bit";
+  const baselineMlxModels = buildBaselineMlxModelIds(mlxDefaultModel).map((id) =>
+    makeOpenAICompatModel("mlx-local", mlxBase, id),
+  );
 
   models.setProvider(
     createProvider({
       id: "mlx-local",
-      name: "Local MLX / Ollama / LM Studio",
+      name: "Local Apple Silicon MLX",
       baseUrl: mlxBase,
       auth: {
         apiKey: {
@@ -125,10 +172,16 @@ export function registerCustomAnvilProviders(
           },
         },
       },
-      models: [makeOpenAICompatModel("mlx-local", mlxBase, mlxDefaultModel)],
+      models: baselineMlxModels,
       fetchModels: async (ctx) => {
         const key = ctx.credential?.type === "api_key" ? ctx.credential.key : undefined;
-        return fetchOpenAICompatModels("mlx-local", mlxBase, key, ctx.signal);
+        const live = await fetchOpenAICompatModels("mlx-local", mlxBase, key, ctx.signal);
+        const byId = new Map<string, Model<"openai-completions">>();
+        for (const m of live) byId.set(m.id, m);
+        for (const m of baselineMlxModels) {
+          if (!byId.has(m.id)) byId.set(m.id, m);
+        }
+        return Array.from(byId.values());
       },
       api: openAICompletionsApi(),
     }),

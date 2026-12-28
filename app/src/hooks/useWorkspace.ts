@@ -12,6 +12,7 @@ import {
   apiDeleteResearchNote,
   apiDistillProjectContextPack,
   apiGetChatUsage,
+  apiGetMlxStatus,
   apiGetPost,
   apiGetProject,
   apiGetResearchNote,
@@ -34,6 +35,8 @@ import {
   apiSaveProjectContextPack,
   apiSaveResearchNote,
   apiSaveSettings,
+  apiStartMlxServer,
+  apiStopMlxServer,
   apiStreamChat,
   apiUnpinMcpSource,
   apiUnpinProjectMcpSource,
@@ -51,6 +54,7 @@ import type {
   ConnectProviderInfo,
   ContextPackStaleStatus,
   McpServerStatus,
+  MlxServerStatus,
   ModelSlot,
   PostBundle,
   PostMeta,
@@ -101,6 +105,7 @@ export function useWorkspace() {
   const [secretStatus, setSecretStatus] = useState<SecretStatus>(DEFAULT_SECRET_STATUS);
   const [providers, setProviders] = useState<ConnectProviderInfo[]>([]);
   const [catalogModels, setCatalogModels] = useState<CatalogModelInfo[]>([]);
+  const [mlxStatus, setMlxStatus] = useState<MlxServerStatus | null>(null);
   const [chatUsage, setChatUsage] = useState<ChatUsageInfo | null>(null);
   const [mcpStatuses, setMcpStatuses] = useState<McpServerStatus[]>([]);
   const [staleStatus, setStaleStatus] = useState<ContextPackStaleStatus | null>(null);
@@ -194,6 +199,16 @@ export function useWorkspace() {
     }
   }, []);
 
+  const refreshMlxStatus = useCallback(async () => {
+    try {
+      const status = await apiGetMlxStatus();
+      setMlxStatus(status);
+      return status;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const refreshProviderCatalog = useCallback(async () => {
     try {
       const [provRes, modelRes] = await Promise.all([
@@ -202,10 +217,45 @@ export function useWorkspace() {
       ]);
       setProviders(provRes.providers);
       setCatalogModels(modelRes.models);
+      void refreshMlxStatus();
     } catch {
       // Non-fatal; catalog stays as last loaded.
     }
-  }, []);
+  }, [refreshMlxStatus]);
+
+  const handleStartMlx = useCallback(
+    async (opts?: { model?: string; baseUrl?: string }) => {
+      try {
+        setMlxStatus((prev) =>
+          prev ? { ...prev, state: "starting", error: null } : prev,
+        );
+        const res = await apiStartMlxServer(opts);
+        setMlxStatus(res.status);
+        setCatalogModels(res.models);
+        void refreshProviderCatalog();
+        showToast(
+          res.status.managed
+            ? "MLX server started"
+            : "Connected to existing MLX server",
+        );
+      } catch (err) {
+        void refreshMlxStatus();
+        reportError("Could not start MLX server", err);
+      }
+    },
+    [refreshMlxStatus, refreshProviderCatalog, showToast, reportError],
+  );
+
+  const handleStopMlx = useCallback(async () => {
+    try {
+      const res = await apiStopMlxServer();
+      setMlxStatus(res.status);
+      void refreshProviderCatalog();
+      showToast("MLX server stopped");
+    } catch (err) {
+      reportError("Could not stop MLX server", err);
+    }
+  }, [refreshProviderCatalog, showToast, reportError]);
 
   const refreshChatUsage = useCallback(async (postId?: string) => {
     if (!postId) {
@@ -995,6 +1045,7 @@ export function useWorkspace() {
     secretStatus,
     providers,
     catalogModels,
+    mlxStatus,
     chatUsage,
     mcpStatuses,
     staleStatus,
@@ -1008,6 +1059,9 @@ export function useWorkspace() {
     error,
     loadWorkspace,
     refreshProviderCatalog,
+    refreshMlxStatus,
+    handleStartMlx,
+    handleStopMlx,
     handleProvidersChanged,
     handleSelectEditorialModel,
     handleCompactChat,

@@ -63,13 +63,16 @@ import {
 } from "./chat-engine.ts";
 import { ChatHarnessManager } from "./chat-store.ts";
 import { AnvilCredentialStore } from "./credentials.ts";
+import { resolveModelSlot } from "./llm.ts";
 import { acquireDaemonLock } from "./lock.ts";
+import { DEFAULT_MLX_BASE_URL, MlxManager } from "./mlx-manager.ts";
 import { createAnvilModels, registerCustomAnvilProviders } from "./pi-models.ts";
 import { AnvilProviders, deviceIdIn } from "./providers.ts";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import type {
   ClearSecretsInput,
   CmdKRequest,
+  ModelSlotRole,
   NextEditRequest,
   PinnedSource,
   PostMeta,
@@ -250,6 +253,7 @@ export interface AnvilServerOptions {
   mcpFetch?: FetchFn;
   authToken?: string;
   mcpManager?: McpClientManager;
+  mlxManager?: MlxManager;
 }
 
 interface ContextPackTarget {
@@ -547,6 +551,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
     return secretsPromise;
   };
 
+  const mlxManager = options?.mlxManager ?? new MlxManager({ dataDir });
+
   let piRuntimePromise: Promise<{
     credentials: AnvilCredentialStore;
     models: MutableModels;
@@ -564,11 +570,44 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           models: () => models,
           credentials,
           deviceId: deviceIdIn(path.join(dataDir, "device-id")),
+          mlxManager,
         });
         return { credentials, models, providers };
       })();
     }
     return piRuntimePromise;
+  };
+
+  const ensureMlxForSlot = async (
+    settings: WorkspaceSettings,
+    role: ModelSlotRole,
+    mode: "await" | "background",
+    signal?: AbortSignal,
+  ): Promise<{ ready: boolean; reason?: string }> => {
+    const cfg = resolveModelSlot(settings, role);
+    if (cfg.provider !== "mlx-local") return { ready: true };
+    const targetUrl = (cfg.baseUrl || DEFAULT_MLX_BASE_URL).trim().replace(/\/+$/, "");
+    if (mode === "await") {
+      await mlxManager.ensureStarted({
+        baseUrl: targetUrl,
+        model: cfg.model,
+        signal,
+      });
+      return { ready: true };
+    }
+    const cur = mlxManager.currentStatus();
+    if (
+      cur.state === "running" &&
+      cur.baseUrl === targetUrl &&
+      (cur.model === cfg.model || cur.loadedModels.includes(cfg.model))
+    ) {
+      return { ready: true };
+    }
+    mlxManager.triggerBackgroundStart({
+      baseUrl: targetUrl,
+      model: cfg.model,
+    });
+    return { ready: false, reason: "mlx_starting" };
   };
 
   const harnessManager = new ChatHarnessManager(() => {
@@ -706,6 +745,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         }
         const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        await ensureMlxForSlot(resolved, "editorial", "await").catch(() => {});
         const combined = notes
           .map((n) => `## ${n.title}\n${n.markdown}`)
           .join("\n\n");
@@ -1039,6 +1079,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
         let toolTraces: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["toolTraces"] = [];
         try {
+          await ensureMlxForSlot(resolved, "editorial", "await", controller.signal);
           const result = await runCritiqueChatWithMcp({
             settings: resolved,
             postId,
@@ -1208,6 +1249,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
         let toolTraces: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["toolTraces"] = [];
         try {
+          await ensureMlxForSlot(resolved, "editorial", "await");
           const result = await runCritiqueChatWithMcp({
             settings: resolved,
             postId,
@@ -1542,10 +1584,78 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         rt.credentials.invalidate();
         registerCustomAnvilProviders(rt.models, bundle.resolved);
         await mcpManager.syncServers(bundle.resolved.mcpServers);
+        // If either slot switched to a different MLX model while running, warm/restart it cleanly.
+        const mlxCur = mlxManager.currentStatus();
+        if (mlxCur.state === "running" || mlxCur.state === "starting") {
+          const preferred =
+            bundle.resolved.editorialModel.provider === "mlx-local"
+              ? bundle.resolved.editorialModel
+              : bundle.resolved.inlineModel.provider === "mlx-local"
+                ? bundle.resolved.inlineModel
+                : null;
+          if (preferred && mlxCur.model !== preferred.model) {
+            const mlxCfg = resolveModelSlot(
+              bundle.resolved,
+              bundle.resolved.editorialModel.provider === "mlx-local"
+                ? "editorial"
+                : "inline",
+            );
+            mlxManager.triggerBackgroundStart({
+              baseUrl: mlxCfg.baseUrl || DEFAULT_MLX_BASE_URL,
+              model: mlxCfg.model,
+            });
+          }
+        }
         sendJson(res, 200, {
           settings: bundle.publicSettings,
           secretStatus: bundle.secretStatus,
         });
+        return;
+      }
+
+      // -----------------------------------------------------------------
+      // Anvil-Managed Local MLX Server API
+      // -----------------------------------------------------------------
+      if (pathname === "/api/mlx/status" && method === "GET") {
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const baseUrl =
+          resolved.customEndpoints?.["mlx-local"]?.baseUrl ??
+          resolved.providerConfigs["mlx-local"]?.baseUrl ??
+          DEFAULT_MLX_BASE_URL;
+        const status = await mlxManager.status(baseUrl);
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (pathname === "/api/mlx/start" && method === "POST") {
+        const body = await readJsonBody<{ model?: string; baseUrl?: string }>(req).catch(
+          () => ({ model: undefined, baseUrl: undefined }),
+        );
+        const rt = await ensureModels();
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const cfg = resolved.customEndpoints?.["mlx-local"] ?? resolved.providerConfigs["mlx-local"];
+        const baseUrl = (body.baseUrl?.trim() || cfg?.baseUrl || DEFAULT_MLX_BASE_URL).replace(
+          /\/+$/,
+          "",
+        );
+        const model =
+          body.model?.trim() ||
+          (resolved.editorialModel.provider === "mlx-local"
+            ? resolved.editorialModel.model
+            : resolved.inlineModel.provider === "mlx-local"
+              ? resolved.inlineModel.model
+              : cfg?.model) ||
+          "mlx-community/Qwen2.5-1.5B-Instruct-4bit";
+        const status = await mlxManager.ensureStarted({ baseUrl, model });
+        await rt.providers.refresh("mlx-local").catch(() => {});
+        const models = await rt.providers.listModels();
+        sendJson(res, 200, { status, models });
+        return;
+      }
+
+      if (pathname === "/api/mlx/stop" && method === "POST") {
+        const status = await mlxManager.stop();
+        sendJson(res, 200, { status });
         return;
       }
 
@@ -1575,6 +1685,23 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         });
         const writeSse = openSse(res);
         try {
+          const mlxGate = await ensureMlxForSlot(
+            effectiveSettings,
+            "inline",
+            "background",
+          );
+          if (!mlxGate.ready) {
+            const cfg = resolveModelSlot(effectiveSettings, "inline");
+            writeSse({
+              type: "done",
+              suggestion: "",
+              provider: cfg.provider,
+              model: cfg.model,
+              latencyMs: 0,
+              skippedReason: mlxGate.reason,
+            });
+            return;
+          }
           const result = await streamTabCompletion(
             body,
             effectiveSettings,
@@ -1620,6 +1747,22 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
         });
+        const mlxGate = await ensureMlxForSlot(
+          effectiveSettings,
+          "inline",
+          "background",
+        );
+        if (!mlxGate.ready) {
+          const cfg = resolveModelSlot(effectiveSettings, "inline");
+          sendJson(res, 200, {
+            suggestion: "",
+            provider: cfg.provider,
+            model: cfg.model,
+            latencyMs: 0,
+            skippedReason: mlxGate.reason,
+          });
+          return;
+        }
         const result = await completeTab(
           body,
           effectiveSettings,
@@ -1648,6 +1791,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
         });
+        const mlxGate = await ensureMlxForSlot(resolved, "inline", "background");
+        if (!mlxGate.ready) {
+          const cfg = resolveModelSlot(resolved, "inline");
+          sendJson(res, 200, {
+            suggestion: null,
+            provider: cfg.provider,
+            model: cfg.model,
+            latencyMs: 0,
+            skippedReason: mlxGate.reason,
+          });
+          return;
+        }
         const result = await predictNextEdit(
           body,
           resolved,
@@ -1676,6 +1831,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
         });
+        await ensureMlxForSlot(resolved, "editorial", "await", controller.signal);
         const result = await runCmdKEdit(
           body,
           resolved,
@@ -1732,6 +1888,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
   });
 
   server.on("close", () => {
+    void mlxManager.stop();
     void harnessManager.closeAll();
     void mcpManager.closeAll();
   });
@@ -1752,21 +1909,24 @@ if (isMain) {
   }
   ensureStarterPost(dataDir);
   const port = Number(process.env.ANVIL_PORT ?? 42424);
-  const server = createAnvilServer({ dataDir });
+  const mlxManager = new MlxManager({ dataDir });
+  const server = createAnvilServer({ dataDir, mlxManager });
 
   // Clean shutdown on SIGINT / SIGTERM
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    server.close(() => {
-      lock.release();
-      process.exit(0);
+    void mlxManager.stop().finally(() => {
+      server.close(() => {
+        lock.release();
+        process.exit(0);
+      });
     });
     setTimeout(() => {
       lock.release();
       process.exit(0);
-    }, 2000).unref?.();
+    }, 3500).unref?.();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
@@ -1790,5 +1950,23 @@ if (isMain) {
   server.listen(port, "127.0.0.1", () => {
     console.log(`Anvil daemon listening on http://127.0.0.1:${port} (data: ${dataDir})`);
     process.send?.("ready");
+    // Warm managed MLX server in the background if either model slot uses it.
+    void createKeychainSecrets()
+      .then((secrets) => loadSettingsWithSecrets(dataDir, secrets))
+      .then(({ resolved }) => {
+        const preferred =
+          resolved.editorialModel.provider === "mlx-local"
+            ? resolveModelSlot(resolved, "editorial")
+            : resolved.inlineModel.provider === "mlx-local"
+              ? resolveModelSlot(resolved, "inline")
+              : null;
+        if (preferred) {
+          mlxManager.triggerBackgroundStart({
+            baseUrl: preferred.baseUrl || DEFAULT_MLX_BASE_URL,
+            model: preferred.model,
+          });
+        }
+      })
+      .catch(() => {});
   });
 }

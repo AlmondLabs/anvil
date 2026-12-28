@@ -12,10 +12,12 @@ import {
 import type {
   CatalogModelInfo,
   ConnectProviderInfo,
+  MlxServerStatus,
   ProviderAuthMethodInfo,
   ReasoningEffort,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import type { MlxManager } from "./mlx-manager.ts";
 
 // Mirror Loki's policy: Anthropic uses API keys instead of subscription OAuth.
 export const NO_SIGN_IN = new Set(["anthropic"]);
@@ -94,6 +96,7 @@ export class AnvilProviders {
   private readonly getModels: () => Models;
   private readonly credentials: CredentialStore;
   private readonly deviceId: () => string;
+  private readonly mlxManager?: MlxManager;
   private readonly pending = new Map<string, PendingSignIn>();
   private readonly signInStatuses = new Map<string, SignInStatus>();
 
@@ -101,6 +104,7 @@ export class AnvilProviders {
     models: Models | (() => Models);
     credentials: CredentialStore;
     deviceId?: () => string;
+    mlxManager?: MlxManager;
   }) {
     this.getModels =
       typeof options.models === "function"
@@ -108,6 +112,7 @@ export class AnvilProviders {
         : () => options.models as Models;
     this.credentials = options.credentials;
     this.deviceId = options.deviceId ?? (() => randomUUID());
+    this.mlxManager = options.mlxManager;
   }
 
   private get models(): Models {
@@ -131,9 +136,20 @@ export class AnvilProviders {
           this.supportsOAuth(p.id),
       );
 
-    const checks = await Promise.all(
-      all.map((p) => this.models.checkAuth(p.id).catch(() => undefined)),
-    );
+    const mlxProvider = all.find((p) => p.id === "mlx-local");
+    const mlxBaseUrl =
+      settings?.customEndpoints?.["mlx-local"]?.baseUrl ??
+      settings?.providerConfigs?.["mlx-local"]?.baseUrl ??
+      mlxProvider?.baseUrl;
+
+    const [checks, mlxStatus] = await Promise.all([
+      Promise.all(
+        all.map((p) => this.models.checkAuth(p.id).catch(() => undefined)),
+      ),
+      this.mlxManager
+        ? this.mlxManager.status(mlxBaseUrl).catch(() => null)
+        : Promise.resolve<MlxServerStatus | null>(null),
+    ]);
 
     const infos: ConnectProviderInfo[] = all.map((p, idx) => {
       const check = checks[idx];
@@ -144,8 +160,8 @@ export class AnvilProviders {
       if (isLocal) {
         authMethods.push({
           id: "local",
-          label: "Local endpoint",
-          description: "No API key required for localhost servers",
+          label: "Managed MLX server",
+          description: "Anvil starts & stops mlx_lm.server automatically",
           placeholder: "Optional Bearer token",
         });
       } else if (p.auth.apiKey?.login) {
@@ -166,8 +182,31 @@ export class AnvilProviders {
       }
 
       let authType: ConnectProviderInfo["authType"];
+      let authSource = check?.source;
+      let connected = Boolean(check);
       if (isLocal) {
         authType = "local";
+        if (mlxStatus) {
+          connected =
+            mlxStatus.state === "running" ||
+            mlxStatus.state === "stopped" ||
+            mlxStatus.state === "starting";
+          authSource =
+            mlxStatus.state === "running"
+              ? mlxStatus.managed
+                ? "Running (managed)"
+                : "Running (external)"
+              : mlxStatus.state === "starting"
+                ? "Starting…"
+                : mlxStatus.state === "missing_runtime"
+                  ? "mlx-lm not installed"
+                  : mlxStatus.state === "error"
+                    ? "Server error"
+                    : "Auto-starts on use";
+        } else {
+          connected = true;
+          authSource = "Local";
+        }
       } else if (check) {
         if (check.type === "oauth") authType = "oauth";
         else if (
@@ -191,9 +230,9 @@ export class AnvilProviders {
         id: p.id,
         name: p.name,
         authMethods,
-        connected: isLocal ? true : Boolean(check),
+        connected,
         ...(authType ? { authType } : {}),
-        ...(check?.source ? { authSource: check.source } : {}),
+        ...(authSource ? { authSource } : {}),
         ...(baseUrl ? { baseUrl } : {}),
         ...(supportsBaseUrl ? { supportsBaseUrl: true } : {}),
         ...(p.getDefaultModelId?.()

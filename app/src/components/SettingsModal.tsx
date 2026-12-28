@@ -12,6 +12,7 @@ import type {
   CatalogModelInfo,
   ClearSecretsInput,
   ConnectProviderInfo,
+  MlxServerStatus,
   ModelSlot,
   PostType,
   SecretStatus,
@@ -40,6 +41,7 @@ interface SettingsModalProps {
   secretStatus: SecretStatus;
   providers: ConnectProviderInfo[];
   models: CatalogModelInfo[];
+  mlxStatus: MlxServerStatus | null;
   initialSection?: SettingsSection;
   onSave: (
     next: WorkspaceSettings,
@@ -51,6 +53,9 @@ interface SettingsModalProps {
     settings?: WorkspaceSettings;
   }) => void;
   onRefreshCatalog: () => Promise<void>;
+  onRefreshMlx: () => Promise<MlxServerStatus | null>;
+  onStartMlx: (opts?: { model?: string; baseUrl?: string }) => Promise<void>;
+  onStopMlx: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -67,10 +72,14 @@ export function SettingsModal({
   secretStatus,
   providers,
   models,
+  mlxStatus,
   initialSection = "providers",
   onSave,
   onProvidersChanged,
   onRefreshCatalog,
+  onRefreshMlx,
+  onStartMlx,
+  onStopMlx,
   onClose,
 }: SettingsModalProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -231,6 +240,7 @@ export function SettingsModal({
                 draft={draft}
                 providers={providers}
                 models={models}
+                mlxStatus={mlxStatus}
                 onUpdateSlot={(role, nextSlot: ModelSlot) =>
                   setDraft((prev) => {
                     const key = role === "inline" ? "inlineModel" : "editorialModel";
@@ -254,6 +264,9 @@ export function SettingsModal({
                   }
                 }}
                 onRefreshCatalog={onRefreshCatalog}
+                onRefreshMlx={onRefreshMlx}
+                onStartMlx={onStartMlx}
+                onStopMlx={onStopMlx}
               />
             )}
 

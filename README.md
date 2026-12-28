@@ -24,6 +24,7 @@ bun run dev
 ## Ports & Storage
 
 - Daemon API: `http://127.0.0.1:42424` (override with `ANVIL_PORT`)
+- Managed local MLX server: `http://127.0.0.1:42425/v1` (auto-started and stopped by Anvil; logs at `~/.anvil/logs/mlx.log`)
 - Dev Web UI: `http://127.0.0.1:5174`
 - Local data directory: `~/.anvil` (override with `ANVIL_DATA_DIR`)
 - Daemon logs: `~/.anvil/logs/daemon.log`

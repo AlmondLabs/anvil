@@ -9,6 +9,7 @@ import type {
   ConnectProviderInfo,
   ContextPackStaleStatus,
   McpServerStatus,
+  MlxServerStatus,
   NextEditRequest,
   NextEditResponse,
   PinnedSource,
@@ -637,6 +638,30 @@ export async function apiRefreshProviders(
   return jsonRequest("/api/providers/refresh", {
     method: "POST",
     body: JSON.stringify(providerId ? { providerId } : {}),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Anvil-Managed Local MLX Server API
+// ---------------------------------------------------------------------------
+
+export async function apiGetMlxStatus(): Promise<MlxServerStatus> {
+  return jsonRequest<MlxServerStatus>("/api/mlx/status");
+}
+
+export async function apiStartMlxServer(body?: {
+  model?: string;
+  baseUrl?: string;
+}): Promise<{ status: MlxServerStatus; models: CatalogModelInfo[] }> {
+  return jsonRequest("/api/mlx/start", {
+    method: "POST",
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export async function apiStopMlxServer(): Promise<{ status: MlxServerStatus }> {
+  return jsonRequest("/api/mlx/stop", {
+    method: "POST",
   });
 }
 

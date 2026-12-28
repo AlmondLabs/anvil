@@ -320,7 +320,14 @@ export function App() {
       ? ws.projectBundles[ws.activeView.projectId] ?? null
       : activeProject;
   const isProviderReady = (providerId: string) => {
-    if (providerId === "mlx-local") return true;
+    if (providerId === "mlx-local") {
+      if (!ws.mlxStatus) return true;
+      return (
+        ws.mlxStatus.state === "running" ||
+        ws.mlxStatus.state === "stopped" ||
+        ws.mlxStatus.state === "starting"
+      );
+    }
     const normalized = providerId === "gemini" ? "google" : providerId;
     if (
       ws.providers.some(
@@ -735,10 +742,14 @@ export function App() {
           secretStatus={ws.secretStatus}
           providers={ws.providers}
           models={ws.catalogModels}
+          mlxStatus={ws.mlxStatus}
           initialSection={settingsSection}
           onSave={ws.handleSaveSettings}
           onProvidersChanged={ws.handleProvidersChanged}
           onRefreshCatalog={ws.refreshProviderCatalog}
+          onRefreshMlx={ws.refreshMlxStatus}
+          onStartMlx={ws.handleStartMlx}
+          onStopMlx={ws.handleStopMlx}
           onClose={() => setSettingsOpen(false)}
         />
       )}
