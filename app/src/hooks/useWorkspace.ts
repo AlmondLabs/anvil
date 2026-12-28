@@ -29,7 +29,7 @@ import {
   apiSaveProjectContextPack,
   apiSaveResearchNote,
   apiSaveSettings,
-  apiSendChat,
+  apiStreamChat,
   apiUnpinMcpSource,
   apiUnpinProjectMcpSource,
   apiUpdateChatProposalStatus,
@@ -39,6 +39,7 @@ import type { WorkspaceView } from "../components/LeftBinder.tsx";
 import { EntitySaveQueue } from "../saveQueue.ts";
 import { DEFAULT_SETTINGS } from "../../../shared/defaults.ts";
 import type {
+  ChatToolTrace,
   ClearSecretsInput,
   ContextPackStaleStatus,
   McpServerStatus,
@@ -94,11 +95,16 @@ export function useWorkspace() {
     useState<ContextPackStaleStatus | null>(null);
   const [refreshingPack, setRefreshingPack] = useState(false);
   const [sendingChat, setSendingChat] = useState(false);
+  const [streamingReply, setStreamingReply] = useState<{
+    content: string;
+    toolTraces: ChatToolTrace[];
+  } | null>(null);
   const [toast, setToast] = useState<{ message: string; isError?: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
 
   const showToast = useCallback((message: string, isError = false) => {
     setToast({ message, isError });
@@ -654,30 +660,75 @@ export function useWorkspace() {
     }
   };
 
+  const handleCancelChat = useCallback(() => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+  }, []);
+
   const handleSendChat = async (content: string) => {
     if (!activePost) return;
+    const postId = activePost.meta.id;
+    chatAbortRef.current?.abort();
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+
     setSendingChat(true);
+    setStreamingReply({ content: "", toolTraces: [] });
+    let addedUserId: string | null = null;
     try {
       await flushAllSaves();
-      const { userMessage, assistantMessage } = await apiSendChat(
-        activePost.meta.id,
+      const { userMessage, assistantMessage } = await apiStreamChat(
+        postId,
         content,
+        {
+          onUserMessage: (msg) => {
+            addedUserId = msg.id;
+            setActivePost((prev) =>
+              prev && prev.meta.id === postId
+                ? {
+                    ...prev,
+                    chatMessages: prev.chatMessages.some((m) => m.id === msg.id)
+                      ? prev.chatMessages
+                      : [...prev.chatMessages, msg],
+                  }
+                : prev,
+            );
+          },
+          onDelta: (text) => {
+            setStreamingReply((prev) => ({
+              content: (prev?.content ?? "") + text,
+              toolTraces: prev?.toolTraces ?? [],
+            }));
+          },
+          onToolTrace: (trace) => {
+            setStreamingReply((prev) => ({
+              content: prev?.content ?? "",
+              toolTraces: [...(prev?.toolTraces ?? []), trace],
+            }));
+          },
+        },
+        controller.signal,
       );
-      setActivePost((prev) =>
-        prev
-          ? {
-              ...prev,
-              chatMessages: [
-                ...prev.chatMessages,
-                userMessage,
-                assistantMessage,
-              ],
-            }
-          : prev,
-      );
+      setActivePost((prev) => {
+        if (!prev || prev.meta.id !== postId) return prev;
+        const withUser =
+          addedUserId || prev.chatMessages.some((m) => m.id === userMessage.id)
+            ? prev.chatMessages
+            : [...prev.chatMessages, userMessage];
+        return {
+          ...prev,
+          chatMessages: [...withUser, assistantMessage],
+        };
+      });
     } catch (err) {
-      reportError("Chat request failed", err);
+      if ((err as { name?: string })?.name !== "AbortError") {
+        reportError("Chat request failed", err);
+      }
     } finally {
+      if (chatAbortRef.current === controller) {
+        chatAbortRef.current = null;
+      }
+      setStreamingReply(null);
       setSendingChat(false);
     }
   };
@@ -814,6 +865,7 @@ export function useWorkspace() {
     projectStaleStatus,
     refreshingPack,
     sendingChat,
+    streamingReply,
     toast,
     showToast,
     loading,
@@ -847,6 +899,7 @@ export function useWorkspace() {
     handleCreateSnapshot,
     handleRestoreSnapshot,
     handleSendChat,
+    handleCancelChat,
     handleUpdateChatProposalStatus,
     handleResolveChatToolCall,
     handleApplyResearchUpdate,

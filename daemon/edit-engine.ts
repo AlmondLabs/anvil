@@ -5,6 +5,11 @@ import type {
   NextEditResponse,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import {
+  completeProviderText,
+  hasSlotCredentials,
+  resolveModelSlot,
+} from "./llm.ts";
 
 export function extractJsonObject<T>(raw: string): T | null {
   const trimmed = raw.trim();
@@ -29,112 +34,19 @@ export function extractJsonObject<T>(raw: string): T | null {
   }
 }
 
-async function callProviderText(
-  settings: WorkspaceSettings,
-  system: string,
-  user: string,
-  maxTokens: number,
-  temperature: number,
-  signal?: AbortSignal,
-): Promise<string> {
-  const provider = settings.activeProvider;
-  const config = settings.providerConfigs[provider];
-
-  if (provider === "anthropic") {
-    const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/messages`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": config.apiKey ?? "",
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: config.model,
-        max_tokens: maxTokens,
-        temperature,
-        system: [
-          {
-            type: "text",
-            text: system,
-            cache_control: { type: "ephemeral" },
-          },
-        ],
-        messages: [{ role: "user", content: user }],
-      }),
-      signal,
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Anthropic HTTP ${res.status}: ${body.slice(0, 200)}`);
-    }
-    const data = (await res.json()) as {
-      content?: Array<{ type: string; text?: string }>;
-    };
-    return data.content?.find((c) => c.type === "text")?.text ?? "";
-  }
-
-  if (provider === "gemini") {
-    const url = `${config.baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey ?? "")}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: user }] }],
-        generationConfig: { temperature, maxOutputTokens: maxTokens },
-      }),
-      signal,
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Gemini HTTP ${res.status}: ${body.slice(0, 200)}`);
-    }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  }
-
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (config.apiKey) headers.authorization = `Bearer ${config.apiKey}`;
-  const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: config.model,
-      max_tokens: maxTokens,
-      temperature,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }),
-    signal,
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`OpenAI-compatible HTTP ${res.status}: ${body.slice(0, 200)}`);
-  }
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return data.choices?.[0]?.message?.content ?? "";
-}
-
 export async function predictNextEdit(
   req: NextEditRequest,
   settings: WorkspaceSettings,
   signal?: AbortSignal,
 ): Promise<NextEditResponse> {
   const start = performance.now();
-  const provider = settings.activeProvider;
-  const config = settings.providerConfigs[provider];
+  const cfg = resolveModelSlot(settings, "inline");
 
   if (req.blocks.length < 2) {
     return {
       suggestion: null,
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
       skippedReason: "single_block",
     };
@@ -142,17 +54,17 @@ export async function predictNextEdit(
   if (req.recentEdits.length === 0) {
     return {
       suggestion: null,
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
       skippedReason: "no_recent_edits",
     };
   }
-  if (provider !== "mlx-local" && !config.apiKey?.trim()) {
+  if (!hasSlotCredentials(cfg)) {
     return {
       suggestion: null,
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
       skippedReason: "no_api_key",
     };
@@ -162,7 +74,7 @@ export async function predictNextEdit(
   const system = [
     "You are Anvil Next-Edit, an editor watching a writer revise a multi-section draft.",
     "Given the writer's recent edits, check if ONE OTHER block (different from activeBlockIndex) now needs a small, high-signal follow-up edit for consistency, terminology, thesis alignment, or transition.",
-    "Stay silent when no clear follow-up edit is warranted—most turns should return {\"none\": true}.",
+    'Stay silent when no clear follow-up edit is warranted—most turns should return {"none": true}.',
     "",
     `## Voice Profile (${voice.label})`,
     voice.styleRules.trim(),
@@ -198,7 +110,13 @@ export async function predictNextEdit(
     blockListing,
   ].join("\n");
 
-  const raw = await callProviderText(settings, system, user, 450, 0.15, signal);
+  const { text: raw } = await completeProviderText(cfg, {
+    systemBlocks: [{ text: system, cacheControl: "ephemeral" }],
+    user,
+    maxTokens: 450,
+    temperature: 0.15,
+    signal,
+  });
   const parsed = extractJsonObject<{
     none?: boolean;
     blockIndex?: number;
@@ -213,14 +131,14 @@ export async function predictNextEdit(
     typeof parsed.blockIndex !== "number" ||
     typeof parsed.proposedText !== "string"
   ) {
-    return { suggestion: null, provider, model: config.model, latencyMs };
+    return { suggestion: null, provider: cfg.provider, model: cfg.model, latencyMs };
   }
 
   if (parsed.blockIndex === req.activeBlockIndex) {
     return {
       suggestion: null,
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs,
       skippedReason: "same_block",
     };
@@ -230,8 +148,8 @@ export async function predictNextEdit(
   if (!target) {
     return {
       suggestion: null,
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs,
       skippedReason: "invalid_block",
     };
@@ -241,8 +159,8 @@ export async function predictNextEdit(
   if (!proposedText || proposedText === target.text.trim()) {
     return {
       suggestion: null,
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs,
       skippedReason: "no_change",
     };
@@ -255,8 +173,8 @@ export async function predictNextEdit(
       proposedText,
       reason: (parsed.reason ?? "follow-up consistency edit").trim().slice(0, 80),
     },
-    provider,
-    model: config.model,
+    provider: cfg.provider,
+    model: cfg.model,
     latencyMs,
   };
 }
@@ -267,28 +185,27 @@ export async function runCmdKEdit(
   signal?: AbortSignal,
 ): Promise<CmdKResponse> {
   const start = performance.now();
-  const provider = settings.activeProvider;
-  const config = settings.providerConfigs[provider];
+  const cfg = resolveModelSlot(settings, "editorial");
 
   if (!req.selectedText.trim() || !req.instruction.trim()) {
     return {
       replacementText: req.selectedText,
       summary: "",
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
       error: "Select text and enter an instruction.",
     };
   }
 
-  if (provider !== "mlx-local" && !config.apiKey?.trim()) {
+  if (!hasSlotCredentials(cfg)) {
     return {
       replacementText: req.selectedText,
       summary: "",
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
-      error: "No API key configured. Open Settings to add a key or configure local MLX.",
+      error: "No API key configured for the Editorial model. Open Settings to add a key or configure local MLX.",
     };
   }
 
@@ -327,7 +244,13 @@ export async function runCmdKEdit(
     .filter(Boolean)
     .join("\n");
 
-  const raw = await callProviderText(settings, system, user, 700, 0.2, signal);
+  const { text: raw } = await completeProviderText(cfg, {
+    systemBlocks: [{ text: system, cacheControl: "ephemeral" }],
+    user,
+    maxTokens: 700,
+    temperature: 0.2,
+    signal,
+  });
   const latencyMs = Math.round(performance.now() - start);
   const parsed = extractJsonObject<{
     replacementText?: string;
@@ -338,8 +261,8 @@ export async function runCmdKEdit(
     return {
       replacementText: parsed.replacementText.trim(),
       summary: (parsed.summary ?? req.instruction.trim()).slice(0, 80),
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs,
     };
   }
@@ -347,8 +270,8 @@ export async function runCmdKEdit(
   return {
     replacementText: raw.trim() || req.selectedText,
     summary: req.instruction.trim().slice(0, 80),
-    provider,
-    model: config.model,
+    provider: cfg.provider,
+    model: cfg.model,
     latencyMs,
   };
 }

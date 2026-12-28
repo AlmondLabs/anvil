@@ -110,8 +110,20 @@ describe("storage", () => {
       },
     });
     expect(updated.activeProvider).toBe("mlx-local");
+    expect(updated.inlineModel.provider).toBe("mlx-local");
     expect(updated.voiceProfiles["short-form"].maxCompletionWords).toBe(10);
     expect(getSettings(tempDir).activeProvider).toBe("mlx-local");
+    expect(getSettings(tempDir).inlineModel.provider).toBe("mlx-local");
+
+    // Legacy settings.json without inlineModel/editorialModel migrates cleanly
+    fs.writeFileSync(
+      path.join(tempDir, "settings.json"),
+      JSON.stringify({ activeProvider: "gemini" }),
+      "utf8",
+    );
+    const migrated = getSettings(tempDir);
+    expect(migrated.inlineModel.provider).toBe("gemini");
+    expect(migrated.editorialModel.provider).toBe("gemini");
   });
 
   it("deduplicates context snapshots, appends trajectories, and summarizes telemetry stats", () => {
@@ -366,6 +378,42 @@ describe("daemon HTTP API", () => {
       expect(tabJson.suggestion).toBe("");
       expect(tabJson.skippedReason).toBe("no_api_key");
 
+      // SSE Tab completion stream endpoint
+      const tabStreamRes = await fetch(`${base}/api/tab/complete/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          postId: post.meta.id,
+          postType: "short-form",
+          docMarkdown: "Draft 1",
+          prefix: "Draft 1 ",
+          suffix: "",
+          cursorOffset: 8,
+          contextPack: "",
+          recentChatTurns: [],
+          recentEdits: [],
+          cadence: "standard",
+        }),
+      });
+      expect(tabStreamRes.status).toBe(200);
+      expect(tabStreamRes.headers.get("content-type")).toContain("text/event-stream");
+      const tabStreamBody = await tabStreamRes.text();
+      expect(tabStreamBody).toContain('"type":"done"');
+      expect(tabStreamBody).toContain('"skippedReason":"no_api_key"');
+
+      // SSE Chat stream endpoint (graceful no-key response persisted)
+      const chatStreamRes = await fetch(`${base}/api/posts/${post.meta.id}/chat/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content: "Critique this" }),
+      });
+      expect(chatStreamRes.status).toBe(200);
+      expect(chatStreamRes.headers.get("content-type")).toContain("text/event-stream");
+      const chatStreamBody = await chatStreamRes.text();
+      expect(chatStreamBody).toContain('"type":"user_message"');
+      expect(chatStreamBody).toContain('"type":"done"');
+      expect(chatStreamBody).toContain("No API key is configured");
+
       const nextEditRes = await fetch(`${base}/api/tab/next-edit`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -468,9 +516,12 @@ describe("daemon HTTP API", () => {
       );
       expect(patchRes.status).toBe(200);
       const patchJson = (await patchRes.json()) as {
-        chatMessages: Array<{ proposedEdits?: Array<{ status?: string }> }>;
+        chatMessages: Array<{ proposedEdits?: Array<{ id: string; status?: string }> }>;
       };
-      expect(patchJson.chatMessages[0].proposedEdits?.[0].status).toBe("rejected");
+      const editedMsg = patchJson.chatMessages.find((m) =>
+        m.proposedEdits?.some((e) => e.id === "http-edit-1"),
+      );
+      expect(editedMsg?.proposedEdits?.[0].status).toBe("rejected");
 
       const rejectToolRes = await fetch(
         `${base}/api/posts/${post.meta.id}/chat/tool-calls/http-call-1/resolve`,
@@ -482,9 +533,12 @@ describe("daemon HTTP API", () => {
       );
       expect(rejectToolRes.status).toBe(200);
       const rejectToolJson = (await rejectToolRes.json()) as {
-        chatMessages: Array<{ proposedToolCalls?: Array<{ status?: string }> }>;
+        chatMessages: Array<{ proposedToolCalls?: Array<{ id: string; status?: string }> }>;
       };
-      expect(rejectToolJson.chatMessages[0].proposedToolCalls?.[0].status).toBe("rejected");
+      const toolMsg = rejectToolJson.chatMessages.find((m) =>
+        m.proposedToolCalls?.some((c) => c.id === "http-call-1"),
+      );
+      expect(toolMsg?.proposedToolCalls?.[0].status).toBe("rejected");
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve())),

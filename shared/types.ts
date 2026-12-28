@@ -8,6 +8,13 @@ export type TabProviderKind =
   | "gemini"
   | "mlx-local";
 
+export type ModelSlotRole = "inline" | "editorial";
+
+export interface ModelSlot {
+  provider: TabProviderKind;
+  model: string;
+}
+
 export interface ProviderConfig {
   baseUrl: string;
   model: string;
@@ -67,6 +74,8 @@ export interface McpServerStatus {
 
 export interface WorkspaceSettings {
   activeProvider: TabProviderKind;
+  inlineModel: ModelSlot;
+  editorialModel: ModelSlot;
   providerConfigs: Record<TabProviderKind, ProviderConfig>;
   coreTabPrompt: string;
   voiceProfiles: Record<PostType, VoiceProfile>;

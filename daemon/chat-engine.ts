@@ -1,4 +1,19 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import {
+  AssistantEntry,
+  createRegistry,
+  defineExtension,
+  defineTool,
+  Harness,
+  MemoryStorage,
+  section,
+  type LiveState,
+} from "@earendil-works/pi-durable";
+import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
+import { lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type {
   ChatMessage,
   ChatToolTrace,
@@ -11,9 +26,10 @@ import type {
   ResearchUpdateAction,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import { hasSlotCredentials, resolveModelSlot } from "./llm.ts";
 import type { McpClientManager, NamespacedMcpTool } from "./mcp-client.ts";
+import { createPiModelsForSlot, type PiModelsBundle } from "./pi-models.ts";
 
-const MAX_TOOL_ROUNDS = 4;
 const VALID_RESEARCH_ACTIONS = new Set<ResearchUpdateAction>([
   "create_note",
   "append_note",
@@ -28,6 +44,13 @@ export interface ChatProjectContext {
   researchNotes: ResearchNote[];
   siblingDrafts: Array<{ id: string; title: string; postType: PostType }>;
 }
+
+export type ChatStreamEvent =
+  | { type: "delta"; text: string }
+  | { type: "tool_trace"; trace: ChatToolTrace }
+  | { type: "proposed_edit"; edit: ProposedEdit }
+  | { type: "proposed_research"; update: ProposedResearchUpdate }
+  | { type: "proposed_tool_call"; call: ProposedToolCall };
 
 export interface CritiqueChatResult {
   content: string;
@@ -140,418 +163,61 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
   return name;
 }
 
-function buildSystemPrompt(
-  postTitle: string,
-  postType: PostType,
-  markdown: string,
-  contextPack: string,
-  toolNames: string[],
-  project?: ChatProjectContext,
-): string {
+function extractAssistantText(message: AssistantMessage | undefined): string {
+  if (!message || !Array.isArray(message.content)) return "";
+  return message.content
+    .filter((b): b is { type: "text"; text: string } => b.type === "text" && typeof b.text === "string")
+    .map((b) => b.text)
+    .join("");
+}
+
+function formatEditorialRules(toolNames: string[]): string {
   const lines = [
     "You are Anvil's critique-first editorial ideation partner.",
     "Stay conversational and analytical: sharpen the writer's thesis, spot weak transitions, surface gaps, and ask concrete questions.",
     "Never rewrite the article unprompted.",
     "",
-    "1) Draft edits (ONLY when the writer explicitly asks for a rewrite or replacement phrasing), emit previewable diff cards using fenced `anvil-edit` JSON blocks:",
-    "```anvil-edit",
-    '{"targetText":"exact snippet from the draft","replacementText":"proposed replacement text","rationale":"short reason"}',
-    "```",
-    "The `targetText` MUST match existing text in the draft verbatim so the writer can preview and approve or reject it in place.",
+    "1) Draft edits (ONLY when the writer explicitly asks for a rewrite or replacement phrasing): call the `propose_edit` tool with verbatim `targetText` from the draft, `replacementText`, and a short `rationale`. The writer approves or rejects each diff in place.",
     "",
-    "2) Project research updates (when the writer asks to save, add, append, replace, or organize research notes, facts, quotes, or the shared Project Context Pack — or when you uncover useful research material they asked you to capture), emit previewable cards using fenced `anvil-research` JSON blocks:",
-    "```anvil-research",
-    '{"action":"create_note","title":"Note title","content":"Markdown research content","rationale":"short reason"}',
-    "```",
-    'Supported `action` values: `"create_note"`, `"append_note"` (include optional `"noteId"` to target an existing note), `"replace_note"` (include optional `"noteId"`), or `"update_context_pack"` (merges distilled claims/quotes into the shared Project Context Pack that feeds Tab autocomplete).',
-    "",
-    `Active draft title: ${postTitle} (${postType})`,
+    "2) Project research updates (when the writer asks to save, add, append, replace, or organize research notes, facts, quotes, or the shared Project Context Pack): call the `propose_research_update` tool.",
   ];
-
   if (toolNames.length > 0) {
     lines.push(
-      `You have access to tools from the writer's connected MCP servers (${toolNames.slice(0, 20).join(", ")}). Use them when you need to look up research, notes, facts, or quotes.`,
+      "",
+      `Connected MCP tools: ${toolNames.slice(0, 20).join(", ")}. Use them when you need to look up research, notes, facts, or quotes. Tools not marked read-only emit approval cards for the writer.`,
     );
-  }
-  if (project) {
-    lines.push("", `Project: ${project.name}`);
-    if (project.siblingDrafts.length > 0) {
-      lines.push(
-        `Other drafts in this project: ${project.siblingDrafts
-          .slice(0, 12)
-          .map((d) => `${d.title} (${d.postType})`)
-          .join(", ")}`,
-      );
-    }
-    if (project.contextPack.trim()) {
-      lines.push("", "Shared Project Context Pack:", project.contextPack.slice(0, 5000));
-    }
-    if (project.researchNotes.length > 0) {
-      lines.push("", "Project Research Notes:");
-      let budget = 8000;
-      for (const note of project.researchNotes) {
-        if (budget <= 0) break;
-        const snippet = note.markdown.slice(0, Math.min(2000, budget));
-        lines.push(`### ${note.title} [noteId=${note.id}]`, snippet, "");
-        budget -= snippet.length;
-      }
-    }
-  }
-  if (contextPack.trim()) {
-    lines.push("", "Draft Context Pack:", contextPack.slice(0, 4000));
-  }
-  if (markdown.trim()) {
-    lines.push("", "Current draft:", markdown.slice(0, 8000));
   }
   return lines.join("\n");
 }
 
-function formatHistory(
-  history: ChatMessage[],
-  userContent: string,
-): Array<{ role: "user" | "assistant"; content: string }> {
-  const turns = history.slice(-12).map((m) => ({
-    role: m.role,
-    content: m.content.slice(0, 1500),
-  }));
-  turns.push({ role: "user", content: userContent });
-  return turns;
+function formatProjectContextSection(project?: ChatProjectContext): string | undefined {
+  if (!project) return undefined;
+  const parts = [`Project: ${project.name}`];
+  if (project.siblingDrafts.length > 0) {
+    parts.push(
+      `Other drafts in this project: ${project.siblingDrafts
+        .slice(0, 12)
+        .map((d) => `${d.title} (${d.postType})`)
+        .join(", ")}`,
+    );
+  }
+  if (project.contextPack.trim()) {
+    parts.push("", "Shared Project Context Pack:", project.contextPack.slice(0, 5000));
+  }
+  return parts.join("\n");
 }
 
-type ToolLookup = Map<
-  string,
-  { server: McpServerConfig; toolName: string; readOnly: boolean }
->;
-
-async function executeNamespacedTool(
-  mcpManager: McpClientManager,
-  byCallName: ToolLookup,
-  callName: string,
-  args: Record<string, unknown>,
-  toolTraces: ChatToolTrace[],
-  proposedToolCalls: ProposedToolCall[],
-): Promise<{ text: string; isError: boolean }> {
-  const target = byCallName.get(callName);
-  if (!target) {
-    return { text: `Unknown tool: ${callName}`, isError: true };
+function formatProjectResearchSection(project?: ChatProjectContext): string | undefined {
+  if (!project || project.researchNotes.length === 0) return undefined;
+  const parts: string[] = [];
+  let budget = 8000;
+  for (const note of project.researchNotes) {
+    if (budget <= 0) break;
+    const snippet = note.markdown.slice(0, Math.min(2000, budget));
+    parts.push(`### ${note.title} [noteId=${note.id}]`, snippet, "");
+    budget -= snippet.length;
   }
-  const summary = summarizeToolCall(`${target.server.name}:${target.toolName}`, args);
-  if (target.readOnly !== true) {
-    proposedToolCalls.push({
-      id: randomUUID(),
-      serverId: target.server.id,
-      serverName: target.server.name,
-      toolName: target.toolName,
-      arguments: args,
-      summary,
-      status: "pending",
-    });
-    return {
-      text: "This tool is not marked read-only and requires explicit writer approval. An approval card has been shown in chat. Briefly tell the writer what this tool will do and wait for approval.",
-      isError: false,
-    };
-  }
-  toolTraces.push({
-    serverId: target.server.id,
-    tool: target.toolName,
-    summary,
-  });
-  try {
-    return await mcpManager.callTool(target.server, target.toolName, args);
-  } catch (err) {
-    return {
-      text: err instanceof Error ? err.message : String(err),
-      isError: true,
-    };
-  }
-}
-
-async function runAnthropicChat(
-  settings: WorkspaceSettings,
-  system: string,
-  turns: Array<{ role: "user" | "assistant"; content: string }>,
-  tools: NamespacedMcpTool[],
-  byCallName: ToolLookup,
-  mcpManager: McpClientManager | null,
-): Promise<{
-  rawText: string;
-  toolTraces: ChatToolTrace[];
-  proposedToolCalls: ProposedToolCall[];
-}> {
-  const config = settings.providerConfigs.anthropic;
-  const toolTraces: ChatToolTrace[] = [];
-  const proposedToolCalls: ProposedToolCall[] = [];
-  const messages: Array<Record<string, unknown>> = turns.map((t) => ({
-    role: t.role,
-    content: t.content,
-  }));
-  const anthropicTools = tools.map((t) => ({
-    name: t.callName,
-    description: t.description,
-    input_schema: t.inputSchema,
-  }));
-
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/messages`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": config.apiKey ?? "",
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: config.model,
-        max_tokens: 900,
-        system,
-        ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
-        messages,
-      }),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Anthropic HTTP ${res.status}: ${body.slice(0, 200)}`);
-    }
-    const data = (await res.json()) as {
-      content?: Array<{
-        type: string;
-        text?: string;
-        id?: string;
-        name?: string;
-        input?: Record<string, unknown>;
-      }>;
-    };
-    const blocks = data.content ?? [];
-    const toolUses = blocks.filter((b) => b.type === "tool_use" && b.id && b.name);
-
-    if (toolUses.length === 0 || !mcpManager) {
-      const rawText = blocks
-        .filter((b) => b.type === "text" && typeof b.text === "string")
-        .map((b) => b.text ?? "")
-        .join("\n");
-      return { rawText, toolTraces, proposedToolCalls };
-    }
-
-    messages.push({ role: "assistant", content: blocks });
-    const toolResults: Array<Record<string, unknown>> = [];
-    for (const use of toolUses) {
-      const result = await executeNamespacedTool(
-        mcpManager,
-        byCallName,
-        use.name ?? "",
-        use.input ?? {},
-        toolTraces,
-        proposedToolCalls,
-      );
-      toolResults.push({
-        type: "tool_result",
-        tool_use_id: use.id,
-        content: result.text.slice(0, 6000),
-        is_error: result.isError,
-      });
-    }
-    messages.push({ role: "user", content: toolResults });
-  }
-
-  return {
-    rawText: "Reached tool-call limit while gathering MCP context.",
-    toolTraces,
-    proposedToolCalls,
-  };
-}
-
-async function runOpenAIChat(
-  settings: WorkspaceSettings,
-  system: string,
-  turns: Array<{ role: "user" | "assistant"; content: string }>,
-  tools: NamespacedMcpTool[],
-  byCallName: ToolLookup,
-  mcpManager: McpClientManager | null,
-): Promise<{
-  rawText: string;
-  toolTraces: ChatToolTrace[];
-  proposedToolCalls: ProposedToolCall[];
-}> {
-  const provider = settings.activeProvider;
-  const config = settings.providerConfigs[provider];
-  const toolTraces: ChatToolTrace[] = [];
-  const proposedToolCalls: ProposedToolCall[] = [];
-  const messages: Array<Record<string, unknown>> = [
-    { role: "system", content: system },
-    ...turns.map((t) => ({ role: t.role, content: t.content })),
-  ];
-  const oaiTools = tools.map((t) => ({
-    type: "function",
-    function: {
-      name: t.callName,
-      description: t.description,
-      parameters: t.inputSchema,
-    },
-  }));
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (config.apiKey) headers.authorization = `Bearer ${config.apiKey}`;
-
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: config.model,
-        max_tokens: 900,
-        messages,
-        ...(oaiTools.length > 0 ? { tools: oaiTools } : {}),
-      }),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`OpenAI-compatible HTTP ${res.status}: ${body.slice(0, 200)}`);
-    }
-    const data = (await res.json()) as {
-      choices?: Array<{
-        message?: {
-          role?: string;
-          content?: string | null;
-          tool_calls?: Array<{
-            id: string;
-            function: { name: string; arguments: string };
-          }>;
-        };
-      }>;
-    };
-    const msg = data.choices?.[0]?.message;
-    const toolCalls = msg?.tool_calls ?? [];
-
-    if (toolCalls.length === 0 || !mcpManager) {
-      return { rawText: msg?.content ?? "", toolTraces, proposedToolCalls };
-    }
-
-    messages.push({
-      role: "assistant",
-      content: msg?.content ?? "",
-      tool_calls: toolCalls,
-    });
-
-    for (const tc of toolCalls) {
-      let args: Record<string, unknown> = {};
-      try {
-        args = JSON.parse(tc.function.arguments || "{}") as Record<string, unknown>;
-      } catch {
-        args = {};
-      }
-      const result = await executeNamespacedTool(
-        mcpManager,
-        byCallName,
-        tc.function.name,
-        args,
-        toolTraces,
-        proposedToolCalls,
-      );
-      messages.push({
-        role: "tool",
-        tool_call_id: tc.id,
-        content: result.text.slice(0, 6000),
-      });
-    }
-  }
-
-  return {
-    rawText: "Reached tool-call limit while gathering MCP context.",
-    toolTraces,
-    proposedToolCalls,
-  };
-}
-
-async function runGeminiChat(
-  settings: WorkspaceSettings,
-  system: string,
-  turns: Array<{ role: "user" | "assistant"; content: string }>,
-  tools: NamespacedMcpTool[],
-  byCallName: ToolLookup,
-  mcpManager: McpClientManager | null,
-): Promise<{
-  rawText: string;
-  toolTraces: ChatToolTrace[];
-  proposedToolCalls: ProposedToolCall[];
-}> {
-  const config = settings.providerConfigs.gemini;
-  const toolTraces: ChatToolTrace[] = [];
-  const proposedToolCalls: ProposedToolCall[] = [];
-  const contents: Array<Record<string, unknown>> = turns.map((t) => ({
-    role: t.role === "assistant" ? "model" : "user",
-    parts: [{ text: t.content }],
-  }));
-  const functionDeclarations = tools.map((t) => ({
-    name: t.callName,
-    description: t.description,
-    parameters: t.inputSchema,
-  }));
-  const url = `${config.baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey ?? "")}`;
-
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents,
-        generationConfig: { maxOutputTokens: 900 },
-        ...(functionDeclarations.length > 0
-          ? { tools: [{ functionDeclarations }] }
-          : {}),
-      }),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Gemini HTTP ${res.status}: ${body.slice(0, 200)}`);
-    }
-    const data = (await res.json()) as {
-      candidates?: Array<{
-        content?: {
-          role?: string;
-          parts?: Array<{
-            text?: string;
-            functionCall?: { name: string; args?: Record<string, unknown> };
-          }>;
-        };
-      }>;
-    };
-    const parts = data.candidates?.[0]?.content?.parts ?? [];
-    const calls = parts.filter((p) => p.functionCall?.name);
-
-    if (calls.length === 0 || !mcpManager) {
-      const rawText = parts
-        .filter((p) => typeof p.text === "string")
-        .map((p) => p.text ?? "")
-        .join("\n");
-      return { rawText, toolTraces, proposedToolCalls };
-    }
-
-    contents.push({ role: "model", parts });
-    const responseParts: Array<Record<string, unknown>> = [];
-    for (const part of calls) {
-      const name = part.functionCall?.name ?? "";
-      const result = await executeNamespacedTool(
-        mcpManager,
-        byCallName,
-        name,
-        part.functionCall?.args ?? {},
-        toolTraces,
-        proposedToolCalls,
-      );
-      responseParts.push({
-        functionResponse: {
-          name,
-          response: { result: result.text.slice(0, 6000), isError: result.isError },
-        },
-      });
-    }
-    contents.push({ role: "user", parts: responseParts });
-  }
-
-  return {
-    rawText: "Reached tool-call limit while gathering MCP context.",
-    toolTraces,
-    proposedToolCalls,
-  };
+  return parts.join("\n").trim() || undefined;
 }
 
 export async function runCritiqueChatWithMcp(input: {
@@ -565,13 +231,16 @@ export async function runCritiqueChatWithMcp(input: {
   userContent: string;
   mcpManager: McpClientManager | null;
   mcpServers: McpServerConfig[];
+  storageDir?: string;
+  modelsOverride?: PiModelsBundle;
+  onEvent?: (event: ChatStreamEvent) => void;
+  signal?: AbortSignal;
 }): Promise<CritiqueChatResult> {
-  const provider = input.settings.activeProvider;
-  const config = input.settings.providerConfigs[provider];
-  if (provider !== "mlx-local" && !config.apiKey?.trim()) {
+  const cfg = resolveModelSlot(input.settings, "editorial");
+  if (!input.modelsOverride && !hasSlotCredentials(cfg)) {
     return {
       content:
-        "No API key is configured yet. Open Settings to add a key (stored in macOS Keychain) or point at a local MLX HTTP server. Your message is saved and automatically feeds Tab context.",
+        "No API key is configured for the Editorial model yet. Open Settings to add a key (stored in macOS Keychain) or point at a local MLX HTTP server. Your message is saved and automatically feeds Tab context.",
       proposedEdits: [],
       proposedResearchUpdates: [],
       proposedToolCalls: [],
@@ -579,72 +248,342 @@ export async function runCritiqueChatWithMcp(input: {
     };
   }
 
-  let tools: NamespacedMcpTool[] = [];
-  let byCallName: ToolLookup = new Map();
-  let activeMcp: McpClientManager | null = null;
+  let discoveredTools: NamespacedMcpTool[] = [];
+  let byCallName = new Map<
+    string,
+    { server: McpServerConfig; toolName: string; readOnly: boolean }
+  >();
   if (input.mcpManager && input.mcpServers.some((s) => s.enabled)) {
     try {
       const discovered = await input.mcpManager.discoverAllTools(input.mcpServers);
-      if (discovered.tools.length > 0) {
-        tools = discovered.tools;
-        byCallName = discovered.byCallName;
-        activeMcp = input.mcpManager;
-      }
+      discoveredTools = discovered.tools;
+      byCallName = discovered.byCallName;
     } catch {
       // Unreachable MCP servers degrade gracefully.
     }
   }
 
-  const system = buildSystemPrompt(
-    input.postTitle,
-    input.postType,
-    input.markdown,
-    input.contextPack,
-    tools.map((t) => `${t.serverName}:${t.toolName}`),
-    input.project,
+  const proposedEdits: ProposedEdit[] = [];
+  const proposedResearchUpdates: ProposedResearchUpdate[] = [];
+  const proposedToolCalls: ProposedToolCall[] = [];
+  const toolTraces: ChatToolTrace[] = [];
+
+  const proposeEditTool = defineTool({
+    name: "propose_edit",
+    description:
+      "Propose a previewable inline draft diff card. Call ONLY when the writer explicitly asks for a rewrite or replacement phrasing.",
+    parameters: obj({
+      targetText: str({ description: "Exact verbatim snippet from the draft to replace." }),
+      replacementText: str({ description: "Proposed replacement text." }),
+      rationale: str({ description: "Short reason for the suggested edit." }),
+    }),
+    replay: "safe",
+    execute: async (args) => {
+      const targetText = args.targetText.trim();
+      if (!targetText) {
+        return {
+          output: [{ type: "text", text: "targetText must be non-empty." }],
+          isError: true,
+        };
+      }
+      const edit: ProposedEdit = {
+        id: randomUUID(),
+        targetText,
+        replacementText: args.replacementText.trim(),
+        rationale: args.rationale.trim() || "Suggested revision",
+        status: "pending",
+      };
+      proposedEdits.push(edit);
+      input.onEvent?.({ type: "proposed_edit", edit });
+      return {
+        output: [
+          {
+            type: "text",
+            text: "Proposed edit card shown in chat for writer review.",
+          },
+        ],
+      };
+    },
+  });
+
+  const proposeResearchTool = defineTool({
+    name: "propose_research_update",
+    description:
+      "Propose a previewable card to create/append/replace a project research note or update the shared Project Context Pack.",
+    parameters: obj({
+      action: union([
+        lit("create_note"),
+        lit("append_note"),
+        lit("replace_note"),
+        lit("update_context_pack"),
+      ]),
+      noteId: opt(str({ description: "Optional existing noteId for append_note/replace_note." })),
+      title: str({ description: "Research note title or Context Pack section heading." }),
+      content: str({ description: "Markdown research content to save." }),
+      rationale: str({ description: "Short reason for capturing this research." }),
+    }),
+    replay: "safe",
+    execute: async (args) => {
+      const action = args.action as ResearchUpdateAction;
+      if (!VALID_RESEARCH_ACTIONS.has(action)) {
+        return {
+          output: [{ type: "text", text: `Invalid action: ${String(args.action)}` }],
+          isError: true,
+        };
+      }
+      const update: ProposedResearchUpdate = {
+        id: randomUUID(),
+        action,
+        ...(args.noteId?.trim() ? { noteId: args.noteId.trim() } : {}),
+        title: args.title.trim(),
+        content: args.content.trim(),
+        rationale: args.rationale.trim() || "Save to project research",
+        status: "pending",
+      };
+      proposedResearchUpdates.push(update);
+      input.onEvent?.({ type: "proposed_research", update });
+      return {
+        output: [
+          {
+            type: "text",
+            text: "Research update card shown in chat for writer confirmation.",
+          },
+        ],
+      };
+    },
+  });
+
+  const mcpToolDefs = discoveredTools.map((tool) =>
+    defineTool({
+      name: tool.callName,
+      description: tool.description,
+      parameters: tool.inputSchema,
+      replay: tool.readOnly ? "safe" : "unsafe",
+      execute: async (rawArgs) => {
+        const target = byCallName.get(tool.callName);
+        if (!target || !input.mcpManager) {
+          return {
+            output: [{ type: "text", text: `Unknown tool: ${tool.callName}` }],
+            isError: true,
+          };
+        }
+        const args =
+          rawArgs && typeof rawArgs === "object"
+            ? (rawArgs as Record<string, unknown>)
+            : {};
+        const summary = summarizeToolCall(
+          `${target.server.name}:${target.toolName}`,
+          args,
+        );
+
+        if (target.readOnly !== true) {
+          const call: ProposedToolCall = {
+            id: randomUUID(),
+            serverId: target.server.id,
+            serverName: target.server.name,
+            toolName: target.toolName,
+            arguments: args,
+            summary,
+            status: "pending",
+          };
+          proposedToolCalls.push(call);
+          input.onEvent?.({ type: "proposed_tool_call", call });
+          return {
+            output: [
+              {
+                type: "text",
+                text: "This tool is not marked read-only and requires explicit writer approval. An approval card has been shown in chat. Briefly tell the writer what this tool will do and wait for approval.",
+              },
+            ],
+          };
+        }
+
+        const trace: ChatToolTrace = {
+          serverId: target.server.id,
+          tool: target.toolName,
+          summary,
+        };
+        toolTraces.push(trace);
+        input.onEvent?.({ type: "tool_trace", trace });
+
+        try {
+          const res = await input.mcpManager.callTool(
+            target.server,
+            target.toolName,
+            args,
+          );
+          return {
+            output: [{ type: "text", text: res.text.slice(0, 6000) }],
+            isError: res.isError,
+          };
+        } catch (err) {
+          return {
+            output: [
+              {
+                type: "text",
+                text: err instanceof Error ? err.message : String(err),
+              },
+            ],
+            isError: true,
+          };
+        }
+      },
+    }),
   );
-  const turns = formatHistory(input.history, input.userContent);
 
-  let rawResult: {
-    rawText: string;
-    toolTraces: ChatToolTrace[];
-    proposedToolCalls: ProposedToolCall[];
-  };
-  if (provider === "anthropic") {
-    rawResult = await runAnthropicChat(
-      input.settings,
-      system,
-      turns,
-      tools,
-      byCallName,
-      activeMcp,
-    );
-  } else if (provider === "gemini") {
-    rawResult = await runGeminiChat(
-      input.settings,
-      system,
-      turns,
-      tools,
-      byCallName,
-      activeMcp,
-    );
-  } else {
-    rawResult = await runOpenAIChat(
-      input.settings,
-      system,
-      turns,
-      tools,
-      byCallName,
-      activeMcp,
-    );
+  const editorialExtension = defineExtension({
+    name: "anvil-editorial",
+    sections: [
+      section("editorial_rules", () =>
+        formatEditorialRules(
+          discoveredTools.map((t) => `${t.serverName}:${t.toolName}`),
+        ),
+      ),
+      section("project_context", () => formatProjectContextSection(input.project)),
+      section("project_research", () => formatProjectResearchSection(input.project)),
+      section("draft_context_pack", () =>
+        input.contextPack.trim() ? input.contextPack.slice(0, 4000) : undefined,
+      ),
+      section("active_draft", () => {
+        const header = `Active draft title: ${input.postTitle} (${input.postType})`;
+        return input.markdown.trim()
+          ? `${header}\n\n${input.markdown.slice(0, 8000)}`
+          : header;
+      }),
+    ],
+    tools: [proposeEditTool, proposeResearchTool, ...mcpToolDefs],
+  });
+
+  const registry = createRegistry();
+  registry.install(editorialExtension);
+
+  const { models, modelRef } =
+    input.modelsOverride ?? createPiModelsForSlot(cfg);
+  const ctx = BACKGROUND_CONTEXT;
+
+  if (input.storageDir) {
+    fs.mkdirSync(input.storageDir, { recursive: true });
   }
+  const storage = input.storageDir
+    ? await openNodeJsonlStorage(input.storageDir, ctx)
+    : new MemoryStorage();
 
-  const parsed = parseChatProposals(rawResult.rawText);
-  return {
-    content: parsed.content,
-    proposedEdits: parsed.proposedEdits,
-    proposedResearchUpdates: parsed.proposedResearchUpdates,
-    proposedToolCalls: rawResult.proposedToolCalls,
-    toolTraces: rawResult.toolTraces,
-  };
+  const harness = await Harness.open(
+    storage,
+    {
+      models,
+      registry,
+      identity: { attribution: { name: "Anvil", url: "https://github.com/AlmondLabs/anvil" } },
+      settings: {
+        retry: { enabled: true, maxRetries: 1, baseDelayMs: 300 },
+        progress: { partialIntervalMs: 40, outputIntervalMs: 120, persistWithinMs: 500 },
+      },
+    },
+    ctx,
+  );
+
+  let watchStop: (() => Promise<void>) | null = null;
+  let aborted = false;
+
+  try {
+    const root = await harness.root(ctx, {
+      agent: { model: modelRef, maxTurns: 6 },
+    });
+    // Ensure latest model selection & limits apply even on reused durable transcripts.
+    await root.configure({ model: modelRef, maxTurns: 6 }, ctx);
+
+    const onAbort = () => {
+      aborted = true;
+      void root.abort(ctx).catch(() => {});
+    };
+    if (input.signal) {
+      if (input.signal.aborted) {
+        onAbort();
+      } else {
+        input.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+
+    try {
+      let emittedLength = 0;
+      let lastRunFailure: { reason?: string; detail?: string } | undefined;
+      const watch = await root.watch(ctx);
+      watchStop = async () => {
+        await watch.stop().catch(() => {});
+      };
+      watch.start(async (call) => {
+        if (call.kind !== "value") return;
+        const live = call.value.docs["pi.live"] as LiveState | undefined;
+        if (live?.runFailure) {
+          lastRunFailure = live.runFailure;
+        }
+        const partialMsg = live?.generation?.message as
+          | AssistantMessage
+          | undefined;
+        if (!partialMsg) return;
+        const full = extractAssistantText(partialMsg);
+        if (full.length > emittedLength) {
+          const delta = full.slice(emittedLength);
+          emittedLength = full.length;
+          input.onEvent?.({ type: "delta", text: delta });
+        } else if (full.length > 0 && full.length < emittedLength) {
+          // Next tool round started a fresh generation message; reset cursor.
+          emittedLength = full.length;
+        }
+      });
+
+      const submission = await root.submit(
+        {
+          type: "input",
+          content: input.userContent,
+        },
+        ctx,
+      );
+      const settled = await submission.wait(ctx);
+
+      if (settled.status === "done" && settled.type === "input") {
+        const answerEntry = await root.commit(
+          (tx) => tx.entry(AssistantEntry, settled.answer),
+          ctx,
+        );
+        const answerMsg = answerEntry?.model?.[0] as AssistantMessage | undefined;
+        const rawText = extractAssistantText(answerMsg);
+        const parsed = parseChatProposals(rawText);
+
+        return {
+          content: parsed.content,
+          proposedEdits: [...proposedEdits, ...parsed.proposedEdits],
+          proposedResearchUpdates: [
+            ...proposedResearchUpdates,
+            ...parsed.proposedResearchUpdates,
+          ],
+          proposedToolCalls,
+          toolTraces,
+        };
+      }
+
+      if (aborted) {
+        return {
+          content: "Generation stopped.",
+          proposedEdits,
+          proposedResearchUpdates,
+          proposedToolCalls,
+          toolTraces,
+        };
+      }
+
+      const detail =
+        (settled as { reason?: string; detail?: string }).detail ||
+        (settled as { reason?: string }).reason ||
+        lastRunFailure?.detail ||
+        lastRunFailure?.reason ||
+        "Assistant run ended without an answer.";
+      throw new Error(detail);
+    } finally {
+      input.signal?.removeEventListener("abort", onAbort);
+    }
+  } finally {
+    if (watchStop) await watchStop();
+    await harness.close(ctx).catch(() => {});
+  }
 }

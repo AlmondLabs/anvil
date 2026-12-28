@@ -1,14 +1,23 @@
 import { describe, expect, it } from "bun:test";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 import {
   buildTabPrompt,
   cleanCompletion,
   completeTab,
   shouldSkipCompletion,
+  streamTabCompletion,
 } from "../daemon/tab-engine.ts";
 import {
   parseProposedEdits,
   runCritiqueChatWithMcp,
+  type ChatStreamEvent,
 } from "../daemon/chat-engine.ts";
 import type { McpClientManager } from "../daemon/mcp-client.ts";
 import {
@@ -157,7 +166,55 @@ describe("tab-engine", () => {
     expect(noKeyCmdK.error).toMatch(/No API key/i);
   });
 
-  it("executes read-only MCP tools automatically and gates non-read-only tools behind approval cards", async () => {
+  it("streams incremental tab completions and stops early on blank line", async () => {
+    const origFetch = globalThis.fetch;
+    const encoder = new TextEncoder();
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            const chunks = [
+              { choices: [{ delta: { content: "human " } }] },
+              { choices: [{ delta: { content: "momentum." } }] },
+              { choices: [{ delta: { content: "\n\nExtra paragraph ignored" } }] },
+            ];
+            for (const c of chunks) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(c)}\n\n`));
+            }
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      )) as unknown as typeof fetch;
+
+    try {
+      const partials: string[] = [];
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        inlineModel: { provider: "openai-compatible" as const, model: "gpt-4.1-mini" },
+        providerConfigs: {
+          ...DEFAULT_SETTINGS.providerConfigs,
+          "openai-compatible": {
+            ...DEFAULT_SETTINGS.providerConfigs["openai-compatible"],
+            apiKey: "sk-test",
+          },
+        },
+      };
+      const res = await streamTabCompletion(
+        makeRequest(),
+        settings,
+        (p) => partials.push(p),
+      );
+      expect(partials.length).toBeGreaterThanOrEqual(2);
+      expect(res.suggestion).toBe("human momentum.");
+      expect(res.suggestion).not.toContain("Extra paragraph");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("runs durable pi-ai chat with structured propose_edit/propose_research_update and MCP approval gating", async () => {
     const calledTools: string[] = [];
     const fakeMcp = {
       discoverAllTools: async () => ({
@@ -168,7 +225,7 @@ describe("tab-engine", () => {
             serverName: "Srv",
             toolName: "search",
             description: "Search notes",
-            inputSchema: { type: "object" },
+            inputSchema: { type: "object", properties: { q: { type: "string" } } },
             readOnly: true,
           },
           {
@@ -177,7 +234,7 @@ describe("tab-engine", () => {
             serverName: "Srv",
             toolName: "delete_note",
             description: "Delete a note",
-            inputSchema: { type: "object" },
+            inputSchema: { type: "object", properties: { id: { type: "string" } } },
             readOnly: false,
           },
         ],
@@ -218,84 +275,98 @@ describe("tab-engine", () => {
       },
     } as unknown as McpClientManager;
 
-    const origFetch = globalThis.fetch;
-    let round = 0;
-    globalThis.fetch = (async () => {
-      round += 1;
-      if (round === 1) {
-        return new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: "",
-                  tool_calls: [
-                    {
-                      id: "tc1",
-                      function: { name: "srv__search", arguments: '{"q":"thesis"}' },
-                    },
-                    {
-                      id: "tc2",
-                      function: { name: "srv__delete_note", arguments: '{"id":"n1"}' },
-                    },
-                  ],
-                },
-              },
-            ],
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          choices: [{ message: { content: "Found context; awaiting approval to delete." } }],
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }) as unknown as typeof fetch;
+    const faux = fauxProvider({
+      provider: "faux-editorial",
+      models: [{ id: "faux-editor" }],
+    });
+    const models = createModels();
+    models.setProvider(faux.provider);
 
-    try {
-      const settings = {
-        ...DEFAULT_SETTINGS,
-        activeProvider: "openai-compatible" as const,
-        providerConfigs: {
-          ...DEFAULT_SETTINGS.providerConfigs,
-          "openai-compatible": {
-            ...DEFAULT_SETTINGS.providerConfigs["openai-compatible"],
-            apiKey: "test-key",
-          },
-        },
-        mcpServers: [
-          {
-            id: "srv",
-            name: "Srv",
-            enabled: true,
-            transport: "http" as const,
-            url: "http://127.0.0.1:49999/mcp",
-          },
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("srv__search", { q: "thesis" }, { id: "tc1" }),
+          fauxToolCall("srv__delete_note", { id: "n1" }, { id: "tc2" }),
+          fauxToolCall(
+            "propose_edit",
+            {
+              targetText: "Body",
+              replacementText: "Sharper body",
+              rationale: "More concrete",
+            },
+            { id: "tc3" },
+          ),
+          fauxToolCall(
+            "propose_research_update",
+            {
+              action: "create_note",
+              title: "Key Finding",
+              content: "- Saved fact",
+              rationale: "Keep for companion post",
+            },
+            { id: "tc4" },
+          ),
         ],
-      };
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([
+        fauxText("Found context; proposed edit, research note, and awaiting delete approval."),
+      ]),
+    ]);
 
-      const res = await runCritiqueChatWithMcp({
-        settings,
-        postTitle: "Test",
-        postType: "long-form",
-        markdown: "Body",
-        contextPack: "",
-        history: [],
-        userContent: "Search and clean up",
-        mcpManager: fakeMcp,
-        mcpServers: settings.mcpServers,
-      });
+    const events: ChatStreamEvent[] = [];
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      editorialModel: { provider: "openai-compatible" as const, model: "gpt-4.1" },
+      providerConfigs: {
+        ...DEFAULT_SETTINGS.providerConfigs,
+        "openai-compatible": {
+          ...DEFAULT_SETTINGS.providerConfigs["openai-compatible"],
+          apiKey: "test-key",
+        },
+      },
+      mcpServers: [
+        {
+          id: "srv",
+          name: "Srv",
+          enabled: true,
+          transport: "http" as const,
+          url: "http://127.0.0.1:49999/mcp",
+        },
+      ],
+    };
 
-      expect(calledTools).toEqual(["search"]);
-      expect(res.toolTraces).toHaveLength(1);
-      expect(res.toolTraces[0].tool).toBe("search");
-      expect(res.proposedToolCalls).toHaveLength(1);
-      expect(res.proposedToolCalls[0].toolName).toBe("delete_note");
-      expect(res.proposedToolCalls[0].status).toBe("pending");
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+    const res = await runCritiqueChatWithMcp({
+      settings,
+      postTitle: "Test",
+      postType: "long-form",
+      markdown: "Body",
+      contextPack: "",
+      history: [],
+      userContent: "Search, refine, and clean up",
+      mcpManager: fakeMcp,
+      mcpServers: settings.mcpServers,
+      modelsOverride: {
+        models,
+        modelRef: { provider: "faux-editorial", modelId: "faux-editor" },
+      },
+      onEvent: (ev) => events.push(ev),
+    });
+
+    expect(calledTools).toEqual(["search"]);
+    expect(res.toolTraces).toHaveLength(1);
+    expect(res.toolTraces[0].tool).toBe("search");
+    expect(res.proposedToolCalls).toHaveLength(1);
+    expect(res.proposedToolCalls[0].toolName).toBe("delete_note");
+    expect(res.proposedToolCalls[0].status).toBe("pending");
+    expect(res.proposedEdits).toHaveLength(1);
+    expect(res.proposedEdits[0].replacementText).toBe("Sharper body");
+    expect(res.proposedResearchUpdates).toHaveLength(1);
+    expect(res.proposedResearchUpdates[0].title).toBe("Key Finding");
+    expect(res.content).toContain("awaiting delete approval");
+    expect(events.some((e) => e.type === "proposed_edit")).toBe(true);
+    expect(events.some((e) => e.type === "proposed_research")).toBe(true);
+    expect(events.some((e) => e.type === "proposed_tool_call")).toBe(true);
+    expect(events.some((e) => e.type === "tool_trace")).toBe(true);
   });
 });

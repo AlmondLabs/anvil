@@ -24,12 +24,12 @@ Anvil brings Cursor's early in-the-loop Tab momentum (removing mechanical typing
 ## Scope & Roadmap Context
 
 ### Implemented (v0.1)
-- **Writing & Research Studio:** 3-pane hybrid Mac app, Projects (1-level folders) + Research Notes + shared Project Context Packs, per-post library (`Long-form` / `Short-form`), rich-text TipTap/ProseMirror editor with named rewrite snapshots, generic multi-server MCP client (Streamable HTTP + stdio) with session pooling and staleness checks, pause-triggered Tab ghost text + block-settled Next-Edit, `⌘K` inline diffs, critique-first Right Chat with persisted card statuses and tool approval gates, and copy/export bridge.
+- **Writing & Research Studio:** 3-pane hybrid Mac app, Projects (1-level folders) + Research Notes + shared Project Context Packs, per-post library (`Long-form` / `Short-form`), rich-text TipTap/ProseMirror editor with named rewrite snapshots, generic multi-server MCP client (Streamable HTTP + stdio) with session pooling and staleness checks, streaming pause-triggered Tab ghost text + block-settled Next-Edit, `⌘K` inline diffs, durable streaming critique-first Right Chat (`@earendil-works/pi-durable` + `@earendil-works/pi-ai`) with persisted card statuses and tool approval gates, and copy/export bridge.
+- **Dual Model Routing:** independent **Fast Inline** (Tab autocomplete & Next-Edit via thin SSE `fetch` in `daemon/llm.ts`) and **Editorial** (Right Chat, `⌘K`, & Context Pack distillation) provider/model slots sharing Keychain credentials.
 - **Edit-Trajectory Capture Foundation:** local-only append-only `JSONL` logging of Tab / Next-Edit / `⌘K` / Chat interactions (single terminal outcome per suggestion) plus 7s position-mapped ground-truth post-edit captures.
 - **Localhost Hardening:** `Host`/`Origin`/`Sec-Fetch-Site` checks, `application/json` enforcement for request bodies, and a per-launch bearer auth token when launched by Electron.
 
 ### Deferred for Later
-- **Unified Provider & Streaming Layer:** splitting *Fast Tab model* vs. *Editorial/Chat model*, true streaming responses for Tab/Chat, and deciding between `pi-ai` / `pi-durable` vs. ACP harnesses for Right Chat.
 - **Multi-Platform Publishing & Social Adaptation:** direct publishing and essay-to-thread adaptation across newsletters/essays and social platforms.
 - **On-Device RL & Personal Voice Adaptation:** periodic Apple Silicon MLX LoRA KTO/DPO training over captured trajectories, automatic accept-rate rollback, and a dedicated prompt-replay/eval workbench.
 - **Local Multimodal Media Indexing:** automatic local vision indexing of pasted screenshots and charts into Tab context.
@@ -58,5 +58,5 @@ Anvil brings Cursor's early in-the-loop Tab momentum (removing mechanical typing
 
 ## Open Engineering Decisions
 
-- **Chat & Provider Architecture:** adopting `pi-ai` (unified streaming) + `pi-durable` (stateful Right Chat/Research) vs. ACP harnesses (BYO-subscription CLI agents), plus splitting fast Tab vs. editorial/chat models.
+- **Optional ACP Backend:** adding an optional `@agentclientprotocol/sdk` backend alongside `pi-durable` for writers who prefer BYO CLI subscriptions.
 - **Image Export Bridge:** bundling or data-URI embedding local `./assets/` images during rich-HTML clipboard copy for Substack/Medium.

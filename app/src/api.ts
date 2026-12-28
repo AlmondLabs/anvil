@@ -1,5 +1,6 @@
 import type {
   ChatMessage,
+  ChatToolTrace,
   ClearSecretsInput,
   CmdKRequest,
   CmdKResponse,
@@ -13,6 +14,9 @@ import type {
   PostType,
   ProjectBundle,
   ProjectMeta,
+  ProposedEdit,
+  ProposedResearchUpdate,
+  ProposedToolCall,
   ResearchNote,
   ResearchNoteMeta,
   ResearchUpdateAction,
@@ -25,6 +29,42 @@ import type {
   TrajectorySettleInput,
   WorkspaceSettings,
 } from "../../shared/types.ts";
+
+async function consumeSse(
+  res: Response,
+  onEvent: (data: Record<string, unknown>) => void,
+): Promise<void> {
+  if (!res.body) return;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let sep = buffer.indexOf("\n\n");
+      while (sep !== -1) {
+        const frame = buffer.slice(0, sep);
+        buffer = buffer.slice(sep + 2);
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("data:")) {
+            const raw = line.slice(5).trim();
+            if (!raw) continue;
+            try {
+              onEvent(JSON.parse(raw) as Record<string, unknown>);
+            } catch {
+              // Ignore malformed SSE frame
+            }
+          }
+        }
+        sep = buffer.indexOf("\n\n");
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 async function jsonRequest<T>(
   url: string,
@@ -415,6 +455,58 @@ export async function apiSendChat(
   });
 }
 
+export interface StreamChatHandlers {
+  onUserMessage?: (msg: ChatMessage) => void;
+  onDelta?: (text: string) => void;
+  onToolTrace?: (trace: ChatToolTrace) => void;
+  onProposedEdit?: (edit: ProposedEdit) => void;
+  onProposedResearch?: (update: ProposedResearchUpdate) => void;
+  onProposedToolCall?: (call: ProposedToolCall) => void;
+}
+
+export async function apiStreamChat(
+  postId: string,
+  content: string,
+  handlers: StreamChatHandlers,
+  signal: AbortSignal,
+): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }> {
+  const res = await fetch(`/api/posts/${encodeURIComponent(postId)}/chat/stream`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ content }),
+    signal,
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  let finalResult: { userMessage: ChatMessage; assistantMessage: ChatMessage } | null = null;
+  await consumeSse(res, (ev) => {
+    if (ev.type === "user_message" && ev.userMessage) {
+      handlers.onUserMessage?.(ev.userMessage as ChatMessage);
+    } else if (ev.type === "delta" && typeof ev.text === "string") {
+      handlers.onDelta?.(ev.text);
+    } else if (ev.type === "tool_trace" && ev.trace) {
+      handlers.onToolTrace?.(ev.trace as ChatToolTrace);
+    } else if (ev.type === "proposed_edit" && ev.edit) {
+      handlers.onProposedEdit?.(ev.edit as ProposedEdit);
+    } else if (ev.type === "proposed_research" && ev.update) {
+      handlers.onProposedResearch?.(ev.update as ProposedResearchUpdate);
+    } else if (ev.type === "proposed_tool_call" && ev.call) {
+      handlers.onProposedToolCall?.(ev.call as ProposedToolCall);
+    } else if (ev.type === "done" && ev.userMessage && ev.assistantMessage) {
+      finalResult = {
+        userMessage: ev.userMessage as ChatMessage,
+        assistantMessage: ev.assistantMessage as ChatMessage,
+      };
+    }
+  });
+  if (!finalResult) {
+    throw new Error("Chat stream ended before returning a final message.");
+  }
+  return finalResult;
+}
+
 export async function apiUpdateChatProposalStatus(
   postId: string,
   proposalId: string,
@@ -486,6 +578,54 @@ export async function apiCompleteTab(
     body: JSON.stringify(req),
     signal,
   });
+}
+
+export async function apiStreamTabCompletion(
+  req: TabCompletionRequest & { overrideSettings?: WorkspaceSettings },
+  onDelta: (partialSuggestion: string) => void,
+  signal: AbortSignal,
+): Promise<TabCompletionResponse> {
+  const res = await fetch("/api/tab/complete/stream", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(req),
+    signal,
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  let finalResponse: TabCompletionResponse | null = null;
+  let streamError: string | null = null;
+  await consumeSse(res, (ev) => {
+    if (ev.type === "delta" && typeof ev.suggestion === "string") {
+      onDelta(ev.suggestion);
+    } else if (ev.type === "done") {
+      finalResponse = {
+        suggestion: typeof ev.suggestion === "string" ? ev.suggestion : "",
+        provider: ev.provider as TabCompletionResponse["provider"],
+        model: typeof ev.model === "string" ? ev.model : "",
+        latencyMs: typeof ev.latencyMs === "number" ? ev.latencyMs : 0,
+        cachedInputTokens:
+          typeof ev.cachedInputTokens === "number"
+            ? ev.cachedInputTokens
+            : undefined,
+        skippedReason:
+          typeof ev.skippedReason === "string" ? ev.skippedReason : undefined,
+      };
+    } else if (ev.type === "error" && typeof ev.error === "string") {
+      streamError = ev.error;
+    }
+  });
+  if (streamError) throw new Error(streamError);
+  return (
+    finalResponse ?? {
+      suggestion: "",
+      provider: "anthropic",
+      model: "",
+      latencyMs: 0,
+    }
+  );
 }
 
 export async function apiPredictNextEdit(

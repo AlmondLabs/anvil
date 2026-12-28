@@ -42,6 +42,14 @@ export const DEFAULT_VOICE_PROFILES: Record<PostType, VoiceProfile> = {
 
 export const DEFAULT_SETTINGS: WorkspaceSettings = {
   activeProvider: "anthropic",
+  inlineModel: {
+    provider: "anthropic",
+    model: "claude-3-5-haiku-latest",
+  },
+  editorialModel: {
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+  },
   providerConfigs: {
     anthropic: {
       baseUrl: "https://api.anthropic.com/v1",

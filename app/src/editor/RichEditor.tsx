@@ -15,11 +15,11 @@ import { Check, CornerDownRight, X } from "lucide-react";
 import { marked } from "marked";
 import TurndownService from "turndown";
 import {
-  apiCompleteTab,
   apiLogTrajectoryEvent,
   apiLogTrajectorySettle,
   apiPredictNextEdit,
   apiRunCmdK,
+  apiStreamTabCompletion,
   apiUploadAsset,
 } from "../api.ts";
 import type {
@@ -288,12 +288,12 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         // Shortcut priority: GhostText -> InlineDiff -> NextEdit
         GhostTextExtension.configure({
           getCadence: () => latestRef.current.cadence,
-          requestCompletion: async (ctx, signal) => {
+          requestCompletion: async (ctx, signal, onPartial) => {
             const current = latestRef.current;
             const docMarkdown = editor
               ? turndown.turndown(editor.getHTML())
               : "";
-            const res = await apiCompleteTab(
+            const res = await apiStreamTabCompletion(
               {
                 postId: current.postId,
                 postType: current.postType,
@@ -311,6 +311,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
                   : historyRef.current,
                 cadence: current.cadence,
               },
+              (partial) => onPartial?.(partial),
               signal,
             );
             current.onTabMetrics?.({

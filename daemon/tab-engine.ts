@@ -4,6 +4,13 @@ import type {
   VoiceProfile,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import {
+  completeProviderText,
+  hasSlotCredentials,
+  resolveModelSlot,
+  streamProviderText,
+  type LlmSystemBlock,
+} from "./llm.ts";
 
 export interface BuiltTabPrompt {
   staticPrefix: string;
@@ -196,160 +203,17 @@ export function cleanCompletion(
   return trimmedLeading + cappedBody;
 }
 
-async function fetchAnthropic(
-  baseUrl: string,
-  apiKey: string,
-  model: string,
+function buildSystemBlocks(
   staticPrefix: string,
   documentSkeleton: string,
-  dynamicTail: string,
-  maxTokens: number,
-  signal?: AbortSignal,
-): Promise<{ text: string; cachedInputTokens?: number }> {
-  const url = `${baseUrl.replace(/\/$/, "")}/messages`;
-  const systemBlocks: Array<{
-    type: "text";
-    text: string;
-    cache_control: { type: "ephemeral" };
-  }> = [
-    {
-      type: "text",
-      text: staticPrefix,
-      cache_control: { type: "ephemeral" },
-    },
+): LlmSystemBlock[] {
+  const blocks: LlmSystemBlock[] = [
+    { text: staticPrefix, cacheControl: "ephemeral" },
   ];
   if (documentSkeleton) {
-    systemBlocks.push({
-      type: "text",
-      text: documentSkeleton,
-      cache_control: { type: "ephemeral" },
-    });
+    blocks.push({ text: documentSkeleton, cacheControl: "ephemeral" });
   }
-
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens,
-      temperature: 0.2,
-      stop_sequences: ["\n\n"],
-      system: systemBlocks,
-      messages: [{ role: "user", content: dynamicTail }],
-    }),
-    signal,
-  });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Anthropic HTTP ${res.status}: ${body.slice(0, 200)}`);
-  }
-
-  const data = (await res.json()) as {
-    content?: Array<{ type: string; text?: string }>;
-    usage?: { cache_read_input_tokens?: number };
-  };
-  const text = data.content?.find((c) => c.type === "text")?.text ?? "";
-  return {
-    text,
-    cachedInputTokens: data.usage?.cache_read_input_tokens,
-  };
-}
-
-async function fetchOpenAICompatible(
-  baseUrl: string,
-  apiKey: string | undefined,
-  model: string,
-  staticPrefix: string,
-  documentSkeleton: string,
-  dynamicTail: string,
-  maxTokens: number,
-  signal?: AbortSignal,
-): Promise<{ text: string; cachedInputTokens?: number }> {
-  const url = `${baseUrl.replace(/\/$/, "")}/chat/completions`;
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-  };
-  if (apiKey) {
-    headers.authorization = `Bearer ${apiKey}`;
-  }
-  const systemText = [staticPrefix, documentSkeleton].filter(Boolean).join("\n\n");
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens,
-      temperature: 0.2,
-      stop: ["\n\n"],
-      messages: [
-        { role: "system", content: systemText },
-        { role: "user", content: dynamicTail },
-      ],
-    }),
-    signal,
-  });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`OpenAI-compatible HTTP ${res.status}: ${body.slice(0, 200)}`);
-  }
-
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    usage?: { prompt_tokens_details?: { cached_tokens?: number } };
-  };
-  return {
-    text: data.choices?.[0]?.message?.content ?? "",
-    cachedInputTokens: data.usage?.prompt_tokens_details?.cached_tokens,
-  };
-}
-
-async function fetchGemini(
-  baseUrl: string,
-  apiKey: string,
-  model: string,
-  staticPrefix: string,
-  documentSkeleton: string,
-  dynamicTail: string,
-  maxTokens: number,
-  signal?: AbortSignal,
-): Promise<{ text: string; cachedInputTokens?: number }> {
-  const url = `${baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const systemText = [staticPrefix, documentSkeleton].filter(Boolean).join("\n\n");
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemText }] },
-      contents: [{ role: "user", parts: [{ text: dynamicTail }] }],
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: maxTokens,
-        stopSequences: ["\n\n"],
-      },
-    }),
-    signal,
-  });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Gemini HTTP ${res.status}: ${body.slice(0, 200)}`);
-  }
-
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    usageMetadata?: { cachedContentTokenCount?: number };
-  };
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  return {
-    text,
-    cachedInputTokens: data.usageMetadata?.cachedContentTokenCount,
-  };
+  return blocks;
 }
 
 export async function completeTab(
@@ -358,24 +222,23 @@ export async function completeTab(
   signal?: AbortSignal,
 ): Promise<TabCompletionResponse> {
   const start = performance.now();
-  const provider = settings.activeProvider;
-  const config = settings.providerConfigs[provider];
+  const cfg = resolveModelSlot(settings, "inline");
   const skipReason = shouldSkipCompletion(req);
   if (skipReason) {
     return {
       suggestion: "",
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
       skippedReason: skipReason,
     };
   }
 
-  if (provider !== "mlx-local" && !config.apiKey?.trim()) {
+  if (!hasSlotCredentials(cfg)) {
     return {
       suggestion: "",
-      provider,
-      model: config.model,
+      provider: cfg.provider,
+      model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
       skippedReason: "no_api_key",
     };
@@ -385,41 +248,14 @@ export async function completeTab(
     buildTabPrompt(req, settings);
   const maxTokens = Math.max(24, Math.min(96, voiceProfile.maxCompletionWords * 3));
 
-  let result: { text: string; cachedInputTokens?: number };
-  if (provider === "anthropic") {
-    result = await fetchAnthropic(
-      config.baseUrl,
-      config.apiKey ?? "",
-      config.model,
-      staticPrefix,
-      documentSkeleton,
-      dynamicTail,
-      maxTokens,
-      signal,
-    );
-  } else if (provider === "gemini") {
-    result = await fetchGemini(
-      config.baseUrl,
-      config.apiKey ?? "",
-      config.model,
-      staticPrefix,
-      documentSkeleton,
-      dynamicTail,
-      maxTokens,
-      signal,
-    );
-  } else {
-    result = await fetchOpenAICompatible(
-      config.baseUrl,
-      config.apiKey || undefined,
-      config.model,
-      staticPrefix,
-      documentSkeleton,
-      dynamicTail,
-      maxTokens,
-      signal,
-    );
-  }
+  const result = await completeProviderText(cfg, {
+    systemBlocks: buildSystemBlocks(staticPrefix, documentSkeleton),
+    user: dynamicTail,
+    maxTokens,
+    temperature: 0.2,
+    stopSequences: ["\n\n"],
+    signal,
+  });
 
   const suggestion = cleanCompletion(
     result.text,
@@ -429,9 +265,111 @@ export async function completeTab(
 
   return {
     suggestion,
-    provider,
-    model: config.model,
+    provider: cfg.provider,
+    model: cfg.model,
     latencyMs: Math.round(performance.now() - start),
     cachedInputTokens: result.cachedInputTokens,
+  };
+}
+
+export async function streamTabCompletion(
+  req: TabCompletionRequest,
+  settings: WorkspaceSettings,
+  onDelta: (partialSuggestion: string) => void,
+  signal?: AbortSignal,
+): Promise<TabCompletionResponse> {
+  const start = performance.now();
+  const cfg = resolveModelSlot(settings, "inline");
+  const skipReason = shouldSkipCompletion(req);
+  if (skipReason) {
+    return {
+      suggestion: "",
+      provider: cfg.provider,
+      model: cfg.model,
+      latencyMs: Math.round(performance.now() - start),
+      skippedReason: skipReason,
+    };
+  }
+
+  if (!hasSlotCredentials(cfg)) {
+    return {
+      suggestion: "",
+      provider: cfg.provider,
+      model: cfg.model,
+      latencyMs: Math.round(performance.now() - start),
+      skippedReason: "no_api_key",
+    };
+  }
+
+  const { staticPrefix, documentSkeleton, dynamicTail, voiceProfile } =
+    buildTabPrompt(req, settings);
+  const maxTokens = Math.max(24, Math.min(96, voiceProfile.maxCompletionWords * 3));
+
+  const innerController = new AbortController();
+  const onUpstreamAbort = () => innerController.abort();
+  if (signal) {
+    if (signal.aborted) innerController.abort();
+    else signal.addEventListener("abort", onUpstreamAbort, { once: true });
+  }
+
+  let raw = "";
+  let cachedInputTokens: number | undefined;
+  let lastEmitted = "";
+  let stoppedEarly = false;
+
+  try {
+    for await (const ev of streamProviderText(cfg, {
+      systemBlocks: buildSystemBlocks(staticPrefix, documentSkeleton),
+      user: dynamicTail,
+      maxTokens,
+      temperature: 0.2,
+      stopSequences: ["\n\n"],
+      signal: innerController.signal,
+    })) {
+      if (ev.type === "usage") {
+        if (ev.cachedInputTokens !== undefined) {
+          cachedInputTokens = ev.cachedInputTokens;
+        }
+        continue;
+      }
+      raw += ev.text;
+      const cleaned = cleanCompletion(
+        raw,
+        req.prefix,
+        voiceProfile.maxCompletionWords,
+      );
+      if (cleaned && cleaned !== lastEmitted) {
+        lastEmitted = cleaned;
+        onDelta(cleaned);
+      }
+
+      const wordCount = raw.trim().split(/\s+/).filter(Boolean).length;
+      if (
+        raw.includes("\n\n") ||
+        wordCount > voiceProfile.maxCompletionWords + 2
+      ) {
+        stoppedEarly = true;
+        innerController.abort();
+        break;
+      }
+    }
+  } catch (err) {
+    if (!stoppedEarly) throw err;
+  } finally {
+    signal?.removeEventListener("abort", onUpstreamAbort);
+  }
+
+  const suggestion = cleanCompletion(
+    raw,
+    req.prefix,
+    voiceProfile.maxCompletionWords,
+  );
+
+  return {
+    suggestion,
+    provider: cfg.provider,
+    model: cfg.model,
+    latencyMs: Math.round(performance.now() - start),
+    cachedInputTokens,
   };
 }

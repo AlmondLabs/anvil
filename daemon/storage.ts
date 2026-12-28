@@ -958,26 +958,54 @@ export function readAssetPath(
 }
 
 function mergeSettings(raw: Partial<WorkspaceSettings>): WorkspaceSettings {
-  return {
-    activeProvider: raw.activeProvider ?? DEFAULT_SETTINGS.activeProvider,
-    providerConfigs: {
-      anthropic: {
-        ...DEFAULT_SETTINGS.providerConfigs.anthropic,
-        ...raw.providerConfigs?.anthropic,
-      },
-      "openai-compatible": {
-        ...DEFAULT_SETTINGS.providerConfigs["openai-compatible"],
-        ...raw.providerConfigs?.["openai-compatible"],
-      },
-      gemini: {
-        ...DEFAULT_SETTINGS.providerConfigs.gemini,
-        ...raw.providerConfigs?.gemini,
-      },
-      "mlx-local": {
-        ...DEFAULT_SETTINGS.providerConfigs["mlx-local"],
-        ...raw.providerConfigs?.["mlx-local"],
-      },
+  const providerConfigs = {
+    anthropic: {
+      ...DEFAULT_SETTINGS.providerConfigs.anthropic,
+      ...raw.providerConfigs?.anthropic,
     },
+    "openai-compatible": {
+      ...DEFAULT_SETTINGS.providerConfigs["openai-compatible"],
+      ...raw.providerConfigs?.["openai-compatible"],
+    },
+    gemini: {
+      ...DEFAULT_SETTINGS.providerConfigs.gemini,
+      ...raw.providerConfigs?.gemini,
+    },
+    "mlx-local": {
+      ...DEFAULT_SETTINGS.providerConfigs["mlx-local"],
+      ...raw.providerConfigs?.["mlx-local"],
+    },
+  };
+
+  const legacyProvider = raw.activeProvider ?? DEFAULT_SETTINGS.activeProvider;
+  const inlineProvider = raw.inlineModel?.provider ?? legacyProvider;
+  const inlineModel = {
+    provider: inlineProvider,
+    model:
+      raw.inlineModel?.model?.trim() ||
+      providerConfigs[inlineProvider].model ||
+      DEFAULT_SETTINGS.inlineModel.model,
+  };
+
+  const editorialProvider = raw.editorialModel?.provider
+    ? raw.editorialModel.provider
+    : raw.activeProvider
+      ? legacyProvider
+      : DEFAULT_SETTINGS.editorialModel.provider;
+  const editorialModel = {
+    provider: editorialProvider,
+    model:
+      raw.editorialModel?.model?.trim() ||
+      (raw.activeProvider && !raw.editorialModel
+        ? providerConfigs[editorialProvider].model
+        : DEFAULT_SETTINGS.editorialModel.model),
+  };
+
+  return {
+    activeProvider: inlineModel.provider,
+    inlineModel,
+    editorialModel,
+    providerConfigs,
     coreTabPrompt:
       typeof raw.coreTabPrompt === "string"
         ? raw.coreTabPrompt
@@ -1018,27 +1046,56 @@ export function saveSettings(
 ): WorkspaceSettings {
   ensureDir(dataDir);
   const current = getSettings(dataDir);
+  const providerConfigs = {
+    anthropic: {
+      ...current.providerConfigs.anthropic,
+      ...next.providerConfigs?.anthropic,
+    },
+    "openai-compatible": {
+      ...current.providerConfigs["openai-compatible"],
+      ...next.providerConfigs?.["openai-compatible"],
+    },
+    gemini: {
+      ...current.providerConfigs.gemini,
+      ...next.providerConfigs?.gemini,
+    },
+    "mlx-local": {
+      ...current.providerConfigs["mlx-local"],
+      ...next.providerConfigs?.["mlx-local"],
+    },
+  };
+
+  // Preserve compatibility when legacy callers only patch `activeProvider`.
+  const inlineModel = next.inlineModel
+    ? {
+        provider: next.inlineModel.provider,
+        model:
+          next.inlineModel.model?.trim() ||
+          providerConfigs[next.inlineModel.provider].model,
+      }
+    : next.activeProvider && next.activeProvider !== current.inlineModel.provider
+      ? {
+          provider: next.activeProvider,
+          model: providerConfigs[next.activeProvider].model,
+        }
+      : current.inlineModel;
+
+  const editorialModel = next.editorialModel
+    ? {
+        provider: next.editorialModel.provider,
+        model:
+          next.editorialModel.model?.trim() ||
+          providerConfigs[next.editorialModel.provider].model,
+      }
+    : current.editorialModel;
+
   const merged = mergeSettings({
     ...current,
     ...next,
-    providerConfigs: {
-      anthropic: {
-        ...current.providerConfigs.anthropic,
-        ...next.providerConfigs?.anthropic,
-      },
-      "openai-compatible": {
-        ...current.providerConfigs["openai-compatible"],
-        ...next.providerConfigs?.["openai-compatible"],
-      },
-      gemini: {
-        ...current.providerConfigs.gemini,
-        ...next.providerConfigs?.gemini,
-      },
-      "mlx-local": {
-        ...current.providerConfigs["mlx-local"],
-        ...next.providerConfigs?.["mlx-local"],
-      },
-    },
+    activeProvider: inlineModel.provider,
+    inlineModel,
+    editorialModel,
+    providerConfigs,
     voiceProfiles: {
       "long-form": {
         ...current.voiceProfiles["long-form"],

@@ -319,9 +319,13 @@ export function App() {
     ws.activeView.kind === "research" || ws.activeView.kind === "project-context"
       ? ws.projectBundles[ws.activeView.projectId] ?? null
       : activeProject;
-  const hasProviderKey =
-    ws.settings.activeProvider === "mlx-local" ||
-    ws.secretStatus.providers[ws.settings.activeProvider];
+  const hasInlineKey =
+    ws.settings.inlineModel.provider === "mlx-local" ||
+    ws.secretStatus.providers[ws.settings.inlineModel.provider];
+  const hasEditorialKey =
+    ws.settings.editorialModel.provider === "mlx-local" ||
+    ws.secretStatus.providers[ws.settings.editorialModel.provider];
+  const hasProviderKey = hasInlineKey && hasEditorialKey;
   const staleCount =
     (ws.staleStatus?.staleIds.length ?? 0) +
     (ws.projectStaleStatus?.staleIds.length ?? 0);
@@ -680,10 +684,12 @@ export function App() {
             <RightChat
               messages={activePost.chatMessages}
               sending={ws.sendingChat}
+              streamingReply={ws.streamingReply}
               projectName={activeProject?.meta.name}
               draftInput={chatDraftInput}
               onChangeDraftInput={setChatDraftInput}
               onSend={(content) => void ws.handleSendChat(content)}
+              onCancel={ws.handleCancelChat}
               onPreviewEdit={handlePreviewChatEdit}
               onDismissProposal={(id) =>
                 void ws.handleUpdateChatProposalStatus(id, "dismissed")

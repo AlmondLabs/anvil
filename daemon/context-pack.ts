@@ -6,6 +6,11 @@ import type {
   WorkspaceSettings,
 } from "../shared/types.ts";
 import type { McpClientManager } from "./mcp-client.ts";
+import {
+  completeProviderText,
+  hasSlotCredentials,
+  resolveModelSlot,
+} from "./llm.ts";
 
 export function hashContent(raw: string): string {
   return createHash("sha256").update(raw).digest("hex").slice(0, 16);
@@ -82,112 +87,43 @@ export function deterministicDistill(
   return sections.join("\n").slice(0, 1600);
 }
 
-async function callDistillProvider(
-  settings: WorkspaceSettings,
-  title: string,
-  sourceLabel: string,
-  rawText: string,
-): Promise<string> {
-  const provider = settings.activeProvider;
-  const config = settings.providerConfigs[provider];
-  if (provider !== "mlx-local" && !config.apiKey?.trim()) {
-    throw new Error("no_api_key");
-  }
-
-  const system = [
-    "You distill research notes into a compact, cache-stable Context Pack for a human writer.",
-    "Preserve exact statistics, dates, names, and verbatim quotes.",
-    "Output concise markdown using ONLY these headings:",
-    "#### Key claims",
-    "#### Verbatim quotes & stats",
-    "Keep total length under ~250 words. No preamble or commentary.",
-  ].join("\n");
-
-  const user = [
-    `Source: ${title} (${sourceLabel})`,
-    "",
-    rawText.slice(0, 12000),
-  ].join("\n");
-
-  if (provider === "anthropic") {
-    const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/messages`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": config.apiKey ?? "",
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: config.model,
-        max_tokens: 450,
-        temperature: 0.1,
-        system,
-        messages: [{ role: "user", content: user }],
-      }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as {
-      content?: Array<{ type: string; text?: string }>;
-    };
-    return data.content?.find((c) => c.type === "text")?.text?.trim() ?? "";
-  }
-
-  if (provider === "gemini") {
-    const url = `${config.baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey ?? "")}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: user }] }],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 450 },
-      }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
-  }
-
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (config.apiKey) headers.authorization = `Bearer ${config.apiKey}`;
-  const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: config.model,
-      max_tokens: 450,
-      temperature: 0.1,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return data.choices?.[0]?.message?.content?.trim() ?? "";
-}
-
 export async function distillSourceContent(input: {
   title: string;
   sourceLabel: string;
   rawText: string;
   settings: WorkspaceSettings;
+  signal?: AbortSignal;
 }): Promise<string> {
-  try {
-    const distilled = await callDistillProvider(
-      input.settings,
-      input.title,
-      input.sourceLabel,
-      input.rawText,
-    );
-    if (distilled.length > 0) return distilled;
-  } catch {
-    // Fall back to deterministic extraction when no provider key is configured or offline.
+  const cfg = resolveModelSlot(input.settings, "editorial");
+  if (hasSlotCredentials(cfg)) {
+    const system = [
+      "You distill research notes into a compact, cache-stable Context Pack for a human writer.",
+      "Preserve exact statistics, dates, names, and verbatim quotes.",
+      "Output concise markdown using ONLY these headings:",
+      "#### Key claims",
+      "#### Verbatim quotes & stats",
+      "Keep total length under ~250 words. No preamble or commentary.",
+    ].join("\n");
+
+    const user = [
+      `Source: ${input.title} (${input.sourceLabel})`,
+      "",
+      input.rawText.slice(0, 12000),
+    ].join("\n");
+
+    try {
+      const { text } = await completeProviderText(cfg, {
+        systemBlocks: [{ text: system, cacheControl: "ephemeral" }],
+        user,
+        maxTokens: 450,
+        temperature: 0.1,
+        signal: input.signal,
+      });
+      const distilled = text.trim();
+      if (distilled.length > 0) return distilled;
+    } catch {
+      // Fall back to deterministic extraction when offline or provider fails.
+    }
   }
   return deterministicDistill(input.title, input.sourceLabel, input.rawText);
 }

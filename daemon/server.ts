@@ -53,7 +53,7 @@ import {
   upsertPinnedSection,
   upsertProjectResearchDigest,
 } from "./context-pack.ts";
-import { completeTab } from "./tab-engine.ts";
+import { completeTab, streamTabCompletion } from "./tab-engine.ts";
 import { predictNextEdit, runCmdKEdit } from "./edit-engine.ts";
 import { runCritiqueChatWithMcp } from "./chat-engine.ts";
 import type {
@@ -410,12 +410,25 @@ async function handleContextPackAction(
   });
 }
 
+function openSse(res: http.ServerResponse): (payload: unknown) => void {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  res.flushHeaders?.();
+  return (payload: unknown) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+}
+
 function mergeOverrideSettings(
   resolved: WorkspaceSettings,
   override?: Partial<WorkspaceSettings>,
 ): WorkspaceSettings {
   if (!override) return resolved;
-  const nextProvider = override.activeProvider ?? resolved.activeProvider;
   const mergeCfg = (kind: keyof WorkspaceSettings["providerConfigs"]) => {
     const incoming = override.providerConfigs?.[kind];
     if (!incoming) return resolved.providerConfigs[kind];
@@ -428,15 +441,39 @@ function mergeOverrideSettings(
           : resolved.providerConfigs[kind].apiKey,
     };
   };
+  const providerConfigs = {
+    anthropic: mergeCfg("anthropic"),
+    "openai-compatible": mergeCfg("openai-compatible"),
+    gemini: mergeCfg("gemini"),
+    "mlx-local": mergeCfg("mlx-local"),
+  };
+  const inlineModel = override.inlineModel
+    ? {
+        provider: override.inlineModel.provider,
+        model:
+          override.inlineModel.model?.trim() ||
+          providerConfigs[override.inlineModel.provider].model,
+      }
+    : override.activeProvider
+      ? {
+          provider: override.activeProvider,
+          model: providerConfigs[override.activeProvider].model,
+        }
+      : resolved.inlineModel;
+  const editorialModel = override.editorialModel
+    ? {
+        provider: override.editorialModel.provider,
+        model:
+          override.editorialModel.model?.trim() ||
+          providerConfigs[override.editorialModel.provider].model,
+      }
+    : resolved.editorialModel;
   return {
     ...resolved,
-    activeProvider: nextProvider,
-    providerConfigs: {
-      anthropic: mergeCfg("anthropic"),
-      "openai-compatible": mergeCfg("openai-compatible"),
-      gemini: mergeCfg("gemini"),
-      "mlx-local": mergeCfg("mlx-local"),
-    },
+    activeProvider: inlineModel.provider,
+    inlineModel,
+    editorialModel,
+    providerConfigs,
     coreTabPrompt:
       typeof override.coreTabPrompt === "string"
         ? override.coreTabPrompt
@@ -863,6 +900,100 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         return;
       }
 
+      const chatStreamMatch = pathname.match(/^\/api\/posts\/([^/]+)\/chat\/stream$/);
+      if (chatStreamMatch && method === "POST") {
+        const postId = decodeURIComponent(chatStreamMatch[1]);
+        const post = getPost(dataDir, postId);
+        if (!post) {
+          sendJson(res, 404, { error: "Post not found" });
+          return;
+        }
+        const body = await readJsonBody<{ content: string }>(req);
+        const userMessage = appendChatMessage(dataDir, postId, {
+          role: "user",
+          content: body.content ?? "",
+        });
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        let projectContext:
+          | {
+              id: string;
+              name: string;
+              contextPack: string;
+              researchNotes: ReturnType<typeof listResearchNotesFull>;
+              siblingDrafts: Array<{ id: string; title: string; postType: PostType }>;
+            }
+          | undefined;
+        if (post.meta.projectId) {
+          const project = getProject(dataDir, post.meta.projectId);
+          if (project) {
+            const siblingDrafts = listPosts(dataDir)
+              .filter((p) => p.projectId === project.meta.id && p.id !== post.meta.id)
+              .map((p) => ({ id: p.id, title: p.title, postType: p.postType }));
+            projectContext = {
+              id: project.meta.id,
+              name: project.meta.name,
+              contextPack: project.contextPack,
+              researchNotes: listResearchNotesFull(dataDir, project.meta.id),
+              siblingDrafts,
+            };
+          }
+        }
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const writeSse = openSse(res);
+        writeSse({ type: "user_message", userMessage });
+
+        const storageDir = path.join(
+          dataDir,
+          "posts",
+          path.basename(postId).replace(/[^a-zA-Z0-9._-]/g, ""),
+          "pi-durable",
+        );
+
+        let replyContent = "";
+        let proposedEdits: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedEdits"] = [];
+        let proposedResearchUpdates: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedResearchUpdates"] = [];
+        let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
+        let toolTraces: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["toolTraces"] = [];
+        try {
+          const result = await runCritiqueChatWithMcp({
+            settings: resolved,
+            postTitle: post.meta.title,
+            postType: post.meta.postType,
+            markdown: post.markdown,
+            contextPack: post.contextPack,
+            project: projectContext,
+            history: post.chatMessages,
+            userContent: userMessage.content,
+            mcpManager,
+            mcpServers: resolved.mcpServers,
+            storageDir,
+            onEvent: (event) => writeSse(event),
+            signal: controller.signal,
+          });
+          replyContent = result.content;
+          proposedEdits = result.proposedEdits;
+          proposedResearchUpdates = result.proposedResearchUpdates;
+          proposedToolCalls = result.proposedToolCalls;
+          toolTraces = result.toolTraces;
+        } catch (err) {
+          replyContent = `Could not reach chat provider: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        const assistantMessage = appendChatMessage(dataDir, postId, {
+          role: "assistant",
+          content: replyContent,
+          proposedEdits,
+          proposedResearchUpdates,
+          proposedToolCalls,
+          toolTraces,
+        });
+        writeSse({ type: "done", userMessage, assistantMessage });
+        res.end();
+        return;
+      }
+
       const chatMatch = pathname.match(/^\/api\/posts\/([^/]+)\/chat$/);
       if (chatMatch && method === "POST") {
         const postId = decodeURIComponent(chatMatch[1]);
@@ -901,6 +1032,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             };
           }
         }
+        const storageDir = path.join(
+          dataDir,
+          "posts",
+          path.basename(postId).replace(/[^a-zA-Z0-9._-]/g, ""),
+          "pi-durable",
+        );
         let replyContent = "";
         let proposedEdits: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedEdits"] = [];
         let proposedResearchUpdates: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedResearchUpdates"] = [];
@@ -918,6 +1055,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             userContent: userMessage.content,
             mcpManager,
             mcpServers: resolved.mcpServers,
+            storageDir,
           });
           replyContent = result.content;
           proposedEdits = result.proposedEdits;
@@ -1072,6 +1210,51 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           settings: bundle.publicSettings,
           secretStatus: bundle.secretStatus,
         });
+        return;
+      }
+
+      if (pathname === "/api/tab/complete/stream" && method === "POST") {
+        const body = await readJsonBody<
+          TabCompletionRequest & { overrideSettings?: Partial<WorkspaceSettings> }
+        >(req);
+        if (body.projectContextPack === undefined && body.postId && body.postId !== "__playground__") {
+          const post = getPost(dataDir, body.postId);
+          if (post?.meta.projectId) {
+            const proj = getProject(dataDir, post.meta.projectId);
+            if (proj) {
+              body.projectName = proj.meta.name;
+              body.projectContextPack = proj.contextPack;
+            }
+          }
+        }
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const effectiveSettings =
+          body.postId === "__playground__" && body.overrideSettings
+            ? mergeOverrideSettings(resolved, body.overrideSettings)
+            : resolved;
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const writeSse = openSse(res);
+        try {
+          const result = await streamTabCompletion(
+            body,
+            effectiveSettings,
+            (suggestion) => writeSse({ type: "delta", suggestion }),
+            controller.signal,
+          );
+          writeSse({ type: "done", ...result });
+        } catch (err) {
+          if ((err as { name?: string })?.name !== "AbortError") {
+            writeSse({
+              type: "error",
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        } finally {
+          res.end();
+        }
         return;
       }
 

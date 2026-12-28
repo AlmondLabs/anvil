@@ -26,6 +26,7 @@ export interface GhostTextOptions {
   requestCompletion: (
     ctx: { prefix: string; suffix: string; cursorOffset: number; editableRegionBefore: string },
     signal: AbortSignal,
+    onPartial?: (partialSuggestion: string) => void,
   ) => Promise<{
     suggestion: string;
     provider: TabProviderKind;
@@ -225,17 +226,71 @@ export const GhostTextExtension = Extension.create<GhostTextOptions>({
         if (!view.hasFocus() || view.state.selection.from !== triggerPos) return;
         const controller = new AbortController();
         inFlight = controller;
+        const suggestionId = crypto.randomUUID();
+        let showedPartial = false;
         try {
           const result = await extensionOptions.requestCompletion(
             ctx,
             controller.signal,
+            (partial) => {
+              if (controller.signal.aborted) return;
+              if (view.state.selection.from !== lastTriggerPos) return;
+              if (!partial) return;
+              const current = ghostTextKey.getState(view.state)?.active;
+              if (current && current.id === suggestionId && current.acceptedPrefix) {
+                return;
+              }
+              showedPartial = true;
+              const activePartial: ActiveGhostSuggestion = {
+                id: suggestionId,
+                pos: triggerPos,
+                text: partial,
+                fullText: partial,
+                acceptedPrefix: "",
+                editableRegionBefore: ctx.editableRegionBefore,
+                cursorOffset: ctx.cursorOffset,
+                provider: current?.provider ?? "anthropic",
+                model: current?.model ?? "",
+                latencyMs: current?.latencyMs ?? 0,
+              };
+              view.dispatch(view.state.tr.setMeta(ghostTextKey, { set: activePartial }));
+            },
           );
           if (controller.signal.aborted) return;
-          if (!result || !result.suggestion) return;
+          if (!result || !result.suggestion) {
+            if (showedPartial && ghostTextKey.getState(view.state)?.active?.id === suggestionId) {
+              view.dispatch(
+                view.state.tr.setMeta(ghostTextKey, { clear: true, handledOutcome: true }),
+              );
+            }
+            return;
+          }
+          const current = ghostTextKey.getState(view.state)?.active;
+          if (current && current.id === suggestionId && current.acceptedPrefix) {
+            // Preserve partial typing/acceptance while finalizing metadata and tail.
+            if (result.suggestion.startsWith(current.acceptedPrefix)) {
+              const remaining = result.suggestion.slice(current.acceptedPrefix.length);
+              if (remaining.length > 0) {
+                view.dispatch(
+                  view.state.tr.setMeta(ghostTextKey, {
+                    set: {
+                      ...current,
+                      text: remaining,
+                      fullText: result.suggestion,
+                      provider: result.provider,
+                      model: result.model,
+                      latencyMs: result.latencyMs,
+                    },
+                  }),
+                );
+              }
+            }
+            return;
+          }
           if (view.state.selection.from !== lastTriggerPos) return;
 
           const active: ActiveGhostSuggestion = {
-            id: crypto.randomUUID(),
+            id: suggestionId,
             pos: triggerPos,
             text: result.suggestion,
             fullText: result.suggestion,

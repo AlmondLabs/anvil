@@ -88,10 +88,6 @@ export function SettingsModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, serverForm, importOpen]);
 
-  const hasStoredKey =
-    secretStatus.providers[draft.activeProvider] &&
-    !clearProviders.has(draft.activeProvider);
-
   const buildClearSecrets = (): ClearSecretsInput | undefined => {
     const clearSecrets: ClearSecretsInput = {};
     if (clearProviders.size > 0) {
@@ -227,15 +223,26 @@ export function SettingsModal({
             {section === "providers" && (
               <ProvidersSection
                 draft={draft}
-                hasStoredKey={hasStoredKey}
-                onChangeProvider={(kind) =>
-                  setDraft((prev) => ({ ...prev, activeProvider: kind }))
+                secretStatus={secretStatus}
+                clearProviders={clearProviders}
+                onUpdateSlot={(role, patch) =>
+                  setDraft((prev) => {
+                    const key = role === "inline" ? "inlineModel" : "editorialModel";
+                    const nextSlot = { ...prev[key], ...patch };
+                    return {
+                      ...prev,
+                      [key]: nextSlot,
+                      ...(role === "inline"
+                        ? { activeProvider: nextSlot.provider }
+                        : {}),
+                    };
+                  })
                 }
-                onUpdateConfig={(patch) => {
+                onUpdateProviderConfig={(kind, patch) => {
                   if (typeof patch.apiKey === "string" && patch.apiKey.length > 0) {
                     setClearProviders((prev) => {
                       const next = new Set(prev);
-                      next.delete(draft.activeProvider);
+                      next.delete(kind);
                       return next;
                     });
                   }
@@ -243,17 +250,17 @@ export function SettingsModal({
                     ...prev,
                     providerConfigs: {
                       ...prev.providerConfigs,
-                      [prev.activeProvider]: {
-                        ...prev.providerConfigs[prev.activeProvider],
+                      [kind]: {
+                        ...prev.providerConfigs[kind],
                         ...patch,
                       },
                     },
                   }));
                 }}
-                onClearStoredKey={() =>
+                onClearStoredKey={(kind) =>
                   setClearProviders((prev) => {
                     const next = new Set(prev);
-                    next.add(draft.activeProvider);
+                    next.add(kind);
                     return next;
                   })
                 }

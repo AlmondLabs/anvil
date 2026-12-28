@@ -7,11 +7,13 @@ import {
   Layers,
   ShieldAlert,
   Sparkles,
+  Square,
   Wrench,
   X,
 } from "lucide-react";
 import type {
   ChatMessage,
+  ChatToolTrace,
   ProposedEdit,
   ProposedResearchUpdate,
   ResearchUpdateAction,
@@ -20,10 +22,12 @@ import type {
 interface RightChatProps {
   messages: ChatMessage[];
   sending: boolean;
+  streamingReply?: { content: string; toolTraces: ChatToolTrace[] } | null;
   projectName?: string;
   draftInput: string;
   onChangeDraftInput: (value: string) => void;
   onSend: (content: string) => void;
+  onCancel?: () => void;
   onPreviewEdit: (edit: ProposedEdit) => boolean;
   onDismissProposal: (proposalId: string) => void;
   onApplyResearchUpdate: (
@@ -53,10 +57,12 @@ const ACTION_LABELS: Record<ResearchUpdateAction, string> = {
 export function RightChat({
   messages,
   sending,
+  streamingReply,
   projectName,
   draftInput,
   onChangeDraftInput,
   onSend,
+  onCancel,
   onPreviewEdit,
   onDismissProposal,
   onApplyResearchUpdate,
@@ -439,9 +445,30 @@ export function RightChat({
         )}
 
         {sending && (
-          <div className="flex items-center gap-2 text-[12.5px] text-[#9b9a97]">
-            <Sparkles className="h-3.5 w-3.5 animate-pulse text-[#6e56cf]" />
-            <span>Thinking…</span>
+          <div className="space-y-2 text-[13px] leading-relaxed text-[#37352f]">
+            {streamingReply && streamingReply.toolTraces.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {streamingReply.toolTraces.map((trace, idx) => (
+                  <span
+                    key={`stream-trace-${idx}`}
+                    className="inline-flex items-center gap-1 rounded-[5px] bg-[#f7f6f3] px-1.5 py-0.5 font-mono text-[10px] text-[#6f6e69]"
+                  >
+                    <Wrench className="h-2.5 w-2.5" />
+                    {trace.summary}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="flex items-start gap-2">
+              <Sparkles className="mt-1 h-3.5 w-3.5 shrink-0 animate-pulse text-[#6e56cf]" />
+              {streamingReply?.content ? (
+                <div className="min-w-0 flex-1 whitespace-pre-wrap">
+                  {streamingReply.content}
+                </div>
+              ) : (
+                <span className="text-[12.5px] text-[#9b9a97]">Thinking…</span>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -461,14 +488,25 @@ export function RightChat({
             placeholder="Critique §2, save to research, or request a rewrite…"
             className="min-w-0 flex-1 resize-none bg-transparent px-1 py-0.5 text-[13px] leading-snug text-[#37352f] placeholder:text-[#9b9a97] outline-none"
           />
-          <button
-            type="submit"
-            disabled={sending || !draftInput.trim()}
-            title="Send message"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#2383e2] text-white transition-colors hover:bg-[#1b6ec2] disabled:bg-[rgba(55,53,47,0.12)] disabled:text-[#9b9a97]"
-          >
-            <ArrowUp className="h-4 w-4" />
-          </button>
+          {sending && onCancel ? (
+            <button
+              type="button"
+              onClick={onCancel}
+              title="Stop generation"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#37352f] text-white transition-colors hover:bg-[#1f1e1a]"
+            >
+              <Square className="h-3 w-3 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={sending || !draftInput.trim()}
+              title="Send message"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#2383e2] text-white transition-colors hover:bg-[#1b6ec2] disabled:bg-[rgba(55,53,47,0.12)] disabled:text-[#9b9a97]"
+            >
+              <ArrowUp className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </form>
     </aside>
