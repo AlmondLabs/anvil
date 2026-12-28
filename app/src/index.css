@@ -1,0 +1,276 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --notion-bg: #ffffff;
+  --notion-sidebar: #f8f8f7;
+  --notion-surface-subtle: #f7f6f3;
+  --notion-ink: #37352f;
+  --notion-ink-secondary: #6f6e69;
+  --notion-ink-muted: #9b9a97;
+  --notion-border: rgba(55, 53, 47, 0.09);
+  --notion-border-strong: rgba(55, 53, 47, 0.16);
+  --notion-hover: rgba(55, 53, 47, 0.06);
+  --notion-active: rgba(55, 53, 47, 0.08);
+  --notion-blue: #2383e2;
+  --notion-blue-hover: #1b6ec2;
+  --notion-blue-soft: rgba(35, 131, 226, 0.12);
+  --notion-ai: #6e56cf;
+  --notion-ai-soft: rgba(110, 86, 207, 0.09);
+  --notion-shadow-popover:
+    rgba(15, 15, 15, 0.05) 0px 0px 0px 1px,
+    rgba(15, 15, 15, 0.1) 0px 3px 6px,
+    rgba(15, 15, 15, 0.18) 0px 9px 24px;
+  --notion-shadow-dialog:
+    rgba(15, 15, 15, 0.05) 0px 0px 0px 1px,
+    rgba(15, 15, 15, 0.1) 0px 5px 10px,
+    rgba(15, 15, 15, 0.2) 0px 15px 40px;
+}
+
+body {
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", Helvetica, Arial, sans-serif;
+  background: var(--notion-bg);
+  color: var(--notion-ink);
+  margin: 0;
+  caret-color: var(--notion-ink);
+}
+
+::selection {
+  background: rgba(35, 131, 226, 0.18);
+  color: var(--notion-ink);
+}
+
+.notion-popover {
+  background: #ffffff;
+  box-shadow: var(--notion-shadow-popover);
+}
+
+.notion-dialog {
+  background: #ffffff;
+  box-shadow: var(--notion-shadow-dialog);
+}
+
+/* Subtle Notion-style scrollbars */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(55, 53, 47, 0.14);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(55, 53, 47, 0.26);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.anvil-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.anvil-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.anvil-prose {
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--notion-ink);
+  outline: none;
+}
+
+.anvil-prose--serif {
+  font-family: "Iowan Old Style", "Charter", "Lyon Text", Georgia, serif;
+  font-size: 17px;
+  line-height: 1.72;
+}
+
+.anvil-prose--mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14.5px;
+  line-height: 1.65;
+}
+
+.anvil-prose p {
+  margin: 0 0 0.72em;
+}
+
+.anvil-prose h1 {
+  font-size: 1.875em;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  margin: 1.35em 0 0.3em;
+  color: var(--notion-ink);
+}
+
+.anvil-prose h2 {
+  font-size: 1.5em;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  margin: 1.25em 0 0.28em;
+  color: var(--notion-ink);
+}
+
+.anvil-prose h3 {
+  font-size: 1.25em;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  margin: 1.05em 0 0.22em;
+  color: var(--notion-ink);
+}
+
+.anvil-prose > :first-child {
+  margin-top: 0;
+}
+
+.anvil-prose blockquote {
+  border-left: 3px solid var(--notion-ink);
+  padding: 0.1em 0 0.1em 1em;
+  margin: 0.9em 0;
+  color: var(--notion-ink);
+}
+
+.anvil-prose ul,
+.anvil-prose ol {
+  margin: 0.35em 0 0.8em;
+  padding-left: 1.55em;
+}
+
+.anvil-prose ul {
+  list-style-type: disc;
+}
+
+.anvil-prose ol {
+  list-style-type: decimal;
+}
+
+.anvil-prose li {
+  margin-bottom: 0.2em;
+}
+
+.anvil-prose a {
+  color: var(--notion-ink);
+  text-decoration: underline;
+  text-decoration-color: rgba(55, 53, 47, 0.32);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 140ms ease;
+}
+
+.anvil-prose a:hover {
+  color: var(--notion-blue);
+  text-decoration-color: var(--notion-blue);
+}
+
+.anvil-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  background: rgba(135, 131, 120, 0.15);
+  color: #eb5757;
+  padding: 0.15em 0.38em;
+  border-radius: 4px;
+}
+
+.anvil-prose pre {
+  background: #f7f6f3;
+  border-radius: 6px;
+  padding: 1em 1.15em;
+  overflow-x: auto;
+  margin: 0.9em 0;
+}
+
+.anvil-prose pre code {
+  background: transparent;
+  color: var(--notion-ink);
+  padding: 0;
+  font-size: 0.85em;
+}
+
+.anvil-prose img {
+  max-width: 100%;
+  border-radius: 6px;
+  margin: 1em 0;
+  display: block;
+}
+
+.anvil-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: rgba(55, 53, 47, 0.32);
+  pointer-events: none;
+  height: 0;
+}
+
+.anvil-ghost-text {
+  color: #9b9a97;
+  pointer-events: none;
+  user-select: none;
+}
+
+.anvil-ghost-hint {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 16px;
+  color: #6f6e69;
+  background: #f7f6f3;
+  border: 1px solid rgba(55, 53, 47, 0.12);
+  border-radius: 4px;
+  vertical-align: middle;
+  pointer-events: none;
+  user-select: none;
+}
+
+.anvil-diff-block {
+  background: rgba(251, 243, 219, 0.35);
+  border-radius: 4px;
+}
+
+.anvil-diff-del {
+  background: #fdebeb;
+  color: #c2413c;
+  text-decoration: line-through;
+  text-decoration-color: #d44c47;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.anvil-diff-ins {
+  background: #edf3ec;
+  color: #2f6b4a;
+  border-radius: 3px;
+  padding: 0 2px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.anvil-next-edit-cue {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 16px;
+  color: #8f6216;
+  background: #fbf3db;
+  border: 1px solid rgba(203, 145, 47, 0.32);
+  border-radius: 9999px;
+  vertical-align: middle;
+  pointer-events: none;
+  user-select: none;
+}

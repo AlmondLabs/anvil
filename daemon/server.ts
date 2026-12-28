@@ -1,0 +1,1243 @@
+import { timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  appendChatMessage,
+  appendTrajectoryEvent,
+  appendTrajectorySettle,
+  applyResearchUpdate,
+  createPost,
+  createProject,
+  createResearchNote,
+  createSnapshot,
+  defaultDataDir,
+  deletePost,
+  deleteProject,
+  deleteResearchNote,
+  ensureStarterPost,
+  findChatToolCall,
+  getPost,
+  getProject,
+  getResearchNote,
+  getTrajectoryStats,
+  listPosts,
+  listProjects,
+  listResearchNotes,
+  listResearchNotesFull,
+  listSnapshots,
+  readAssetPath,
+  restoreSnapshot,
+  saveAsset,
+  saveContextPack,
+  savePostDraft,
+  saveProjectContextPack,
+  saveResearchNote,
+  updateChatProposalStatus,
+  updateProject,
+} from "./storage.ts";
+import {
+  createKeychainSecrets,
+  loadSettingsWithSecrets,
+  saveSettingsWithSecrets,
+  type SecretBackend,
+} from "./secrets.ts";
+import { McpClientManager, type FetchFn } from "./mcp-client.ts";
+import {
+  checkPinnedStaleness,
+  distillSourceContent,
+  fetchPinnedSource,
+  hashContent,
+  removePinnedSection,
+  upsertPinnedSection,
+  upsertProjectResearchDigest,
+} from "./context-pack.ts";
+import { completeTab } from "./tab-engine.ts";
+import { predictNextEdit, runCmdKEdit } from "./edit-engine.ts";
+import { runCritiqueChatWithMcp } from "./chat-engine.ts";
+import type {
+  ClearSecretsInput,
+  CmdKRequest,
+  NextEditRequest,
+  PinnedSource,
+  PostMeta,
+  PostType,
+  ResearchUpdateAction,
+  TabCompletionRequest,
+  TrajectoryEventInput,
+  TrajectorySettleInput,
+  WorkspaceSettings,
+} from "../shared/types.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const appDistDir = path.resolve(here, "../app/dist");
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const ALLOWED_LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+function parseHostname(hostHeader: string): string {
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    return end !== -1 ? trimmed.slice(0, end + 1) : trimmed;
+  }
+  const colon = trimmed.lastIndexOf(":");
+  return colon !== -1 ? trimmed.slice(0, colon) : trimmed;
+}
+
+function isAllowedOrigin(origin: string): boolean {
+  const trimmed = origin.trim();
+  if (!trimmed || trimmed === "null") return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "anvil:" && parsed.host === "app") return true;
+    if (parsed.protocol === "http:") {
+      return ALLOWED_LOCAL_HOSTS.has(parsed.hostname.toLowerCase());
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function tokensEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+export function validateLocalRequest(
+  req: http.IncomingMessage,
+  authToken?: string,
+): { ok: true } | { ok: false; status: number; error: string } {
+  const host = req.headers.host;
+  if (host) {
+    const hostname = parseHostname(host);
+    if (!ALLOWED_LOCAL_HOSTS.has(hostname)) {
+      return { ok: false, status: 403, error: `Rejected unexpected Host header: ${hostname}` };
+    }
+  }
+
+  const fetchSite = req.headers["sec-fetch-site"];
+  if (fetchSite === "cross-site") {
+    return { ok: false, status: 403, error: "Cross-site requests are not allowed." };
+  }
+
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.length > 0 && !isAllowedOrigin(origin)) {
+    return { ok: false, status: 403, error: `Rejected unexpected Origin: ${origin}` };
+  }
+
+  const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+  const method = req.method ?? "GET";
+  if (
+    authToken &&
+    pathname.startsWith("/api/") &&
+    !(pathname === "/api/health" && method === "GET")
+  ) {
+    const authHeader = req.headers.authorization;
+    const match =
+      typeof authHeader === "string" ? authHeader.match(/^Bearer\s+(.+)$/i) : null;
+    if (!match || !tokensEqual(match[1].trim(), authToken)) {
+      return { ok: false, status: 401, error: "Missing or invalid daemon auth token." };
+    }
+  }
+
+  return { ok: true };
+}
+
+function sendJson(
+  res: http.ServerResponse,
+  status: number,
+  body: unknown,
+): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+async function readJsonBody<T>(
+  req: http.IncomingMessage,
+  limitBytes = 8 * 1024 * 1024,
+): Promise<T> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > limitBytes) {
+      throw new HttpError(413, "Request body too large");
+    }
+    chunks.push(buf);
+  }
+  if (total > 0) {
+    const method = req.method ?? "GET";
+    if (method === "POST" || method === "PUT" || method === "PATCH") {
+      const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+      if (!contentType.startsWith("application/json")) {
+        throw new HttpError(
+          415,
+          "Content-Type must be application/json for request bodies.",
+        );
+      }
+    }
+  }
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return (raw ? JSON.parse(raw) : {}) as T;
+}
+
+function serveStatic(
+  res: http.ServerResponse,
+  pathname: string,
+): boolean {
+  if (!fs.existsSync(appDistDir)) return false;
+  const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  let target = path.resolve(appDistDir, rel);
+  if (!target.startsWith(`${appDistDir}${path.sep}`) && target !== appDistDir) {
+    return false;
+  }
+  if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    target = path.join(appDistDir, "index.html");
+  }
+  if (!fs.existsSync(target)) return false;
+  const ext = path.extname(target).toLowerCase();
+  res.writeHead(200, {
+    "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
+  });
+  fs.createReadStream(target).pipe(res);
+  return true;
+}
+
+export interface AnvilServerOptions {
+  dataDir?: string;
+  secrets?: SecretBackend;
+  mcpFetch?: FetchFn;
+  authToken?: string;
+  mcpManager?: McpClientManager;
+}
+
+interface ContextPackTarget {
+  entityKey: "post" | "project";
+  notFoundLabel: string;
+  contextPack: string;
+  pinnedSources: PinnedSource[];
+  save: (nextPack: string, nextPinned: PinnedSource[]) => unknown;
+}
+
+async function handleContextPackAction(
+  action: "status" | "pin" | "unpin" | "refresh",
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  target: ContextPackTarget,
+  resolved: WorkspaceSettings,
+  mcpManager: McpClientManager,
+): Promise<void> {
+  if (action === "status") {
+    const status = await checkPinnedStaleness(
+      target.pinnedSources,
+      resolved.mcpServers,
+      mcpManager,
+    );
+    sendJson(res, 200, status);
+    return;
+  }
+
+  if (action === "pin") {
+    const body = await readJsonBody<{
+      kind: "mcp-resource" | "mcp-tool";
+      title: string;
+      serverId: string;
+      resourceUri?: string;
+      toolName?: string;
+      toolArgs?: Record<string, unknown>;
+      rawText?: string;
+    }>(req);
+    const server = resolved.mcpServers.find((s) => s.id === body.serverId);
+    if (!server) {
+      sendJson(res, 404, { error: `MCP server not found: ${body.serverId}` });
+      return;
+    }
+
+    let sourceId = "";
+    let sourceLabel = server.name;
+    if (body.kind === "mcp-resource") {
+      if (!body.resourceUri) {
+        sendJson(res, 400, { error: "resourceUri is required" });
+        return;
+      }
+      sourceId = `res:${server.id}:${hashContent(body.resourceUri)}`;
+      sourceLabel = `${server.name} resource`;
+    } else if (body.kind === "mcp-tool") {
+      if (!body.toolName) {
+        sendJson(res, 400, { error: "toolName is required" });
+        return;
+      }
+      sourceId = `tool:${server.id}:${body.toolName}:${hashContent(JSON.stringify(body.toolArgs ?? {}))}`;
+      sourceLabel = `${server.name}:${body.toolName}`;
+    } else {
+      sendJson(res, 400, { error: `Unsupported source kind: ${String(body.kind)}` });
+      return;
+    }
+
+    const draftSource: PinnedSource = {
+      id: sourceId,
+      kind: body.kind,
+      title: body.title,
+      serverId: server.id,
+      serverName: server.name,
+      resourceUri: body.resourceUri,
+      toolName: body.toolName,
+      toolArgs: body.toolArgs,
+    };
+    const rawText =
+      typeof body.rawText === "string"
+        ? body.rawText
+        : await fetchPinnedSource(draftSource, resolved.mcpServers, mcpManager);
+    const distilled = await distillSourceContent({
+      title: body.title,
+      sourceLabel,
+      rawText,
+      settings: resolved,
+    });
+    const nextPack = upsertPinnedSection(
+      target.contextPack,
+      sourceId,
+      body.title,
+      sourceLabel,
+      distilled,
+    );
+    const now = new Date().toISOString();
+    const pinnedEntry: PinnedSource = {
+      ...draftSource,
+      pinnedAt: now,
+      updatedAt: now,
+      sourceHash: hashContent(rawText),
+    };
+    const nextPinned = [
+      ...target.pinnedSources.filter((p) => p.id !== sourceId),
+      pinnedEntry,
+    ];
+    const saved = target.save(nextPack, nextPinned);
+    sendJson(res, 200, { [target.entityKey]: saved, pinned: pinnedEntry });
+    return;
+  }
+
+  if (action === "unpin") {
+    const body = await readJsonBody<{ sourceId: string }>(req);
+    const nextPack = removePinnedSection(target.contextPack, body.sourceId);
+    const nextPinned = target.pinnedSources.filter((p) => p.id !== body.sourceId);
+    const saved = target.save(nextPack, nextPinned);
+    sendJson(res, 200, { [target.entityKey]: saved });
+    return;
+  }
+
+  // action === "refresh"
+  const body = await readJsonBody<{ sourceIds?: string[] }>(req).catch(() => ({
+    sourceIds: undefined as string[] | undefined,
+  }));
+  const targets = target.pinnedSources.filter((p) => {
+    if (p.kind !== "mcp-resource" && p.kind !== "mcp-tool") return false;
+    if (body.sourceIds && body.sourceIds.length > 0) {
+      return body.sourceIds.includes(p.id);
+    }
+    return true;
+  });
+
+  let nextPack = target.contextPack;
+  const refreshedIds: string[] = [];
+  const errors: string[] = [];
+  const updatedSources = new Map(target.pinnedSources.map((s) => [s.id, { ...s }]));
+  for (const source of targets) {
+    try {
+      const rawText = await fetchPinnedSource(source, resolved.mcpServers, mcpManager);
+      const sourceLabel =
+        source.kind === "mcp-tool" && source.toolName
+          ? `${source.serverName ?? source.serverId}:${source.toolName}`
+          : `${source.serverName ?? source.serverId} resource`;
+      const distilled = await distillSourceContent({
+        title: source.title,
+        sourceLabel,
+        rawText,
+        settings: resolved,
+      });
+      nextPack = upsertPinnedSection(
+        nextPack,
+        source.id,
+        source.title,
+        sourceLabel,
+        distilled,
+      );
+      const entry = updatedSources.get(source.id);
+      if (entry) {
+        entry.sourceHash = hashContent(rawText);
+        entry.updatedAt = new Date().toISOString();
+      }
+      refreshedIds.push(source.id);
+    } catch (err) {
+      errors.push(`${source.title}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const saved = target.save(nextPack, Array.from(updatedSources.values()));
+  sendJson(res, 200, {
+    [target.entityKey]: saved,
+    refreshedIds,
+    ...(errors.length > 0 ? { errors } : {}),
+  });
+}
+
+function mergeOverrideSettings(
+  resolved: WorkspaceSettings,
+  override?: Partial<WorkspaceSettings>,
+): WorkspaceSettings {
+  if (!override) return resolved;
+  const nextProvider = override.activeProvider ?? resolved.activeProvider;
+  const mergeCfg = (kind: keyof WorkspaceSettings["providerConfigs"]) => {
+    const incoming = override.providerConfigs?.[kind];
+    if (!incoming) return resolved.providerConfigs[kind];
+    return {
+      ...resolved.providerConfigs[kind],
+      ...incoming,
+      apiKey:
+        typeof incoming.apiKey === "string" && incoming.apiKey.trim().length > 0
+          ? incoming.apiKey.trim()
+          : resolved.providerConfigs[kind].apiKey,
+    };
+  };
+  return {
+    ...resolved,
+    activeProvider: nextProvider,
+    providerConfigs: {
+      anthropic: mergeCfg("anthropic"),
+      "openai-compatible": mergeCfg("openai-compatible"),
+      gemini: mergeCfg("gemini"),
+      "mlx-local": mergeCfg("mlx-local"),
+    },
+    coreTabPrompt:
+      typeof override.coreTabPrompt === "string"
+        ? override.coreTabPrompt
+        : resolved.coreTabPrompt,
+    voiceProfiles: {
+      "long-form": {
+        ...resolved.voiceProfiles["long-form"],
+        ...override.voiceProfiles?.["long-form"],
+      },
+      "short-form": {
+        ...resolved.voiceProfiles["short-form"],
+        ...override.voiceProfiles?.["short-form"],
+      },
+    },
+  };
+}
+
+export function createAnvilServer(options?: AnvilServerOptions): http.Server {
+  const dataDir = options?.dataDir ?? defaultDataDir();
+  const authToken = options?.authToken ?? (process.env.ANVIL_DAEMON_TOKEN || undefined);
+  let secretsPromise: Promise<SecretBackend> | null = options?.secrets
+    ? Promise.resolve(options.secrets)
+    : null;
+
+  const getSecrets = (): Promise<SecretBackend> => {
+    if (!secretsPromise) {
+      secretsPromise = createKeychainSecrets();
+    }
+    return secretsPromise;
+  };
+
+  const mcpManager =
+    options?.mcpManager ?? new McpClientManager({ fetchImpl: options?.mcpFetch });
+
+  const server = http.createServer(async (req, res) => {
+    const method = req.method ?? "GET";
+    const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const pathname = parsedUrl.pathname;
+
+    try {
+      const check = validateLocalRequest(req, authToken);
+      if (!check.ok) {
+        sendJson(res, check.status, { error: check.error });
+        return;
+      }
+
+      if (pathname === "/api/health" && method === "GET") {
+        sendJson(res, 200, { ok: true, dataDir });
+        return;
+      }
+
+      if (pathname === "/api/posts" && method === "GET") {
+        sendJson(res, 200, { posts: listPosts(dataDir) });
+        return;
+      }
+
+      if (pathname === "/api/posts" && method === "POST") {
+        const body = await readJsonBody<{
+          title?: string;
+          postType?: PostType;
+          projectId?: string;
+          markdown?: string;
+          contextPack?: string;
+        }>(req);
+        const created = createPost(dataDir, {
+          title: body.title ?? "Untitled post",
+          postType: body.postType === "short-form" ? "short-form" : "long-form",
+          projectId: body.projectId,
+          markdown: body.markdown,
+          contextPack: body.contextPack,
+        });
+        sendJson(res, 201, { post: created });
+        return;
+      }
+
+      // -----------------------------------------------------------------
+      // Projects & Research API
+      // -----------------------------------------------------------------
+      if (pathname === "/api/projects" && method === "GET") {
+        sendJson(res, 200, { projects: listProjects(dataDir) });
+        return;
+      }
+
+      if (pathname === "/api/projects" && method === "POST") {
+        const body = await readJsonBody<{
+          name?: string;
+          description?: string;
+          contextPack?: string;
+        }>(req);
+        const project = createProject(dataDir, {
+          name: body.name ?? "Untitled project",
+          description: body.description,
+          contextPack: body.contextPack,
+        });
+        sendJson(res, 201, { project });
+        return;
+      }
+
+      const projectMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
+      if (projectMatch) {
+        const projectId = decodeURIComponent(projectMatch[1]);
+        if (method === "GET") {
+          const project = getProject(dataDir, projectId);
+          if (!project) {
+            sendJson(res, 404, { error: "Project not found" });
+            return;
+          }
+          sendJson(res, 200, { project });
+          return;
+        }
+        if (method === "PUT") {
+          const body = await readJsonBody<{
+            name?: string;
+            description?: string;
+            pinnedSources?: PinnedSource[];
+          }>(req);
+          const project = updateProject(dataDir, projectId, body);
+          sendJson(res, 200, { project });
+          return;
+        }
+        if (method === "DELETE") {
+          const ok = deleteProject(dataDir, projectId);
+          sendJson(res, ok ? 200 : 404, { ok });
+          return;
+        }
+      }
+
+      const projPackMatch = pathname.match(/^\/api\/projects\/([^/]+)\/context-pack$/);
+      if (projPackMatch && method === "PUT") {
+        const projectId = decodeURIComponent(projPackMatch[1]);
+        const body = await readJsonBody<{ contextPack: string }>(req);
+        const project = saveProjectContextPack(dataDir, projectId, body.contextPack ?? "");
+        sendJson(res, 200, { project });
+        return;
+      }
+
+      const projDistillMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/context-pack\/distill$/,
+      );
+      if (projDistillMatch && method === "POST") {
+        const projectId = decodeURIComponent(projDistillMatch[1]);
+        const project = getProject(dataDir, projectId);
+        if (!project) {
+          sendJson(res, 404, { error: "Project not found" });
+          return;
+        }
+        const notes = listResearchNotesFull(dataDir, projectId);
+        if (notes.length === 0) {
+          sendJson(res, 200, { project });
+          return;
+        }
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const combined = notes
+          .map((n) => `## ${n.title}\n${n.markdown}`)
+          .join("\n\n");
+        const digest = await distillSourceContent({
+          title: project.meta.name,
+          sourceLabel: `${notes.length} project research note(s)`,
+          rawText: combined,
+          settings: resolved,
+        });
+        const nextPack = upsertProjectResearchDigest(project.contextPack, digest);
+        const updated = saveProjectContextPack(dataDir, projectId, nextPack);
+        sendJson(res, 200, { project: updated });
+        return;
+      }
+
+      const projResearchMatch = pathname.match(/^\/api\/projects\/([^/]+)\/research$/);
+      if (projResearchMatch) {
+        const projectId = decodeURIComponent(projResearchMatch[1]);
+        if (method === "GET") {
+          sendJson(res, 200, { notes: listResearchNotes(dataDir, projectId) });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody<{
+            title?: string;
+            markdown?: string;
+            source?: string;
+          }>(req);
+          const note = createResearchNote(dataDir, projectId, {
+            title: body.title ?? "Untitled note",
+            markdown: body.markdown,
+            source: body.source,
+          });
+          sendJson(res, 201, { note });
+          return;
+        }
+      }
+
+      const projApplyMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/research\/apply$/,
+      );
+      if (projApplyMatch && method === "POST") {
+        const projectId = decodeURIComponent(projApplyMatch[1]);
+        const body = await readJsonBody<{
+          action: ResearchUpdateAction;
+          noteId?: string;
+          title: string;
+          content: string;
+          source?: string;
+        }>(req);
+        const applied = applyResearchUpdate(dataDir, projectId, {
+          action: body.action,
+          noteId: body.noteId,
+          title: body.title,
+          content: body.content,
+          source: body.source,
+        });
+        sendJson(res, 200, applied);
+        return;
+      }
+
+      const projNoteMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/research\/([^/]+)$/,
+      );
+      if (projNoteMatch) {
+        const projectId = decodeURIComponent(projNoteMatch[1]);
+        const noteId = decodeURIComponent(projNoteMatch[2]);
+        if (method === "GET") {
+          const note = getResearchNote(dataDir, projectId, noteId);
+          if (!note) {
+            sendJson(res, 404, { error: "Research note not found" });
+            return;
+          }
+          sendJson(res, 200, { note });
+          return;
+        }
+        if (method === "PUT") {
+          const body = await readJsonBody<{ title?: string; markdown?: string }>(req);
+          const note = saveResearchNote(dataDir, projectId, noteId, body);
+          sendJson(res, 200, { note });
+          return;
+        }
+        if (method === "DELETE") {
+          const ok = deleteResearchNote(dataDir, projectId, noteId);
+          sendJson(res, ok ? 200 : 404, { ok });
+          return;
+        }
+      }
+
+      const projCtxActionMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/context-pack\/(status|pin|unpin|refresh)$/,
+      );
+      if (projCtxActionMatch) {
+        const projectId = decodeURIComponent(projCtxActionMatch[1]);
+        const action = projCtxActionMatch[2] as "status" | "pin" | "unpin" | "refresh";
+        const expectedMethod = action === "status" ? "GET" : "POST";
+        if (method === expectedMethod) {
+          const project = getProject(dataDir, projectId);
+          if (!project) {
+            sendJson(res, 404, { error: "Project not found" });
+            return;
+          }
+          const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+          await handleContextPackAction(
+            action,
+            req,
+            res,
+            {
+              entityKey: "project",
+              notFoundLabel: "Project not found",
+              contextPack: project.contextPack,
+              pinnedSources: project.meta.pinnedSources,
+              save: (nextPack, nextPinned) => {
+                saveProjectContextPack(dataDir, projectId, nextPack);
+                const updated = updateProject(dataDir, projectId, {
+                  pinnedSources: nextPinned,
+                });
+                return { ...updated, contextPack: nextPack };
+              },
+            },
+            resolved,
+            mcpManager,
+          );
+          return;
+        }
+      }
+
+      const postMatch = pathname.match(/^\/api\/posts\/([^/]+)$/);
+      if (postMatch) {
+        const postId = decodeURIComponent(postMatch[1]);
+        if (method === "GET") {
+          const post = getPost(dataDir, postId);
+          if (!post) {
+            sendJson(res, 404, { error: "Post not found" });
+            return;
+          }
+          sendJson(res, 200, { post });
+          return;
+        }
+        if (method === "DELETE") {
+          const ok = deletePost(dataDir, postId);
+          sendJson(res, ok ? 200 : 404, { ok });
+          return;
+        }
+      }
+
+      const draftMatch = pathname.match(/^\/api\/posts\/([^/]+)\/draft$/);
+      if (draftMatch && method === "PUT") {
+        const postId = decodeURIComponent(draftMatch[1]);
+        const body = await readJsonBody<{
+          title?: string;
+          postType?: PostType;
+          projectId?: string | null;
+          markdown?: string;
+          pinnedSources?: PostMeta["pinnedSources"];
+        }>(req);
+        const post = savePostDraft(dataDir, postId, body);
+        sendJson(res, 200, { post });
+        return;
+      }
+
+      const contextPackMatch = pathname.match(/^\/api\/posts\/([^/]+)\/context-pack$/);
+      if (contextPackMatch && method === "PUT") {
+        const postId = decodeURIComponent(contextPackMatch[1]);
+        const body = await readJsonBody<{ contextPack: string }>(req);
+        const post = saveContextPack(dataDir, postId, body.contextPack ?? "");
+        sendJson(res, 200, { post });
+        return;
+      }
+
+      const postCtxActionMatch = pathname.match(
+        /^\/api\/posts\/([^/]+)\/context-pack\/(status|pin|unpin|refresh)$/,
+      );
+      if (postCtxActionMatch) {
+        const postId = decodeURIComponent(postCtxActionMatch[1]);
+        const action = postCtxActionMatch[2] as "status" | "pin" | "unpin" | "refresh";
+        const expectedMethod = action === "status" ? "GET" : "POST";
+        if (method === expectedMethod) {
+          const post = getPost(dataDir, postId);
+          if (!post) {
+            sendJson(res, 404, { error: "Post not found" });
+            return;
+          }
+          const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+          await handleContextPackAction(
+            action,
+            req,
+            res,
+            {
+              entityKey: "post",
+              notFoundLabel: "Post not found",
+              contextPack: post.contextPack,
+              pinnedSources: post.meta.pinnedSources,
+              save: (nextPack, nextPinned) => {
+                saveContextPack(dataDir, postId, nextPack);
+                const updated = savePostDraft(dataDir, postId, {
+                  pinnedSources: nextPinned,
+                });
+                return { ...updated, contextPack: nextPack };
+              },
+            },
+            resolved,
+            mcpManager,
+          );
+          return;
+        }
+      }
+
+      if (pathname === "/api/mcp/status" && method === "GET") {
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const servers = await mcpManager.listStatuses(resolved.mcpServers);
+        sendJson(res, 200, { servers });
+        return;
+      }
+
+      const mcpToolMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)\/tool$/);
+      if (mcpToolMatch && method === "POST") {
+        const serverId = decodeURIComponent(mcpToolMatch[1]);
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const server = resolved.mcpServers.find((s) => s.id === serverId);
+        if (!server) {
+          sendJson(res, 404, { error: `MCP server not found: ${serverId}` });
+          return;
+        }
+        const body = await readJsonBody<{
+          name: string;
+          arguments?: Record<string, unknown>;
+        }>(req);
+        const result = await mcpManager.callTool(server, body.name, body.arguments ?? {});
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const mcpResourceMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)\/resource$/);
+      if (mcpResourceMatch && method === "POST") {
+        const serverId = decodeURIComponent(mcpResourceMatch[1]);
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const server = resolved.mcpServers.find((s) => s.id === serverId);
+        if (!server) {
+          sendJson(res, 404, { error: `MCP server not found: ${serverId}` });
+          return;
+        }
+        const body = await readJsonBody<{ uri: string }>(req);
+        const text = await mcpManager.readResource(server, body.uri);
+        sendJson(res, 200, { text });
+        return;
+      }
+
+      const snapshotsMatch = pathname.match(/^\/api\/posts\/([^/]+)\/snapshots$/);
+      if (snapshotsMatch) {
+        const postId = decodeURIComponent(snapshotsMatch[1]);
+        if (method === "GET") {
+          sendJson(res, 200, { snapshots: listSnapshots(dataDir, postId) });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody<{ name?: string }>(req);
+          const snapshot = createSnapshot(dataDir, postId, body.name ?? "Checkpoint");
+          sendJson(res, 201, { snapshot });
+          return;
+        }
+      }
+
+      const restoreMatch = pathname.match(
+        /^\/api\/posts\/([^/]+)\/snapshots\/([^/]+)\/restore$/,
+      );
+      if (restoreMatch && method === "POST") {
+        const postId = decodeURIComponent(restoreMatch[1]);
+        const snapshotId = decodeURIComponent(restoreMatch[2]);
+        const post = restoreSnapshot(dataDir, postId, snapshotId);
+        sendJson(res, 200, { post });
+        return;
+      }
+
+      const chatMatch = pathname.match(/^\/api\/posts\/([^/]+)\/chat$/);
+      if (chatMatch && method === "POST") {
+        const postId = decodeURIComponent(chatMatch[1]);
+        const post = getPost(dataDir, postId);
+        if (!post) {
+          sendJson(res, 404, { error: "Post not found" });
+          return;
+        }
+        const body = await readJsonBody<{ content: string }>(req);
+        const userMessage = appendChatMessage(dataDir, postId, {
+          role: "user",
+          content: body.content ?? "",
+        });
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        let projectContext:
+          | {
+              id: string;
+              name: string;
+              contextPack: string;
+              researchNotes: ReturnType<typeof listResearchNotesFull>;
+              siblingDrafts: Array<{ id: string; title: string; postType: PostType }>;
+            }
+          | undefined;
+        if (post.meta.projectId) {
+          const project = getProject(dataDir, post.meta.projectId);
+          if (project) {
+            const siblingDrafts = listPosts(dataDir)
+              .filter((p) => p.projectId === project.meta.id && p.id !== post.meta.id)
+              .map((p) => ({ id: p.id, title: p.title, postType: p.postType }));
+            projectContext = {
+              id: project.meta.id,
+              name: project.meta.name,
+              contextPack: project.contextPack,
+              researchNotes: listResearchNotesFull(dataDir, project.meta.id),
+              siblingDrafts,
+            };
+          }
+        }
+        let replyContent = "";
+        let proposedEdits: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedEdits"] = [];
+        let proposedResearchUpdates: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedResearchUpdates"] = [];
+        let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
+        let toolTraces: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["toolTraces"] = [];
+        try {
+          const result = await runCritiqueChatWithMcp({
+            settings: resolved,
+            postTitle: post.meta.title,
+            postType: post.meta.postType,
+            markdown: post.markdown,
+            contextPack: post.contextPack,
+            project: projectContext,
+            history: post.chatMessages,
+            userContent: userMessage.content,
+            mcpManager,
+            mcpServers: resolved.mcpServers,
+          });
+          replyContent = result.content;
+          proposedEdits = result.proposedEdits;
+          proposedResearchUpdates = result.proposedResearchUpdates;
+          proposedToolCalls = result.proposedToolCalls;
+          toolTraces = result.toolTraces;
+        } catch (err) {
+          replyContent = `Could not reach chat provider: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        const assistantMessage = appendChatMessage(dataDir, postId, {
+          role: "assistant",
+          content: replyContent,
+          proposedEdits,
+          proposedResearchUpdates,
+          proposedToolCalls,
+          toolTraces,
+        });
+        sendJson(res, 200, { userMessage, assistantMessage });
+        return;
+      }
+
+      const chatProposalMatch = pathname.match(
+        /^\/api\/posts\/([^/]+)\/chat\/proposals\/([^/]+)$/,
+      );
+      if (chatProposalMatch && method === "PATCH") {
+        const postId = decodeURIComponent(chatProposalMatch[1]);
+        const proposalId = decodeURIComponent(chatProposalMatch[2]);
+        const body = await readJsonBody<{
+          status: "pending" | "accepted" | "rejected" | "applied" | "dismissed" | "approved";
+          appliedTarget?: { projectId: string; noteId?: string };
+        }>(req);
+        const updated = updateChatProposalStatus(dataDir, postId, proposalId, {
+          status: body.status,
+          appliedTarget: body.appliedTarget,
+        });
+        if (!updated) {
+          sendJson(res, 404, { error: "Proposal not found" });
+          return;
+        }
+        sendJson(res, 200, { chatMessages: updated });
+        return;
+      }
+
+      const chatToolResolveMatch = pathname.match(
+        /^\/api\/posts\/([^/]+)\/chat\/tool-calls\/([^/]+)\/resolve$/,
+      );
+      if (chatToolResolveMatch && method === "POST") {
+        const postId = decodeURIComponent(chatToolResolveMatch[1]);
+        const callId = decodeURIComponent(chatToolResolveMatch[2]);
+        const post = getPost(dataDir, postId);
+        if (!post) {
+          sendJson(res, 404, { error: "Post not found" });
+          return;
+        }
+        const call = findChatToolCall(dataDir, postId, callId);
+        if (!call) {
+          sendJson(res, 404, { error: "Tool call proposal not found" });
+          return;
+        }
+        const body = await readJsonBody<{ decision: "approve" | "reject" }>(req);
+        if (body.decision === "reject") {
+          const chatMessages = updateChatProposalStatus(dataDir, postId, callId, {
+            status: "rejected",
+          });
+          sendJson(res, 200, { chatMessages: chatMessages ?? post.chatMessages });
+          return;
+        }
+        if (body.decision !== "approve") {
+          sendJson(res, 400, { error: "decision must be 'approve' or 'reject'" });
+          return;
+        }
+
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const serverCfg = resolved.mcpServers.find((s) => s.id === call.serverId);
+        if (!serverCfg) {
+          sendJson(res, 404, { error: `MCP server not found: ${call.serverId}` });
+          return;
+        }
+        let result: { text: string; isError: boolean };
+        try {
+          result = await mcpManager.callTool(serverCfg, call.toolName, call.arguments);
+        } catch (err) {
+          result = {
+            text: err instanceof Error ? err.message : String(err),
+            isError: true,
+          };
+        }
+        const updatedMessages = updateChatProposalStatus(dataDir, postId, callId, {
+          status: "approved",
+          resultPreview: result.text.slice(0, 1200),
+          isError: result.isError,
+        });
+        sendJson(res, 200, {
+          chatMessages: updatedMessages ?? post.chatMessages,
+          result,
+        });
+        return;
+      }
+
+      const assetsMatch = pathname.match(/^\/api\/posts\/([^/]+)\/assets$/);
+      if (assetsMatch && method === "POST") {
+        const postId = decodeURIComponent(assetsMatch[1]);
+        const body = await readJsonBody<{ filename: string; base64: string }>(
+          req,
+          20 * 1024 * 1024,
+        );
+        const data = Buffer.from(body.base64, "base64");
+        const saved = saveAsset(dataDir, postId, body.filename || "image.png", data);
+        sendJson(res, 201, saved);
+        return;
+      }
+
+      const assetFileMatch = pathname.match(/^\/api\/posts\/([^/]+)\/assets\/([^/]+)$/);
+      if (assetFileMatch && method === "GET") {
+        const postId = decodeURIComponent(assetFileMatch[1]);
+        const filename = decodeURIComponent(assetFileMatch[2]);
+        const filePath = readAssetPath(dataDir, postId, filename);
+        if (!filePath) {
+          sendJson(res, 404, { error: "Asset not found" });
+          return;
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        res.writeHead(200, {
+          "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
+        });
+        fs.createReadStream(filePath).pipe(res);
+        return;
+      }
+
+      if (pathname === "/api/settings" && method === "GET") {
+        const bundle = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        sendJson(res, 200, {
+          settings: bundle.publicSettings,
+          secretStatus: bundle.secretStatus,
+        });
+        return;
+      }
+
+      if (pathname === "/api/settings" && method === "PUT") {
+        const body = await readJsonBody<
+          Partial<WorkspaceSettings> & { clearSecrets?: ClearSecretsInput }
+        >(req);
+        const { clearSecrets, ...settingsPatch } = body;
+        const bundle = await saveSettingsWithSecrets(
+          dataDir,
+          await getSecrets(),
+          settingsPatch,
+          clearSecrets,
+        );
+        await mcpManager.syncServers(bundle.resolved.mcpServers);
+        sendJson(res, 200, {
+          settings: bundle.publicSettings,
+          secretStatus: bundle.secretStatus,
+        });
+        return;
+      }
+
+      if (pathname === "/api/tab/complete" && method === "POST") {
+        const body = await readJsonBody<
+          TabCompletionRequest & { overrideSettings?: Partial<WorkspaceSettings> }
+        >(req);
+        if (body.projectContextPack === undefined && body.postId && body.postId !== "__playground__") {
+          const post = getPost(dataDir, body.postId);
+          if (post?.meta.projectId) {
+            const proj = getProject(dataDir, post.meta.projectId);
+            if (proj) {
+              body.projectName = proj.meta.name;
+              body.projectContextPack = proj.contextPack;
+            }
+          }
+        }
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const effectiveSettings =
+          body.postId === "__playground__" && body.overrideSettings
+            ? mergeOverrideSettings(resolved, body.overrideSettings)
+            : resolved;
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const result = await completeTab(body, effectiveSettings, controller.signal);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === "/api/tab/next-edit" && method === "POST") {
+        const body = await readJsonBody<NextEditRequest>(req);
+        if (body.projectContextPack === undefined && body.postId) {
+          const post = getPost(dataDir, body.postId);
+          if (post?.meta.projectId) {
+            const proj = getProject(dataDir, post.meta.projectId);
+            if (proj) {
+              body.projectName = proj.meta.name;
+              body.projectContextPack = proj.contextPack;
+            }
+          }
+        }
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const result = await predictNextEdit(body, resolved, controller.signal);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === "/api/edit/cmd-k" && method === "POST") {
+        const body = await readJsonBody<CmdKRequest>(req);
+        if (body.projectContextPack === undefined && body.postId) {
+          const post = getPost(dataDir, body.postId);
+          if (post?.meta.projectId) {
+            const proj = getProject(dataDir, post.meta.projectId);
+            if (proj) {
+              body.projectName = proj.meta.name;
+              body.projectContextPack = proj.contextPack;
+            }
+          }
+        }
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const result = await runCmdKEdit(body, resolved, controller.signal);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === "/api/trajectories/event" && method === "POST") {
+        const body = await readJsonBody<TrajectoryEventInput>(req);
+        const entry = appendTrajectoryEvent(dataDir, body);
+        sendJson(res, 201, { entry });
+        return;
+      }
+
+      if (pathname === "/api/trajectories/settle" && method === "POST") {
+        const body = await readJsonBody<TrajectorySettleInput>(req);
+        const entry = appendTrajectorySettle(dataDir, body);
+        sendJson(res, 201, { entry });
+        return;
+      }
+
+      if (pathname === "/api/trajectories/stats" && method === "GET") {
+        sendJson(res, 200, getTrajectoryStats(dataDir));
+        return;
+      }
+
+      if (pathname.startsWith("/api/")) {
+        sendJson(res, 404, { error: `Unknown endpoint: ${method} ${pathname}` });
+        return;
+      }
+
+      if (serveStatic(res, pathname)) return;
+      sendJson(res, 404, { error: "Not found" });
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      if (err instanceof HttpError) {
+        sendJson(res, err.status, { error: err.message });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: "Invalid JSON request body." });
+        return;
+      }
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  server.on("close", () => {
+    void mcpManager.closeAll();
+  });
+
+  return server;
+}
+
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  const dataDir = defaultDataDir();
+  ensureStarterPost(dataDir);
+  const port = Number(process.env.ANVIL_PORT ?? 42424);
+  const server = createAnvilServer({ dataDir });
+
+  // Clean shutdown on SIGINT / SIGTERM
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref?.();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  // Optional parent-pid watchdog so Electron crashes never leave orphan daemons
+  const parentArgIdx = process.argv.indexOf("--parent-pid");
+  const parentPid =
+    parentArgIdx !== -1 ? Number(process.argv[parentArgIdx + 1]) : Number.NaN;
+  if (Number.isInteger(parentPid) && parentPid > 1) {
+    const watchdog = setInterval(() => {
+      try {
+        process.kill(parentPid, 0);
+      } catch {
+        clearInterval(watchdog);
+        shutdown();
+      }
+    }, 5000);
+    watchdog.unref?.();
+  }
+
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`Anvil daemon listening on http://127.0.0.1:${port} (data: ${dataDir})`);
+    process.send?.("ready");
+  });
+}

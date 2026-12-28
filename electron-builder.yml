@@ -1,0 +1,38 @@
+appId: app.anvil.desktop
+productName: Anvil
+directories:
+  app: desktop/dist
+  output: desktop/release
+  buildResources: desktop/build
+files:
+  - "**/*"
+  - "!**/*.map"
+extraResources:
+  - from: desktop/resources
+    to: resources
+  - from: desktop/build/icon.png
+    to: assets/icon.png
+npmRebuild: false
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableCookieEncryption: false
+  grantFileProtocolExtraPrivileges: false
+  onlyLoadAppFromAsar: true
+mac:
+  target:
+    - target: dmg
+      arch: arm64
+    - target: dir
+      arch: arm64
+  identity: "-"
+  hardenedRuntime: false
+  minimumSystemVersion: "13.3"
+  icon: desktop/build/icon.png
+  category: public.app-category.productivity
+  extendInfo:
+    NSAppSleepDisabled: true
+dmg:
+  artifactName: Anvil_${version}_aarch64.dmg
+publish: null

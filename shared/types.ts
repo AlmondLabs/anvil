@@ -1,0 +1,384 @@
+export type PostType = "long-form" | "short-form";
+
+export type CadenceMode = "standard" | "quiet" | "off";
+
+export type TabProviderKind =
+  | "anthropic"
+  | "openai-compatible"
+  | "gemini"
+  | "mlx-local";
+
+export interface ProviderConfig {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+}
+
+export interface VoiceProfile {
+  postType: PostType;
+  label: string;
+  styleRules: string;
+  excerpts: string;
+  maxCompletionWords: number;
+}
+
+export type McpTransportKind = "http" | "stdio";
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: McpTransportKind;
+  // HTTP (Streamable HTTP) fields
+  url?: string;
+  bearerToken?: string;
+  headers?: Record<string, string>;
+  // Stdio fields
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+}
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  readOnly?: boolean;
+}
+
+export interface McpResourceInfo {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpServerStatus {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: McpTransportKind;
+  connected: boolean;
+  tools: McpToolInfo[];
+  resources: McpResourceInfo[];
+  error?: string;
+}
+
+export interface WorkspaceSettings {
+  activeProvider: TabProviderKind;
+  providerConfigs: Record<TabProviderKind, ProviderConfig>;
+  coreTabPrompt: string;
+  voiceProfiles: Record<PostType, VoiceProfile>;
+  mcpServers: McpServerConfig[];
+}
+
+export interface SecretStatus {
+  backend: "keychain" | "memory" | "file";
+  providers: Record<TabProviderKind, boolean>;
+  mcpServers: Record<string, boolean>;
+}
+
+export interface SettingsEnvelope {
+  settings: WorkspaceSettings;
+  secretStatus: SecretStatus;
+}
+
+export interface ClearSecretsInput {
+  providers?: TabProviderKind[];
+  mcpServers?: string[];
+}
+
+export type PinnedSourceKind = "mcp-resource" | "mcp-tool";
+
+export interface PinnedSource {
+  id: string;
+  kind: PinnedSourceKind;
+  title: string;
+  serverId?: string;
+  serverName?: string;
+  resourceUri?: string;
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  updatedAt?: string;
+  pinnedAt?: string;
+  sourceHash?: string;
+}
+
+export interface ContextPackStaleStatus {
+  reachable: boolean;
+  staleIds: string[];
+  unreachableServerIds: string[];
+  error?: string;
+}
+
+export interface ProjectMeta {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+  pinnedSources: PinnedSource[];
+}
+
+export interface ResearchNoteMeta {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  source?: string;
+}
+
+export interface ResearchNote extends ResearchNoteMeta {
+  markdown: string;
+}
+
+export interface ProjectBundle {
+  meta: ProjectMeta;
+  contextPack: string;
+  researchNotes: ResearchNoteMeta[];
+}
+
+export type ResearchUpdateAction =
+  | "create_note"
+  | "append_note"
+  | "replace_note"
+  | "update_context_pack";
+
+export interface ProposedResearchUpdate {
+  id: string;
+  projectId?: string;
+  action: ResearchUpdateAction;
+  noteId?: string;
+  title: string;
+  content: string;
+  rationale: string;
+  status?: "pending" | "applied" | "dismissed";
+  appliedTarget?: { projectId: string; noteId?: string };
+}
+
+export interface ProposedToolCall {
+  id: string;
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  summary: string;
+  status?: "pending" | "approved" | "rejected";
+  resultPreview?: string;
+  isError?: boolean;
+}
+
+export interface PostMeta {
+  id: string;
+  slug: string;
+  title: string;
+  postType: PostType;
+  projectId?: string;
+  createdAt: string;
+  updatedAt: string;
+  pinnedSources: PinnedSource[];
+}
+
+export interface SnapshotMeta {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface ProposedEdit {
+  id: string;
+  targetText: string;
+  replacementText: string;
+  rationale: string;
+  status?: "pending" | "accepted" | "rejected";
+}
+
+export interface ChatToolTrace {
+  serverId?: string;
+  tool: string;
+  summary: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  proposedEdits?: ProposedEdit[];
+  proposedResearchUpdates?: ProposedResearchUpdate[];
+  proposedToolCalls?: ProposedToolCall[];
+  toolTraces?: ChatToolTrace[];
+}
+
+export interface PostBundle {
+  meta: PostMeta;
+  markdown: string;
+  contextPack: string;
+  chatMessages: ChatMessage[];
+  snapshots: SnapshotMeta[];
+}
+
+export interface EditDiffEntry {
+  timestamp: string;
+  before: string;
+  after: string;
+  blockIndex?: number;
+}
+
+export interface TabCompletionRequest {
+  postId: string;
+  postType: PostType;
+  docMarkdown: string;
+  prefix: string;
+  suffix: string;
+  cursorOffset: number;
+  editableRegionBefore?: string;
+  projectName?: string;
+  projectContextPack?: string;
+  contextPack: string;
+  recentChatTurns: ChatMessage[];
+  recentEdits: EditDiffEntry[];
+  cadence: CadenceMode;
+}
+
+export interface TabCompletionResponse {
+  suggestion: string;
+  provider: TabProviderKind;
+  model: string;
+  latencyMs: number;
+  cachedInputTokens?: number;
+  skippedReason?: string;
+}
+
+export interface DocumentBlock {
+  blockIndex: number;
+  type: string;
+  text: string;
+  from: number;
+  to: number;
+}
+
+export interface NextEditRequest {
+  postId: string;
+  postType: PostType;
+  blocks: Array<{ blockIndex: number; type: string; text: string }>;
+  activeBlockIndex: number;
+  recentEdits: EditDiffEntry[];
+  projectName?: string;
+  projectContextPack?: string;
+  contextPack: string;
+}
+
+export interface NextEditSuggestion {
+  blockIndex: number;
+  originalText: string;
+  proposedText: string;
+  reason: string;
+}
+
+export interface NextEditResponse {
+  suggestion: NextEditSuggestion | null;
+  provider: TabProviderKind;
+  model: string;
+  latencyMs: number;
+  skippedReason?: string;
+}
+
+export interface CmdKRequest {
+  postId: string;
+  postType: PostType;
+  instruction: string;
+  selectedText: string;
+  docMarkdown: string;
+  projectName?: string;
+  projectContextPack?: string;
+  contextPack: string;
+  recentChatTurns: ChatMessage[];
+}
+
+export interface CmdKResponse {
+  replacementText: string;
+  summary: string;
+  provider: TabProviderKind;
+  model: string;
+  latencyMs: number;
+  error?: string;
+}
+
+export type TrajectoryKind = "tab" | "next_edit" | "cmd_k" | "chat";
+
+export interface TabTelemetryStats {
+  totalEvents: number;
+  acceptedFull: number;
+  acceptedPartial: number;
+  rejectedExplicit: number;
+  typedOver: number;
+  acceptRate: number;
+  avgLatencyMs: number;
+  byKind: Record<TrajectoryKind, number>;
+}
+
+export type TrajectoryOutcome =
+  | "accepted_full"
+  | "accepted_partial"
+  | "rejected_explicit"
+  | "typed_over";
+
+export interface TrajectoryEventInput {
+  id: string;
+  postId: string;
+  kind: TrajectoryKind;
+  timestamp: string;
+  docSnapshot: string;
+  contextPack: string;
+  recentEdits: EditDiffEntry[];
+  editableRegionBefore: string;
+  cursorOffset: number;
+  prediction: string;
+  provider: TabProviderKind;
+  model: string;
+  latencyMs: number;
+  outcome: TrajectoryOutcome;
+  acceptedText?: string;
+}
+
+export interface TrajectorySettleInput {
+  id: string;
+  postId: string;
+  editableRegionAfter: string;
+  settledAt: string;
+}
+
+export interface TrajectoryLogEntry {
+  type: "event";
+  id: string;
+  postId: string;
+  kind: TrajectoryKind;
+  timestamp: string;
+  contextRef: string;
+  recentEdits: EditDiffEntry[];
+  editableRegionBefore: string;
+  cursorOffset: number;
+  prediction: string;
+  provider: TabProviderKind;
+  model: string;
+  latencyMs: number;
+  outcome: TrajectoryOutcome;
+  acceptedText?: string;
+}
+
+export interface TrajectorySettleEntry {
+  type: "settle";
+  id: string;
+  postId: string;
+  editableRegionAfter: string;
+  settledAt: string;
+}
+
+export interface OutlineHeading {
+  level: number;
+  text: string;
+  pos: number;
+}

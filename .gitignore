@@ -1,0 +1,13 @@
+node_modules/
+dist/
+app/dist/
+desktop/dist/
+desktop/release/
+desktop/resources/
+.DS_Store
+*.log
+.anvil/
+.quill-data/
+.mlx-venv/
+__pycache__/
+*.pyc
