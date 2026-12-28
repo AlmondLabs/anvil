@@ -117,7 +117,9 @@ export function registerCustomAnvilProviders(
           resolve: async ({ credential }) => {
             const key = credential?.key?.trim();
             return {
-              auth: key ? { apiKey: key } : {},
+              // pi-ai's openai-completions adapter requires a non-empty apiKey
+              // for the OpenAI SDK client even on keyless local servers.
+              auth: { apiKey: key || "local" },
               source: "Local",
             };
           },
@@ -329,7 +331,7 @@ export function createPiModelsForSlot(cfg: ResolvedModelConfig): PiModelsBundle 
           name: isLocal ? "Local MLX" : "OpenAI-Compatible",
           resolve: async () => {
             if (cfg.apiKey.trim()) return { auth: { apiKey: cfg.apiKey.trim() } };
-            return isLocal ? { auth: {} } : undefined;
+            return isLocal ? { auth: { apiKey: "local" } } : undefined;
           },
         },
       },

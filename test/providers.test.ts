@@ -78,6 +78,17 @@ describe("AnvilProviders & pi-ai catalog", () => {
     expect(mlx?.connected).toBe(true);
     expect(mlx?.supportsBaseUrl).toBe(true);
 
+    // Keyless mlx-local must resolve a non-empty placeholder apiKey for pi-ai's openai-completions adapter.
+    const keylessMlxAuth = await models.getAuth("mlx-local");
+    expect(keylessMlxAuth?.auth.apiKey).toBe("local");
+    await credentials.modify("mlx-local", async () => ({
+      type: "api_key",
+      key: "mlx-secret-token",
+    }));
+    const keyedMlxAuth = await models.getAuth("mlx-local");
+    expect(keyedMlxAuth?.auth.apiKey).toBe("mlx-secret-token");
+    await credentials.delete("mlx-local");
+
     const openai = list.find((p) => p.id === "openai");
     expect(openai?.authMethods.some((m) => m.id === "oauth")).toBe(true);
 
