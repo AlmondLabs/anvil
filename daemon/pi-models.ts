@@ -58,6 +58,11 @@ export const CURATED_MLX_MODEL_SPECS: CuratedMlxModelSpec[] = [
     contextWindow: 32_768,
   },
   {
+    id: "Qwen/Qwen3.5-0.8B-Base",
+    name: "Qwen 3.5 0.8B Base (BF16 · ~1.5 GB · Tab Light)",
+    contextWindow: 262_144,
+  },
+  {
     id: "mlx-community/Qwen2.5-3B-Instruct-4bit",
     name: "Qwen 2.5 3B (4-bit · ~1.8 GB)",
     contextWindow: 32_768,
@@ -107,9 +112,17 @@ function discoverLocalCachedMlxModels(): string[] {
   try {
     return fs
       .readdirSync(hubDir)
-      .filter((name) => name.startsWith("models--mlx-community--"))
-      .map((name) => name.slice("models--".length).replace("--", "/"))
-      .filter(Boolean)
+      .filter((name) => name.startsWith("models--"))
+      .map((name) => ({
+        name,
+        id: name.slice("models--".length).replace("--", "/"),
+      }))
+      .filter(
+        ({ name, id }) =>
+          Boolean(id) &&
+          (name.startsWith("models--mlx-community--") || CURATED_MLX_BY_ID.has(id)),
+      )
+      .map(({ id }) => id)
       .sort((a, b) => a.localeCompare(b));
   } catch {
     return [];
@@ -187,6 +200,7 @@ export function isMlxBaseModel(id: string): boolean {
 }
 
 function isMlxThinkingModel(id: string): boolean {
+  if (isMlxBaseModel(id)) return false;
   return /qwen3(?:\.5)?|gemma-4.*-it|deepseek-r1|qwq/i.test(id);
 }
 
