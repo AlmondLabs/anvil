@@ -146,4 +146,58 @@ describe("hf-cache", () => {
     expect(bytes).toBe(789012);
     expect(readXetDownloadedBytes({ hfHome, sinceMs: Date.now() + 60_000 })).toBe(0);
   });
+
+  it("ignores stale orphaned .incomplete files when sinceMs is provided and tracks completedWeightBytes", () => {
+    const repoDir = path.join(hfHome, "hub", "models--mlx-community--gemma-4-stale-test");
+    const blobsDir = path.join(repoDir, "blobs");
+    const snapDir = path.join(repoDir, "snapshots", "rev999");
+    fs.mkdirSync(path.join(repoDir, "refs"), { recursive: true });
+    fs.mkdirSync(blobsDir, { recursive: true });
+    fs.mkdirSync(snapDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "refs", "main"), "rev999\n", "utf8");
+    fs.writeFileSync(path.join(snapDir, "config.json"), "{}", "utf8");
+    fs.writeFileSync(
+      path.join(snapDir, "model.safetensors.index.json"),
+      JSON.stringify({
+        metadata: { total_size: 10_000 },
+        weight_map: {
+          "layer0.w": "model-00001-of-00002.safetensors",
+          "layer1.w": "model-00002-of-00002.safetensors",
+        },
+      }),
+      "utf8",
+    );
+    // Completed shard 2 = 2000 bytes
+    fs.writeFileSync(
+      path.join(snapDir, "model-00002-of-00002.safetensors"),
+      Buffer.alloc(2000, 1),
+    );
+    // Large orphaned incomplete file from 2 hours ago (3500 bytes)
+    const staleFile = path.join(blobsDir, "deadbeef.old.incomplete");
+    fs.writeFileSync(staleFile, Buffer.alloc(3500, 1));
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    fs.utimesSync(staleFile, twoHoursAgo, twoHoursAgo);
+
+    // Active smaller incomplete file from right now (300 bytes)
+    const activeFile = path.join(blobsDir, "deadbeef.new.incomplete");
+    fs.writeFileSync(activeFile, Buffer.alloc(300, 1));
+
+    const sinceNow = Date.now() - 500;
+    const activeInfo = inspectLocalHfModel("mlx-community/gemma-4-stale-test", {
+      hfHome,
+      sinceMs: sinceNow,
+    });
+    expect(activeInfo.status).toBe("partial");
+    expect(activeInfo.completedWeightBytes).toBe(2000);
+    expect(activeInfo.downloadedBytes).toBe(2300);
+
+    // If sinceMs is strictly newer than both .incomplete files, only completedWeightBytes counts.
+    const futureInfo = inspectLocalHfModel("mlx-community/gemma-4-stale-test", {
+      hfHome,
+      sinceMs: Date.now() + 60_000,
+    });
+    expect(futureInfo.status).toBe("partial");
+    expect(futureInfo.completedWeightBytes).toBe(2000);
+    expect(futureInfo.downloadedBytes).toBe(2000);
+  });
 });

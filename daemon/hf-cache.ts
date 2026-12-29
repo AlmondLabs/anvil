@@ -6,6 +6,7 @@ export interface LocalHfModelInfo {
   status: "available" | "partial" | "remote";
   isComplete: boolean;
   snapshotDir: string | null;
+  completedWeightBytes: number;
   downloadedBytes: number;
   totalBytes: number | null;
   completedWeightFiles: number;
@@ -84,22 +85,39 @@ function resolveSnapshotDir(repoDir: string): string | null {
   }
 }
 
-function inspectIncompleteBlobs(repoDir: string): {
+function inspectIncompleteBlobs(
+  repoDir: string,
+  sinceMs?: number,
+): {
   hasIncompleteBlobs: boolean;
   incompleteDiskBytes: number;
 } {
   const blobsDir = path.join(repoDir, "blobs");
-  const maxByHash = new Map<string, number>();
+  const minMtime = sinceMs !== undefined ? sinceMs - 2000 : undefined;
+  const bestByHash = new Map<string, { size: number; mtimeMs: number }>();
+  let hasAnyIncomplete = false;
   try {
     for (const name of fs.readdirSync(blobsDir)) {
       if (!name.endsWith(".incomplete")) continue;
-      const size = safeStatSize(path.join(blobsDir, name));
-      if (size === null) continue;
+      const fullPath = path.join(blobsDir, name);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      hasAnyIncomplete = true;
+      if (minMtime !== undefined && stat.mtimeMs < minMtime) continue;
       const dotIdx = name.indexOf(".");
       const key = dotIdx > 0 ? name.slice(0, dotIdx) : name;
-      const prev = maxByHash.get(key) ?? -1;
-      if (size > prev) {
-        maxByHash.set(key, size);
+      const prev = bestByHash.get(key);
+      if (
+        !prev ||
+        stat.mtimeMs > prev.mtimeMs ||
+        (stat.mtimeMs === prev.mtimeMs && stat.size > prev.size)
+      ) {
+        bestByHash.set(key, { size: stat.size, mtimeMs: stat.mtimeMs });
       }
     }
   } catch {
@@ -107,11 +125,11 @@ function inspectIncompleteBlobs(repoDir: string): {
   }
 
   let incompleteDiskBytes = 0;
-  for (const size of maxByHash.values()) {
-    incompleteDiskBytes += size;
+  for (const entry of bestByHash.values()) {
+    incompleteDiskBytes += entry.size;
   }
   return {
-    hasIncompleteBlobs: maxByHash.size > 0,
+    hasIncompleteBlobs: hasAnyIncomplete,
     incompleteDiskBytes,
   };
 }
@@ -183,7 +201,11 @@ export function readXetDownloadedBytes(opts?: {
 
 export function inspectLocalHfModel(
   modelId: string,
-  opts?: { hfHome?: string; fallbackTotalBytes?: number | null },
+  opts?: {
+    hfHome?: string;
+    fallbackTotalBytes?: number | null;
+    sinceMs?: number;
+  },
 ): LocalHfModelInfo {
   const trimmed = modelId.trim();
   const fallbackTotalBytes = opts?.fallbackTotalBytes ?? null;
@@ -193,6 +215,7 @@ export function inspectLocalHfModel(
       status: "remote",
       isComplete: false,
       snapshotDir: null,
+      completedWeightBytes: 0,
       downloadedBytes: 0,
       totalBytes: fallbackTotalBytes,
       completedWeightFiles: 0,
@@ -215,6 +238,7 @@ export function inspectLocalHfModel(
           status: "available",
           isComplete: true,
           snapshotDir: trimmed,
+          completedWeightBytes: total,
           downloadedBytes: total,
           totalBytes: total,
           completedWeightFiles: weightFiles.length,
@@ -233,6 +257,7 @@ export function inspectLocalHfModel(
       status: "remote",
       isComplete: false,
       snapshotDir: null,
+      completedWeightBytes: 0,
       downloadedBytes: 0,
       totalBytes: fallbackTotalBytes,
       completedWeightFiles: 0,
@@ -241,8 +266,10 @@ export function inspectLocalHfModel(
   }
 
   const snapshotDir = resolveSnapshotDir(repoDir);
-  const { hasIncompleteBlobs, incompleteDiskBytes } =
-    inspectIncompleteBlobs(repoDir);
+  const { hasIncompleteBlobs, incompleteDiskBytes } = inspectIncompleteBlobs(
+    repoDir,
+    opts?.sinceMs,
+  );
 
   if (!snapshotDir) {
     if (hasIncompleteBlobs || incompleteDiskBytes > 0) {
@@ -250,6 +277,7 @@ export function inspectLocalHfModel(
         status: "partial",
         isComplete: false,
         snapshotDir: null,
+        completedWeightBytes: 0,
         downloadedBytes: incompleteDiskBytes,
         totalBytes: fallbackTotalBytes,
         completedWeightFiles: 0,
@@ -260,6 +288,7 @@ export function inspectLocalHfModel(
       status: "remote",
       isComplete: false,
       snapshotDir: null,
+      completedWeightBytes: 0,
       downloadedBytes: 0,
       totalBytes: fallbackTotalBytes,
       completedWeightFiles: 0,
@@ -323,6 +352,7 @@ export function inspectLocalHfModel(
       status: isComplete ? "available" : "partial",
       isComplete,
       snapshotDir,
+      completedWeightBytes,
       downloadedBytes,
       totalBytes,
       completedWeightFiles,
@@ -351,6 +381,7 @@ export function inspectLocalHfModel(
     status: isComplete ? "available" : "partial",
     isComplete,
     snapshotDir,
+    completedWeightBytes,
     downloadedBytes,
     totalBytes,
     completedWeightFiles: weightSizes.length,
