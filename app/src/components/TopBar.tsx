@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   BookOpen,
   Check,
@@ -24,6 +25,7 @@ import type {
   MlxServerStatus,
   PostBundle,
   ProjectBundle,
+  ProviderErrorInfo,
   ResearchNote,
 } from "../../../shared/types.ts";
 
@@ -46,6 +48,7 @@ interface TopBarProps {
   cadence: CadenceMode;
   mlxStatus?: MlxServerStatus | null;
   inlineProvider?: string;
+  inlineError?: ProviderErrorInfo | null;
   staleCount: number;
   pageFont: PageFontMode;
   fullWidth: boolean;
@@ -78,6 +81,7 @@ export function TopBar({
   cadence,
   mlxStatus,
   inlineProvider,
+  inlineError,
   staleCount,
   pageFont,
   fullWidth,
@@ -242,6 +246,19 @@ export function TopBar({
                 </button>
               );
             })()}
+
+            {inlineError &&
+              !(inlineProvider === "mlx-local" && mlxStatus?.state === "starting") && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  title={`${inlineError.message} — Click to fix in Settings`}
+                  className="flex h-7 items-center gap-1.5 rounded-[5px] bg-[#fdebeb] px-2 text-[11.5px] font-medium text-[#c2413c] transition-colors hover:bg-[#fadada]"
+                >
+                  <AlertCircle className="h-3 w-3" />
+                  <span>Tab error</span>
+                </button>
+              )}
 
             <button
               type="button"

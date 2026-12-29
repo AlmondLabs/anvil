@@ -58,6 +58,10 @@ interface SettingsModalProps {
   onRefreshMlx: () => Promise<MlxServerStatus | null>;
   onStartMlx: (opts?: { model?: string; baseUrl?: string }) => Promise<void>;
   onStopMlx: () => Promise<void>;
+  onVerifyProvider: (
+    providerId: string,
+    modelId?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
 }
 
@@ -83,6 +87,7 @@ export function SettingsModal({
   onRefreshMlx,
   onStartMlx,
   onStopMlx,
+  onVerifyProvider,
   onClose,
 }: SettingsModalProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -279,6 +284,7 @@ export function SettingsModal({
                 onRefreshMlx={onRefreshMlx}
                 onStartMlx={onStartMlx}
                 onStopMlx={onStopMlx}
+                onVerifyProvider={onVerifyProvider}
               />
             )}
 

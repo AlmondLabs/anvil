@@ -38,6 +38,7 @@ export interface GhostTextOptions {
     outcome: TrajectoryOutcome,
     acceptedText?: string,
   ) => void;
+  onError?: (error: Error) => void;
 }
 
 interface GhostPluginState {
@@ -110,6 +111,7 @@ export const GhostTextExtension = Extension.create<GhostTextOptions>({
       getCadence: () => "standard",
       requestCompletion: async () => null,
       onOutcome: () => {},
+      onError: () => {},
     };
   },
 
@@ -302,8 +304,16 @@ export const GhostTextExtension = Extension.create<GhostTextOptions>({
             latencyMs: result.latencyMs,
           };
           view.dispatch(view.state.tr.setMeta(ghostTextKey, { set: active }));
-        } catch {
-          // Aborted or transient network error — keep editor quiet
+        } catch (err) {
+          if (
+            controller.signal.aborted ||
+            (err as { name?: string })?.name === "AbortError"
+          ) {
+            return;
+          }
+          extensionOptions.onError?.(
+            err instanceof Error ? err : new Error(String(err)),
+          );
         } finally {
           if (inFlight === controller) inFlight = null;
         }

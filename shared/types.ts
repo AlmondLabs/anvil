@@ -28,6 +28,14 @@ export interface ProviderAuthMethodInfo {
   placeholder?: string;
 }
 
+export type ProviderErrorSource = "tab" | "chat" | "cmd-k" | "verify";
+
+export interface ProviderErrorInfo {
+  message: string;
+  source: ProviderErrorSource;
+  at: string;
+}
+
 export interface ConnectProviderInfo {
   id: string;
   name: string;
@@ -39,6 +47,7 @@ export interface ConnectProviderInfo {
   supportsBaseUrl?: boolean;
   defaultModel?: string;
   modelCount: number;
+  lastError?: ProviderErrorInfo | null;
 }
 
 export type LocalModelStatus =
