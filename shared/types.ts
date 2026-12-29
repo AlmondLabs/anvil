@@ -41,6 +41,22 @@ export interface ConnectProviderInfo {
   modelCount: number;
 }
 
+export type LocalModelStatus =
+  | "available"
+  | "downloading"
+  | "partial"
+  | "remote";
+
+export type MlxStartupPhase = "starting" | "downloading" | "loading";
+
+export interface MlxDownloadProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  filesDone?: number;
+  filesTotal?: number;
+}
+
 export interface CatalogModelInfo {
   id: string;
   name: string;
@@ -52,6 +68,7 @@ export interface CatalogModelInfo {
   supportedThinkingLevels: ReasoningEffort[];
   supportsImages: boolean;
   supportsCache: boolean;
+  localStatus?: LocalModelStatus;
   cost: {
     input: number;
     output: number;
@@ -88,6 +105,8 @@ export interface MlxServerStatus {
   pid: number | null;
   runtime: string | null;
   logFile: string;
+  phase?: MlxStartupPhase | null;
+  download?: MlxDownloadProgress | null;
   statusMessage?: string | null;
   error: string | null;
 }

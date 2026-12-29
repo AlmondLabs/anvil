@@ -65,6 +65,76 @@ function isMlxBaseModelId(id: string): boolean {
   return false;
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1) return "< 1 MB";
+  if (mb < 1000) return `${Math.round(mb)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function MlxProgressBar({
+  status,
+  onCancel,
+}: {
+  status: MlxServerStatus;
+  onCancel?: () => Promise<void>;
+}) {
+  const isDownloading = status.phase === "downloading";
+  const dl = status.download;
+  const hasDeterminatePct =
+    isDownloading && typeof dl?.percent === "number" && Number.isFinite(dl.percent);
+  const clampedPct = hasDeterminatePct
+    ? Math.max(2, Math.min(100, dl!.percent!))
+    : 0;
+
+  let caption: string;
+  if (isDownloading) {
+    if (dl && dl.downloadedBytes > 0 && dl.totalBytes) {
+      caption = `Downloading weights… ${formatBytes(dl.downloadedBytes)} / ${formatBytes(dl.totalBytes)} (${dl.percent ?? 0}%)`;
+    } else if (dl && dl.downloadedBytes > 0) {
+      caption = `Downloading weights… ${formatBytes(dl.downloadedBytes)}`;
+    } else if (dl?.filesDone !== undefined && dl.filesTotal) {
+      caption = `Downloading files (${dl.filesDone}/${dl.filesTotal})…`;
+    } else {
+      caption = status.statusMessage || "Preparing model download…";
+    }
+  } else if (status.phase === "loading") {
+    caption = status.statusMessage || "Loading weights into memory…";
+  } else {
+    caption = status.statusMessage || "Starting MLX server…";
+  }
+
+  return (
+    <div className="space-y-1.5 rounded-[6px] border border-[rgba(35,131,226,0.18)] bg-[#f4f9fe] px-2.5 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate font-mono text-[10.5px] text-[#1b6ec2]">
+          {caption}
+        </span>
+        {onCancel && (
+          <button
+            type="button"
+            onClick={() => void onCancel()}
+            className="shrink-0 text-[10.5px] font-medium text-[#c2413c] hover:underline"
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e8f1fb]">
+        {hasDeterminatePct ? (
+          <div
+            className="h-full rounded-full bg-[#2383e2] transition-[width] duration-300"
+            style={{ width: `${clampedPct}%` }}
+          />
+        ) : (
+          <div className="h-full w-1/3 animate-pulse rounded-full bg-[#2383e2]" />
+        )}
+      </div>
+    </div>
+  );
+}
+
 function authBadgeLabel(p: ConnectProviderInfo): string {
   if (p.authType === "oauth") return "Signed in";
   if (p.authType === "env") return p.authSource ? `Env · ${p.authSource}` : "Env";
@@ -165,10 +235,22 @@ export function ProvidersSection({
         };
       }
       if (mlxStatus.state === "starting") {
-        return {
-          label: activeMlxModel === slot.model ? "Loading…" : "Loading other…",
-          tone: "info",
-        };
+        if (activeMlxModel === slot.model) {
+          if (mlxStatus.phase === "downloading") {
+            return {
+              label:
+                mlxStatus.download?.percent != null
+                  ? `Downloading ${mlxStatus.download.percent}%`
+                  : "Downloading…",
+              tone: "info",
+            };
+          }
+          if (mlxStatus.phase === "loading") {
+            return { label: "Loading…", tone: "info" };
+          }
+          return { label: "Starting…", tone: "info" };
+        }
+        return { label: "Loading other…", tone: "info" };
       }
       if (mlxStatus.state === "stopped") {
         return { label: "Auto-starts", tone: "ok" };
@@ -256,6 +338,11 @@ export function ProvidersSection({
             onUpdateSlot(role, next);
           }}
         />
+        {slot.provider === "mlx-local" &&
+          mlxStatus?.state === "starting" &&
+          activeMlxModel === slot.model && (
+            <MlxProgressBar status={mlxStatus} onCancel={onStopMlx} />
+          )}
       </div>
     );
   };
@@ -658,7 +745,9 @@ function ProviderRow({
                           ? `Running (managed · PID ${mlxStatus.pid ?? "?"})`
                           : "Running (external server adopted)"
                         : mlxStatus.state === "starting"
-                          ? `Loading ${shortMlxLabel(models, mlxStatus.model ?? preferredMlxModel)}…`
+                          ? mlxStatus.phase === "downloading"
+                            ? `Downloading ${shortMlxLabel(models, mlxStatus.model ?? preferredMlxModel)}…`
+                            : `Loading ${shortMlxLabel(models, mlxStatus.model ?? preferredMlxModel)}…`
                           : mlxStatus.state === "missing_runtime"
                             ? "mlx-lm not installed"
                             : mlxStatus.state === "error"
@@ -742,7 +831,11 @@ function ProviderRow({
                 {activeServerModel && (
                   <div className="space-y-0.5 text-[10.5px] text-[#6f6e69]">
                     <div>
-                      {mlxStatus.state === "starting" ? "Loading: " : "Loaded: "}
+                      {mlxStatus.state === "starting"
+                        ? mlxStatus.phase === "downloading"
+                          ? "Downloading: "
+                          : "Loading: "
+                        : "Loaded: "}
                       <span className="font-medium text-[#37352f]">
                         {formatMlxLabel(models, activeServerModel)}
                       </span>
@@ -753,10 +846,8 @@ function ProviderRow({
                   </div>
                 )}
 
-                {mlxStatus.state === "starting" && mlxStatus.statusMessage && (
-                  <div className="truncate rounded-[5px] bg-[#f4f3f0] px-2.5 py-1 font-mono text-[10px] text-[#6f6e69]">
-                    {mlxStatus.statusMessage}
-                  </div>
+                {mlxStatus.state === "starting" && (
+                  <MlxProgressBar status={mlxStatus} />
                 )}
 
                 {mlxStatus.state === "running" &&

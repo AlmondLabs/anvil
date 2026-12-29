@@ -9,6 +9,7 @@ import {
   FileText,
   Folder,
   Layers,
+  Loader2,
   MoreHorizontal,
   PanelLeft,
   RotateCcw,
@@ -20,10 +21,19 @@ import type { WorkspaceView } from "./LeftBinder.tsx";
 import type { PageFontMode, TabMetrics } from "../editor/RichEditor.tsx";
 import type {
   CadenceMode,
+  MlxServerStatus,
   PostBundle,
   ProjectBundle,
   ResearchNote,
 } from "../../../shared/types.ts";
+
+function formatBytesCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1) return "< 1 MB";
+  if (mb < 1000) return `${Math.round(mb)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
 
 interface TopBarProps {
   leftOpen: boolean;
@@ -34,6 +44,8 @@ interface TopBarProps {
   viewProject: ProjectBundle | null;
   rightPanel: "none" | "chat" | "context";
   cadence: CadenceMode;
+  mlxStatus?: MlxServerStatus | null;
+  inlineProvider?: string;
   staleCount: number;
   pageFont: PageFontMode;
   fullWidth: boolean;
@@ -64,6 +76,8 @@ export function TopBar({
   viewProject,
   rightPanel,
   cadence,
+  mlxStatus,
+  inlineProvider,
   staleCount,
   pageFont,
   fullWidth,
@@ -197,6 +211,37 @@ export function TopBar({
               />
               <span className="capitalize">Tab {cadence}</span>
             </button>
+
+            {inlineProvider === "mlx-local" && mlxStatus?.state === "starting" && (() => {
+              const dl = mlxStatus.download;
+              const isDownloading = mlxStatus.phase === "downloading";
+              const isLoading = mlxStatus.phase === "loading";
+              const label = isDownloading
+                ? dl?.percent != null
+                  ? `Downloading ${dl.percent}%`
+                  : "Downloading…"
+                : isLoading
+                  ? "Loading model…"
+                  : "Starting MLX…";
+              const sizePart =
+                dl && dl.downloadedBytes > 0
+                  ? dl.totalBytes
+                    ? ` · ${formatBytesCompact(dl.downloadedBytes)} / ${formatBytesCompact(dl.totalBytes)}`
+                    : ` · ${formatBytesCompact(dl.downloadedBytes)}`
+                  : "";
+              const tip = `${mlxStatus.model ?? "Local MLX"}${sizePart} — Click to view in Settings`;
+              return (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  title={tip}
+                  className="flex h-7 items-center gap-1.5 rounded-[5px] bg-[#e8f1fb] px-2 text-[11.5px] font-medium text-[#1b6ec2] transition-colors hover:bg-[#d8e8f9]"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>{label}</span>
+                </button>
+              );
+            })()}
 
             <button
               type="button"

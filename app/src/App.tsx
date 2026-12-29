@@ -388,6 +388,8 @@ export function App() {
           viewProject={viewProject}
           rightPanel={rightPanel}
           cadence={cadence}
+          mlxStatus={ws.mlxStatus}
+          inlineProvider={ws.settings.inlineModel.provider}
           staleCount={staleCount}
           pageFont={pageFont}
           fullWidth={fullWidth}
@@ -633,6 +635,7 @@ export function App() {
                   onOutlineChange={setHeadings}
                   onStatsChange={setStats}
                   onTabMetrics={setTabMetrics}
+                  onMlxStarting={() => void ws.refreshMlxStatus()}
                   onChatEditResolved={(chatEditId, status) =>
                     void ws.handleUpdateChatProposalStatus(chatEditId, status)
                   }
