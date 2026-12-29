@@ -512,6 +512,7 @@ describe("MlxManager", () => {
         status: isComplete ? "available" : "partial",
         isComplete,
         snapshotDir: isComplete ? "/fake/snap" : null,
+        completedWeightBytes: isComplete ? 600_000_000 : 0,
         downloadedBytes: isComplete ? 600_000_000 : downloadedBytes,
         totalBytes: 600_000_000,
         completedWeightFiles: isComplete ? 1 : 0,
@@ -557,6 +558,63 @@ describe("MlxManager", () => {
     expect(finalStatus.state).toBe("running");
     expect(finalStatus.phase).toBeNull();
     expect(finalStatus.download).toBeNull();
+    await mgr.stop();
+  });
+
+  it("passes sinceMs to inspectModel so stale .incomplete files do not pin download progress", async () => {
+    const seenSinceMs: Array<number | undefined> = [];
+    let isComplete = false;
+    let spawned = false;
+    const beforeStart = Date.now();
+
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 1000,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      probeModels: async () =>
+        spawned ? ["mlx-community/gemma-4-e2b-8bit"] : null,
+      inspectModel: (_modelId, opts) => {
+        seenSinceMs.push(opts?.sinceMs);
+        return {
+          status: isComplete ? "available" : "partial",
+          isComplete,
+          snapshotDir: isComplete ? "/fake/snap" : null,
+          completedWeightBytes: isComplete ? 5_500_000_000 : 508_000_000,
+          downloadedBytes: isComplete ? 5_500_000_000 : 542_000_000,
+          totalBytes: 5_500_000_000,
+          completedWeightFiles: isComplete ? 2 : 1,
+          expectedWeightFiles: 2,
+        };
+      },
+      probeReady: async () => true,
+      spawnFn: () => {
+        spawned = true;
+        return new FakeChild(8050) as unknown as ChildProcess;
+      },
+    });
+
+    const startPromise = mgr.ensureStarted({
+      baseUrl: "http://127.0.0.1:42498/v1",
+      model: "mlx-community/gemma-4-e2b-8bit",
+    });
+
+    await new Promise((r) => setTimeout(r, 25));
+    const st = mgr.currentStatus();
+    expect(st.phase).toBe("downloading");
+    expect(st.download?.downloadedBytes).toBe(542_000_000);
+    expect(seenSinceMs.length).toBeGreaterThan(0);
+    for (const ts of seenSinceMs) {
+      expect(typeof ts).toBe("number");
+      expect(ts!).toBeGreaterThanOrEqual(beforeStart);
+    }
+
+    isComplete = true;
+    await startPromise;
     await mgr.stop();
   });
 

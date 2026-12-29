@@ -283,7 +283,10 @@ export interface MlxManagerOptions {
     model: string,
     signal?: AbortSignal,
   ) => Promise<boolean>;
-  inspectModel?: (modelId: string) => LocalHfModelInfo;
+  inspectModel?: (
+    modelId: string,
+    opts?: { sinceMs?: number },
+  ) => LocalHfModelInfo;
   spawnFn?: (
     cmd: string,
     args: string[],
@@ -315,7 +318,10 @@ export class MlxManager {
     model: string,
     signal?: AbortSignal,
   ) => Promise<boolean>;
-  private readonly inspectModel: (modelId: string) => LocalHfModelInfo;
+  private readonly inspectModel: (
+    modelId: string,
+    opts?: { sinceMs?: number },
+  ) => LocalHfModelInfo;
   private readonly hasCustomProbeModels: boolean;
   private readonly hasExplicitTimeout: boolean;
   private readonly spawnFn: NonNullable<MlxManagerOptions["spawnFn"]>;
@@ -365,15 +371,17 @@ export class MlxManager {
             status: "available",
             isComplete: true,
             snapshotDir: null,
+            completedWeightBytes: 0,
             downloadedBytes: 0,
             totalBytes: null,
             completedWeightFiles: 1,
             expectedWeightFiles: 1,
           })
-        : (modelId) =>
+        : (modelId, opts) =>
             inspectLocalHfModel(modelId, {
               hfHome: this.hfHome,
               fallbackTotalBytes: getCuratedMlxApproxBytes(modelId),
+              sinceMs: opts?.sinceMs,
             }));
     this.spawnFn =
       options.spawnFn ??
@@ -446,7 +454,7 @@ export class MlxManager {
     download: MlxDownloadProgress;
     statusMessage: string;
   } {
-    const info = this.inspectModel(model);
+    const info = this.inspectModel(model, { sinceMs: this.startedAtMs });
     const xetBytes =
       !info.isComplete && !this.hasCustomProbeModels
         ? readXetDownloadedBytes({
@@ -455,7 +463,9 @@ export class MlxManager {
           })
         : 0;
     const totalBytes = info.totalBytes ?? getCuratedMlxApproxBytes(model) ?? null;
-    const rawDownloaded = Math.max(info.downloadedBytes, xetBytes);
+    const completedWeightBytes = info.completedWeightBytes ?? 0;
+    const activeDiskBytes = Math.max(0, info.downloadedBytes - completedWeightBytes);
+    const rawDownloaded = completedWeightBytes + Math.max(activeDiskBytes, xetBytes);
     const downloadedBytes =
       totalBytes && !info.isComplete
         ? Math.min(rawDownloaded, Math.max(0, totalBytes - 1))
@@ -654,7 +664,7 @@ export class MlxManager {
     this.startedAtMs = Date.now();
     this.stderrProgress = {};
     this.fatalErrorLine = null;
-    const initialLocal = this.inspectModel(model);
+    const initialLocal = this.inspectModel(model, { sinceMs: this.startedAtMs });
     const initialSnap = initialLocal.isComplete
       ? null
       : this.computeDownloadSnapshot(model);
