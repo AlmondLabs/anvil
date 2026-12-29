@@ -12,12 +12,15 @@ import {
 import type {
   CatalogModelInfo,
   ConnectProviderInfo,
+  LocalModelStatus,
   MlxServerStatus,
   ProviderAuthMethodInfo,
   ReasoningEffort,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import { inspectLocalHfModel } from "./hf-cache.ts";
 import type { MlxManager } from "./mlx-manager.ts";
+import { getCuratedMlxApproxBytes } from "./pi-models.ts";
 
 // Mirror Loki's policy: Anthropic uses API keys instead of subscription OAuth.
 export const NO_SIGN_IN = new Set(["anthropic"]);
@@ -197,7 +200,13 @@ export class AnvilProviders {
                 ? "Running (managed)"
                 : "Running (external)"
               : mlxStatus.state === "starting"
-                ? "Starting…"
+                ? mlxStatus.phase === "downloading"
+                  ? mlxStatus.download?.percent != null
+                    ? `Downloading ${mlxStatus.download.percent}%`
+                    : "Downloading…"
+                  : mlxStatus.phase === "loading"
+                    ? "Loading…"
+                    : "Starting…"
                 : mlxStatus.state === "missing_runtime"
                   ? "mlx-lm not installed"
                   : mlxStatus.state === "error"
@@ -255,9 +264,29 @@ export class AnvilProviders {
       ? await this.models.getAvailable(opts.provider)
       : this.models.getModels(opts?.provider);
 
+    const mlxCur = this.mlxManager?.currentStatus();
     const out: CatalogModelInfo[] = [];
     for (const m of rawModels) {
       const provider = this.models.getProvider(m.provider);
+      let localStatus: LocalModelStatus | undefined;
+      if (m.provider === "mlx-local") {
+        const info = inspectLocalHfModel(m.id, {
+          fallbackTotalBytes: getCuratedMlxApproxBytes(m.id),
+        });
+        if (
+          mlxCur?.state === "starting" &&
+          mlxCur.model === m.id &&
+          !info.isComplete
+        ) {
+          localStatus = "downloading";
+        } else if (info.isComplete) {
+          localStatus = "available";
+        } else if (info.status === "partial") {
+          localStatus = "partial";
+        } else {
+          localStatus = "remote";
+        }
+      }
       out.push({
         id: m.id,
         name: m.name || m.id,
@@ -269,6 +298,7 @@ export class AnvilProviders {
         supportedThinkingLevels: toReasoningEffortList(m),
         supportsImages: Array.isArray(m.input) && m.input.includes("image"),
         supportsCache: Boolean(m.promptCache || (m.cost?.cacheRead ?? 0) > 0),
+        ...(localStatus ? { localStatus } : {}),
         cost: {
           input: m.cost?.input ?? 0,
           output: m.cost?.output ?? 0,
@@ -276,6 +306,28 @@ export class AnvilProviders {
           cacheWrite: m.cost?.cacheWrite ?? 0,
         },
       });
+    }
+
+    // Stable-sort mlx-local entries so locally available models appear first.
+    const tierOf = (s?: LocalModelStatus): number => {
+      if (s === "available") return 0;
+      if (s === "downloading") return 1;
+      if (s === "partial") return 2;
+      return 3;
+    };
+    const mlxIndices: number[] = [];
+    const mlxItems: CatalogModelInfo[] = [];
+    for (let i = 0; i < out.length; i += 1) {
+      if (out[i].provider === "mlx-local") {
+        mlxIndices.push(i);
+        mlxItems.push(out[i]);
+      }
+    }
+    if (mlxItems.length > 1) {
+      mlxItems.sort((a, b) => tierOf(a.localStatus) - tierOf(b.localStatus));
+      for (let i = 0; i < mlxIndices.length; i += 1) {
+        out[mlxIndices[i]] = mlxItems[i];
+      }
     }
     return out;
   }

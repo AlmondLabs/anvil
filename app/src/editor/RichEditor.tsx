@@ -83,6 +83,7 @@ interface RichEditorProps {
   onOutlineChange: (headings: OutlineHeading[]) => void;
   onStatsChange: (stats: { words: number; chars: number }) => void;
   onTabMetrics?: (metrics: TabMetrics) => void;
+  onMlxStarting?: () => void;
   onChatEditResolved?: (chatEditId: string, status: "accepted" | "rejected") => void;
 }
 
@@ -154,6 +155,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onOutlineChange,
       onStatsChange,
       onTabMetrics,
+      onMlxStarting,
       onChatEditResolved,
     },
     ref,
@@ -178,6 +180,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onOutlineChange,
       onStatsChange,
       onTabMetrics,
+      onMlxStarting,
       onChatEditResolved,
     });
     latestRef.current = {
@@ -192,6 +195,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onOutlineChange,
       onStatsChange,
       onTabMetrics,
+      onMlxStarting,
       onChatEditResolved,
     };
 
@@ -314,11 +318,15 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               (partial) => onPartial?.(partial),
               signal,
             );
-            current.onTabMetrics?.({
-              latencyMs: res.latencyMs,
-              cachedInputTokens: res.cachedInputTokens,
-              model: res.model,
-            });
+            if (res.skippedReason === "mlx_starting") {
+              current.onMlxStarting?.();
+            } else if (!res.skippedReason) {
+              current.onTabMetrics?.({
+                latencyMs: res.latencyMs,
+                cachedInputTokens: res.cachedInputTokens,
+                model: res.model,
+              });
+            }
             if (!res.suggestion) return null;
             return {
               suggestion: res.suggestion,

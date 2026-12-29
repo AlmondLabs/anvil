@@ -245,16 +245,61 @@ describe("AnvilProviders & pi-ai catalog", () => {
         expect(entry?.name).toMatch(/MB|GB/);
       }
 
-      // Now simulate a cached model in HF_HOME/hub and verify it is hoisted first.
-      fs.mkdirSync(
-        path.join(hubDir, "models--mlx-community--Qwen2.5-0.5B-Instruct-4bit"),
-        { recursive: true },
+      // First simulate an incomplete download in HF_HOME/hub; it must NOT be hoisted or marked available.
+      const partialRepo = path.join(hubDir, "models--mlx-community--gemma-4-e2b-8bit");
+      const partialSnap = path.join(partialRepo, "snapshots", "rev1");
+      fs.mkdirSync(path.join(partialRepo, "refs"), { recursive: true });
+      fs.mkdirSync(path.join(partialRepo, "blobs"), { recursive: true });
+      fs.mkdirSync(partialSnap, { recursive: true });
+      fs.writeFileSync(path.join(partialRepo, "refs", "main"), "rev1\n", "utf8");
+      fs.writeFileSync(path.join(partialSnap, "config.json"), "{}", "utf8");
+      fs.writeFileSync(
+        path.join(partialSnap, "model.safetensors.index.json"),
+        JSON.stringify({
+          metadata: { total_size: 4_900_000_000 },
+          weight_map: { w: "model-00001-of-00002.safetensors" },
+        }),
+        "utf8",
       );
+      fs.writeFileSync(path.join(partialRepo, "blobs", "abcd.1.incomplete"), Buffer.alloc(100));
+
+      const partialModels = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+      const partialProviders = new AnvilProviders({ models: partialModels, credentials });
+      const partialCatalog = await partialProviders.listModels({ provider: "mlx-local" });
+      expect(
+        partialCatalog.find((m) => m.id === "mlx-community/gemma-4-e2b-8bit")?.localStatus,
+      ).toBe("partial");
+      expect(
+        partialCatalog.find((m) => m.id === "mlx-community/gemma-3-270m-it-4bit")?.localStatus,
+      ).toBe("remote");
+      // Partial model sits after no available models, not marked available, and ahead of remote models.
+      expect(partialCatalog[0]?.localStatus).toBe("partial");
+
+      // Now simulate a complete cached model in HF_HOME/hub and verify it is hoisted first ahead of partial.
+      const completeRepo = path.join(hubDir, "models--mlx-community--Qwen2.5-0.5B-Instruct-4bit");
+      const completeSnap = path.join(completeRepo, "snapshots", "abc");
+      fs.mkdirSync(path.join(completeRepo, "refs"), { recursive: true });
+      fs.mkdirSync(completeSnap, { recursive: true });
+      fs.writeFileSync(path.join(completeRepo, "refs", "main"), "abc\n", "utf8");
+      fs.writeFileSync(path.join(completeSnap, "config.json"), "{}", "utf8");
+      fs.writeFileSync(
+        path.join(completeSnap, "model.safetensors.index.json"),
+        JSON.stringify({
+          metadata: { total_size: 512 },
+          weight_map: { w: "model.safetensors" },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(path.join(completeSnap, "model.safetensors"), Buffer.alloc(512, 1));
+
       const cachedModels = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
       const cachedProviders = new AnvilProviders({ models: cachedModels, credentials });
       const cachedCatalog = await cachedProviders.listModels({ provider: "mlx-local" });
       expect(cachedCatalog[0]?.id).toBe("mlx-community/Qwen2.5-0.5B-Instruct-4bit");
-      expect(cachedCatalog[0]?.name).toContain("cached");
+      expect(cachedCatalog[0]?.localStatus).toBe("available");
+      expect(cachedCatalog[0]?.name).not.toContain("cached");
+      expect(cachedCatalog[1]?.id).toBe("mlx-community/gemma-4-e2b-8bit");
+      expect(cachedCatalog[1]?.localStatus).toBe("partial");
     } finally {
       if (prevHfHome === undefined) delete process.env.HF_HOME;
       else process.env.HF_HOME = prevHfHome;
