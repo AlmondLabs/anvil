@@ -84,6 +84,8 @@ interface RichEditorProps {
   onStatsChange: (stats: { words: number; chars: number }) => void;
   onTabMetrics?: (metrics: TabMetrics) => void;
   onMlxStarting?: () => void;
+  onTabError?: (message: string) => void;
+  onTabSuccess?: () => void;
   onChatEditResolved?: (chatEditId: string, status: "accepted" | "rejected") => void;
 }
 
@@ -156,6 +158,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onStatsChange,
       onTabMetrics,
       onMlxStarting,
+      onTabError,
+      onTabSuccess,
       onChatEditResolved,
     },
     ref,
@@ -181,6 +185,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onStatsChange,
       onTabMetrics,
       onMlxStarting,
+      onTabError,
+      onTabSuccess,
       onChatEditResolved,
     });
     latestRef.current = {
@@ -196,6 +202,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onStatsChange,
       onTabMetrics,
       onMlxStarting,
+      onTabError,
+      onTabSuccess,
       onChatEditResolved,
     };
 
@@ -321,6 +329,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
             if (res.skippedReason === "mlx_starting") {
               current.onMlxStarting?.();
             } else if (!res.skippedReason) {
+              current.onTabSuccess?.();
               current.onTabMetrics?.({
                 latencyMs: res.latencyMs,
                 cachedInputTokens: res.cachedInputTokens,
@@ -334,6 +343,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               model: res.model,
               latencyMs: res.latencyMs,
             };
+          },
+          onError: (err) => {
+            latestRef.current.onTabError?.(err.message);
           },
           onOutcome: (
             suggestion: ActiveGhostSuggestion,

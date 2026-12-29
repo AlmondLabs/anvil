@@ -42,6 +42,7 @@ import {
   apiUnpinProjectMcpSource,
   apiUpdateChatProposalStatus,
   apiUpdateProject,
+  apiVerifyProvider,
 } from "../api.ts";
 import type { WorkspaceView } from "../components/LeftBinder.tsx";
 import { EntitySaveQueue } from "../saveQueue.ts";
@@ -1098,6 +1099,60 @@ export function useWorkspace() {
     }
   };
 
+  const inlineProviderRef = useRef(settings.inlineModel.provider);
+  inlineProviderRef.current = settings.inlineModel.provider;
+
+  const handleTabError = useCallback((message: string) => {
+    const rawId = inlineProviderRef.current;
+    const normalized = rawId === "gemini" ? "google" : rawId;
+    setProviders((prev) => {
+      let changed = false;
+      const next = prev.map((p) => {
+        if (p.id !== rawId && p.id !== normalized) return p;
+        if (p.lastError?.message === message && p.lastError?.source === "tab") {
+          return p;
+        }
+        changed = true;
+        return {
+          ...p,
+          lastError: {
+            message,
+            source: "tab" as const,
+            at: new Date().toISOString(),
+          },
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleTabSuccess = useCallback(() => {
+    const rawId = inlineProviderRef.current;
+    const normalized = rawId === "gemini" ? "google" : rawId;
+    setProviders((prev) => {
+      let changed = false;
+      const next = prev.map((p) => {
+        if (p.id !== rawId && p.id !== normalized) return p;
+        if (!p.lastError) return p;
+        changed = true;
+        return { ...p, lastError: null };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleVerifyProvider = useCallback(
+    async (providerId: string, modelId?: string) => {
+      const res = await apiVerifyProvider(
+        providerId,
+        modelId ? { model: modelId } : undefined,
+      );
+      setProviders(res.providers);
+      return { ok: res.ok, error: res.error };
+    },
+    [],
+  );
+
   return {
     projects,
     projectBundles,
@@ -1129,6 +1184,9 @@ export function useWorkspace() {
     handleStartMlx,
     handleStopMlx,
     handleProvidersChanged,
+    handleTabError,
+    handleTabSuccess,
+    handleVerifyProvider,
     handleSelectEditorialModel,
     handleCompactChat,
     handleResetChat,

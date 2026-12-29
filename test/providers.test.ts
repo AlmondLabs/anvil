@@ -18,7 +18,11 @@ import { prepareDraftImage } from "../daemon/images.ts";
 import { completeProviderText } from "../daemon/llm.ts";
 import type { McpClientManager } from "../daemon/mcp-client.ts";
 import { createAnvilModels, isMlxBaseModel, resolvePiModel } from "../daemon/pi-models.ts";
-import { AnvilProviders, NO_SIGN_IN } from "../daemon/providers.ts";
+import {
+  AnvilProviders,
+  formatProviderError,
+  NO_SIGN_IN,
+} from "../daemon/providers.ts";
 import { createMemorySecrets } from "../daemon/secrets.ts";
 
 let tempDir = "";
@@ -138,6 +142,75 @@ describe("AnvilProviders & pi-ai catalog", () => {
       /rejected the key/i,
     );
     expect(await credentials.read("flaky")).toBeUndefined();
+  });
+
+  it("formats provider errors cleanly, surfaces lastError in list(), and verifies OpenRouter keys", async () => {
+    expect(formatProviderError('401: {"message":"User not found.","code":401}')).toBe(
+      "Authentication failed (401): User not found.",
+    );
+    expect(formatProviderError('402: {"error":{"message":"Out of credits"}}')).toBe(
+      "Insufficient credits (402): Out of credits",
+    );
+    expect(formatProviderError('429: {"message":"Too many requests"}')).toBe(
+      "Rate limited (429): Too many requests",
+    );
+    expect(formatProviderError("Network timeout")).toBe("Network timeout");
+
+    const credentials = new AnvilCredentialStore(createMemorySecrets());
+    await credentials.modify("openrouter", async () => ({
+      type: "api_key",
+      key: "sk-or-test-key",
+    }));
+    const models = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+    const providers = new AnvilProviders({ models, credentials });
+
+    // Record error and verify it appears on list()
+    const recorded = providers.recordError(
+      "openrouter",
+      '401: {"message":"User not found.","code":401}',
+      "tab",
+    );
+    expect(recorded.message).toBe("Authentication failed (401): User not found.");
+    const listedWithErr = await providers.list(DEFAULT_SETTINGS);
+    const orEntry = listedWithErr.find((p) => p.id === "openrouter");
+    expect(orEntry?.lastError?.message).toBe("Authentication failed (401): User not found.");
+    expect(orEntry?.lastError?.source).toBe("tab");
+
+    // Verify fails cleanly on 401
+    const failVerify = await providers.verify("openrouter", {
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ error: { message: "User not found." } }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+    });
+    expect(failVerify.ok).toBe(false);
+    expect(failVerify.error).toBe("Authentication failed (401): User not found.");
+
+    // Verify clears error on 200
+    const okVerify = await providers.verify("openrouter", {
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ data: { label: "test" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+    });
+    expect(okVerify).toEqual({ ok: true });
+    const listedCleared = await providers.list(DEFAULT_SETTINGS);
+    expect(listedCleared.find((p) => p.id === "openrouter")?.lastError).toBeNull();
+
+    // connectKey and disconnect also clear recorded errors
+    providers.recordError("openrouter", "401: bad key", "tab");
+    await providers.connectKey("openrouter", "sk-or-new-key", { verify: false });
+    expect(
+      (await providers.list(DEFAULT_SETTINGS)).find((p) => p.id === "openrouter")?.lastError,
+    ).toBeNull();
+
+    providers.recordError("openrouter", "402: no credits", "chat");
+    await providers.disconnect("openrouter");
+    expect(
+      (await providers.list(DEFAULT_SETTINGS)).find((p) => p.id === "openrouter")?.lastError,
+    ).toBeNull();
   });
 
   it("routes llm.ts through pi-ai Models and returns token/cost usage", async () => {

@@ -341,7 +341,13 @@ export function App() {
         ws.secretStatus.providers[normalized],
     );
   };
-  const hasInlineKey = isProviderReady(ws.settings.inlineModel.provider);
+  const inlineProviderId = ws.settings.inlineModel.provider;
+  const normalizedInlineProviderId =
+    inlineProviderId === "gemini" ? "google" : inlineProviderId;
+  const inlineProviderInfo = ws.providers.find(
+    (p) => p.id === inlineProviderId || p.id === normalizedInlineProviderId,
+  );
+  const hasInlineKey = isProviderReady(inlineProviderId);
   const hasEditorialKey = isProviderReady(ws.settings.editorialModel.provider);
   const hasProviderKey = hasInlineKey && hasEditorialKey;
   const staleCount =
@@ -390,6 +396,7 @@ export function App() {
           cadence={cadence}
           mlxStatus={ws.mlxStatus}
           inlineProvider={ws.settings.inlineModel.provider}
+          inlineError={inlineProviderInfo?.lastError ?? null}
           staleCount={staleCount}
           pageFont={pageFont}
           fullWidth={fullWidth}
@@ -636,6 +643,8 @@ export function App() {
                   onStatsChange={setStats}
                   onTabMetrics={setTabMetrics}
                   onMlxStarting={() => void ws.refreshMlxStatus()}
+                  onTabError={ws.handleTabError}
+                  onTabSuccess={ws.handleTabSuccess}
                   onChatEditResolved={(chatEditId, status) =>
                     void ws.handleUpdateChatProposalStatus(chatEditId, status)
                   }
@@ -754,6 +763,7 @@ export function App() {
           onRefreshMlx={ws.refreshMlxStatus}
           onStartMlx={ws.handleStartMlx}
           onStopMlx={ws.handleStopMlx}
+          onVerifyProvider={ws.handleVerifyProvider}
           onClose={() => setSettingsOpen(false)}
         />
       )}
