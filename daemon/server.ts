@@ -1584,26 +1584,39 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         rt.credentials.invalidate();
         registerCustomAnvilProviders(rt.models, bundle.resolved);
         await mcpManager.syncServers(bundle.resolved.mcpServers);
-        // If either slot switched to a different MLX model while running, warm/restart it cleanly.
+        // If either slot switched to a different MLX model or endpoint while running/starting, restart cleanly.
         const mlxCur = mlxManager.currentStatus();
         if (mlxCur.state === "running" || mlxCur.state === "starting") {
-          const preferred =
-            bundle.resolved.editorialModel.provider === "mlx-local"
-              ? bundle.resolved.editorialModel
-              : bundle.resolved.inlineModel.provider === "mlx-local"
-                ? bundle.resolved.inlineModel
-                : null;
-          if (preferred && mlxCur.model !== preferred.model) {
-            const mlxCfg = resolveModelSlot(
-              bundle.resolved,
-              bundle.resolved.editorialModel.provider === "mlx-local"
-                ? "editorial"
-                : "inline",
-            );
-            mlxManager.triggerBackgroundStart({
-              baseUrl: mlxCfg.baseUrl || DEFAULT_MLX_BASE_URL,
-              model: mlxCfg.model,
-            });
+          let targetSlotRole: "inline" | "editorial" | null = null;
+          if (
+            settingsPatch.inlineModel?.provider === "mlx-local" &&
+            !settingsPatch.editorialModel
+          ) {
+            targetSlotRole = "inline";
+          } else if (
+            settingsPatch.editorialModel?.provider === "mlx-local" &&
+            !settingsPatch.inlineModel
+          ) {
+            targetSlotRole = "editorial";
+          } else if (bundle.resolved.editorialModel.provider === "mlx-local") {
+            targetSlotRole = "editorial";
+          } else if (bundle.resolved.inlineModel.provider === "mlx-local") {
+            targetSlotRole = "inline";
+          }
+          if (targetSlotRole) {
+            const mlxCfg = resolveModelSlot(bundle.resolved, targetSlotRole);
+            const targetBaseUrl = (mlxCfg.baseUrl || DEFAULT_MLX_BASE_URL)
+              .trim()
+              .replace(/\/+$/, "");
+            if (
+              mlxCur.model !== mlxCfg.model ||
+              mlxCur.baseUrl !== targetBaseUrl
+            ) {
+              mlxManager.triggerBackgroundStart({
+                baseUrl: targetBaseUrl,
+                model: mlxCfg.model,
+              });
+            }
           }
         }
         sendJson(res, 200, {
@@ -1646,7 +1659,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
               ? resolved.inlineModel.model
               : cfg?.model) ||
           "mlx-community/Qwen2.5-1.5B-Instruct-4bit";
-        const status = await mlxManager.ensureStarted({ baseUrl, model });
+        let status;
+        try {
+          status = await mlxManager.ensureStarted({ baseUrl, model });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/superseded|canceled/i.test(msg)) {
+            const models = await rt.providers.listModels();
+            sendJson(res, 200, { status: mlxManager.currentStatus(), models });
+            return;
+          }
+          throw err;
+        }
         await rt.providers.refresh("mlx-local").catch(() => {});
         const models = await rt.providers.listModels();
         sendJson(res, 200, { status, models });

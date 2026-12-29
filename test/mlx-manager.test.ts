@@ -102,6 +102,30 @@ describe("findMlxLaunchCommand", () => {
     ).toBeNull();
   });
 
+  it("skips a broken-shebang venv mlx_lm.server and falls back to venv python -m mlx_lm.server", () => {
+    const venvBinDir = path.join(tempDir, ".mlx-venv", "bin");
+    fs.mkdirSync(venvBinDir, { recursive: true });
+    const scriptPath = path.join(venvBinDir, "mlx_lm.server");
+    const pyPath = path.join(venvBinDir, "python");
+    fs.writeFileSync(
+      scriptPath,
+      "#!/nonexistent/old-project/.mlx-venv/bin/python\n# -*- coding: utf-8 -*-\n",
+      "utf8",
+    );
+    fs.writeFileSync(pyPath, "", "utf8");
+
+    const resolved = findMlxLaunchCommand({
+      cwd: tempDir,
+      env: { PATH: "" },
+      probeFn: (cmd, args) => cmd === pyPath && args.includes("import mlx_lm"),
+    });
+    expect(resolved).toEqual({
+      command: pyPath,
+      prefixArgs: ["-m", "mlx_lm.server"],
+      label: `${pyPath} -m mlx_lm.server`,
+    });
+  });
+
   it("parses loopback vs remote URLs and defaults port to 42425", () => {
     expect(parseLoopbackPort(DEFAULT_MLX_BASE_URL)).toEqual({
       isLoopback: true,
@@ -252,6 +276,217 @@ describe("MlxManager", () => {
       }),
     ).rejects.toThrow(/No module named mlx/i);
     expect((await crashing.status()).state).toBe("error");
+  });
+
+  it("interrupts an in-flight starting model when switching and ignores the old exit event", async () => {
+    const children: FakeChild[] = [];
+    let probeReady = false;
+    let activeModel = "";
+
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 1000,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      probeModels: async () => (probeReady ? [activeModel] : null),
+      spawnFn: (_cmd, args) => {
+        const modelIdx = args.indexOf("--model");
+        const model = modelIdx !== -1 ? args[modelIdx + 1] : "";
+        const child = new FakeChild(3000 + children.length);
+        children.push(child);
+        if (model === "mlx-community/Qwen3-0.6B-4bit") {
+          activeModel = model;
+          setTimeout(() => {
+            probeReady = true;
+          }, 25);
+        }
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    // Kick off slow first model
+    const firstPromise = mgr.ensureStarted({
+      baseUrl: DEFAULT_MLX_BASE_URL,
+      model: "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mgr.currentStatus().state).toBe("starting");
+    expect(mgr.currentStatus().model).toBe("mlx-community/Qwen2.5-1.5B-Instruct-4bit");
+
+    // Trigger background switch while first model is still starting
+    mgr.triggerBackgroundStart({
+      baseUrl: DEFAULT_MLX_BASE_URL,
+      model: "mlx-community/Qwen3-0.6B-4bit",
+    });
+    await expect(firstPromise).rejects.toThrow(/superseded/i);
+
+    // Wait for second model to finish starting
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline && mgr.currentStatus().state !== "running") {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    expect(children[0].kills).toContain("SIGTERM");
+    expect(mgr.currentStatus().state).toBe("running");
+    expect(mgr.currentStatus().model).toBe("mlx-community/Qwen3-0.6B-4bit");
+    expect(mgr.currentStatus().statusMessage).toBeNull();
+
+    // Simulate a delayed crash/exit from the superseded first child; must not clobber running state
+    children[0].emit("exit", 1, "SIGKILL");
+    expect(mgr.currentStatus().state).toBe("running");
+    expect(mgr.currentStatus().model).toBe("mlx-community/Qwen3-0.6B-4bit");
+
+    await mgr.stop();
+  });
+
+  it("cancels an in-flight starting model cleanly via stop() without error state", async () => {
+    const children: FakeChild[] = [];
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 1000,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      probeModels: async () => null,
+      spawnFn: () => {
+        const child = new FakeChild(4000 + children.length);
+        children.push(child);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    const startPromise = mgr.ensureStarted({
+      baseUrl: DEFAULT_MLX_BASE_URL,
+      model: "mlx-community/Qwen3-0.6B-4bit",
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mgr.currentStatus().state).toBe("starting");
+
+    const stopped = await mgr.stop();
+    await expect(startPromise).rejects.toThrow(/superseded|canceled/i);
+    expect(stopped.state).toBe("stopped");
+    expect(stopped.error).toBeNull();
+    expect(children[0].kills).toContain("SIGTERM");
+  });
+
+  it("captures live statusMessage from child stderr during starting and clears it once running", async () => {
+    let probeReady = false;
+    const seen: { statusMessage: string | null | undefined } = {
+      statusMessage: null,
+    };
+
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 1000,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      probeModels: async () => (probeReady ? ["mlx-community/Qwen3-0.6B-4bit"] : null),
+      spawnFn: () => {
+        const child = new FakeChild(5000);
+        setTimeout(() => {
+          child.stderr.emit("data", "\x1b[32mFetching 4 files: 50%|\x1b[0m\rFetching 4 files: 75%\n");
+          seen.statusMessage = mgr.currentStatus().statusMessage;
+        }, 15);
+        setTimeout(() => {
+          probeReady = true;
+        }, 40);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    const st = await mgr.ensureStarted({
+      baseUrl: DEFAULT_MLX_BASE_URL,
+      model: "mlx-community/Qwen3-0.6B-4bit",
+    });
+    expect(seen.statusMessage).toBe("Fetching 4 files: 75%");
+    expect(st.state).toBe("running");
+    expect(st.statusMessage).toBeNull();
+    await mgr.stop();
+  });
+
+  it("transitions to error immediately on async spawn error without an exit event", async () => {
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 500,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      probeModels: async () => null,
+      spawnFn: () => {
+        const child = new FakeChild(6000);
+        setTimeout(() => {
+          child.emit("error", new Error("spawn ENOENT"));
+        }, 10);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    await expect(
+      mgr.ensureStarted({
+        baseUrl: DEFAULT_MLX_BASE_URL,
+        model: "mlx-community/Qwen3-0.6B-4bit",
+      }),
+    ).rejects.toThrow(/ENOENT/i);
+    expect(mgr.currentStatus().state).toBe("error");
+    expect(mgr.currentStatus().error).toMatch(/ENOENT/i);
+  });
+
+  it("keeps the requested managed model first in loadedModels even when /v1/models lists other cached repos", async () => {
+    let probeReady = false;
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 500,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      probeModels: async () =>
+        probeReady
+          ? [
+              "mlx-community/gemma-4-e2b-8bit",
+              "mlx-community/Qwen3-1.7B-4bit",
+              "mlx-community/Qwen3-0.6B-4bit",
+            ]
+          : null,
+      spawnFn: () => {
+        const child = new FakeChild(7000);
+        setTimeout(() => {
+          probeReady = true;
+        }, 15);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    const st = await mgr.ensureStarted({
+      baseUrl: DEFAULT_MLX_BASE_URL,
+      model: "mlx-community/Qwen3-0.6B-4bit",
+    });
+    expect(st.loadedModels[0]).toBe("mlx-community/Qwen3-0.6B-4bit");
+    expect(st.loadedModels).toEqual([
+      "mlx-community/Qwen3-0.6B-4bit",
+      "mlx-community/gemma-4-e2b-8bit",
+      "mlx-community/Qwen3-1.7B-4bit",
+    ]);
+
+    const polled = await mgr.status(DEFAULT_MLX_BASE_URL);
+    expect(polled.loadedModels[0]).toBe("mlx-community/Qwen3-0.6B-4bit");
+    await mgr.stop();
   });
 
   it("serves /api/mlx/status, /api/mlx/start, and /api/mlx/stop HTTP endpoints", async () => {

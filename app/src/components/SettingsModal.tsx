@@ -14,6 +14,7 @@ import type {
   ConnectProviderInfo,
   MlxServerStatus,
   ModelSlot,
+  ModelSlotRole,
   PostType,
   SecretStatus,
   WorkspaceSettings,
@@ -47,6 +48,7 @@ interface SettingsModalProps {
     next: WorkspaceSettings,
     clearSecrets?: ClearSecretsInput,
   ) => Promise<void>;
+  onUpdateModelSlot: (role: ModelSlotRole, next: ModelSlot) => Promise<void>;
   onProvidersChanged: (payload: {
     providers: ConnectProviderInfo[];
     models: CatalogModelInfo[];
@@ -75,6 +77,7 @@ export function SettingsModal({
   mlxStatus,
   initialSection = "providers",
   onSave,
+  onUpdateModelSlot,
   onProvidersChanged,
   onRefreshCatalog,
   onRefreshMlx,
@@ -115,6 +118,14 @@ export function SettingsModal({
     }
     return clearSecrets.mcpServers ? clearSecrets : undefined;
   };
+
+  const hasUnsavedNonProviderChanges =
+    clearMcpIds.size > 0 ||
+    draft.coreTabPrompt !== initialSettings.coreTabPrompt ||
+    JSON.stringify(draft.voiceProfiles) !==
+      JSON.stringify(initialSettings.voiceProfiles) ||
+    JSON.stringify(draft.mcpServers) !==
+      JSON.stringify(initialSettings.mcpServers);
 
   const handleSave = async () => {
     setSaving(true);
@@ -241,7 +252,7 @@ export function SettingsModal({
                 providers={providers}
                 models={models}
                 mlxStatus={mlxStatus}
-                onUpdateSlot={(role, nextSlot: ModelSlot) =>
+                onUpdateSlot={(role, nextSlot: ModelSlot) => {
                   setDraft((prev) => {
                     const key = role === "inline" ? "inlineModel" : "editorialModel";
                     return {
@@ -251,8 +262,9 @@ export function SettingsModal({
                         ? { activeProvider: nextSlot.provider }
                         : {}),
                     };
-                  })
-                }
+                  });
+                  void onUpdateModelSlot(role, nextSlot);
+                }}
                 onProvidersChanged={(payload) => {
                   onProvidersChanged(payload);
                   if (payload.settings) {
@@ -331,22 +343,42 @@ export function SettingsModal({
             {section === "playground" && <PlaygroundSection draft={draft} />}
           </div>
 
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[rgba(55,53,47,0.08)] px-7 py-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleSave()}
-              className="rounded-[6px] bg-[#2383e2] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#1b6ec2] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save Changes"}
-            </button>
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[rgba(55,53,47,0.08)] px-7 py-3">
+            {section === "providers" && !hasUnsavedNonProviderChanges ? (
+              <>
+                <span className="text-[11.5px] text-[#9b9a97]">
+                  Provider &amp; model changes apply immediately
+                </span>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-[6px] bg-[#2383e2] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#1b6ec2]"
+                >
+                  Done
+                </button>
+              </>
+            ) : (
+              <>
+                <span />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave()}
+                    className="rounded-[6px] bg-[#2383e2] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#1b6ec2] disabled:opacity-50"
+                  >
+                    {saving ? "Saving…" : "Save Changes"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>

@@ -5,6 +5,7 @@ import type {
   TabProviderKind,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import { DEFAULT_MLX_BASE_URL } from "./mlx-manager.ts";
 import { normalizeProviderId, resolvePiModel } from "./pi-models.ts";
 
 export interface ResolvedModelConfig {
@@ -29,6 +30,14 @@ export interface LlmRequestOptions {
   signal?: AbortSignal;
   models?: Models;
   thinkingLevel?: ReasoningEffort;
+}
+
+export interface RawCompletionOptions {
+  prompt: string;
+  maxTokens: number;
+  temperature: number;
+  stopSequences?: string[];
+  signal?: AbortSignal;
 }
 
 export type LlmStreamEvent =
@@ -58,10 +67,16 @@ export function resolveModelSlot(
   const provider = slot?.provider ?? settings.activeProvider;
   const cfg = settings.providerConfigs[provider] ??
     settings.providerConfigs[normalizeProviderId(provider)];
+  const customBase =
+    settings.customEndpoints?.[provider]?.baseUrl ??
+    settings.customEndpoints?.[normalizeProviderId(provider)]?.baseUrl;
   return {
     provider,
     model: slot?.model?.trim() || cfg?.model || "",
-    baseUrl: cfg?.baseUrl ?? "",
+    baseUrl:
+      customBase ||
+      cfg?.baseUrl ||
+      (provider === "mlx-local" ? DEFAULT_MLX_BASE_URL : ""),
     apiKey: cfg?.apiKey ?? "",
     thinkingLevel: slot?.thinkingLevel,
   };
@@ -249,6 +264,10 @@ async function* streamOpenAICompatible(
       ...(opts.stopSequences && opts.stopSequences.length > 0
         ? { stop: opts.stopSequences }
         : {}),
+      ...(cfg.provider === "mlx-local" &&
+      (!opts.thinkingLevel || opts.thinkingLevel === "off")
+        ? { chat_template_kwargs: { enable_thinking: false } }
+        : {}),
       messages: [
         ...(systemText ? [{ role: "system", content: systemText }] : []),
         { role: "user", content: opts.user },
@@ -413,6 +432,30 @@ async function* streamViaPiModels(
     ...(effort && effort !== "off" && model.reasoning
       ? { reasoning: effort }
       : {}),
+    onPayload: (payload) => {
+      if (!payload || typeof payload !== "object") return payload;
+      const p = payload as Record<string, unknown>;
+      if (
+        opts.stopSequences &&
+        opts.stopSequences.length > 0 &&
+        p.stop === undefined &&
+        p.stop_sequences === undefined
+      ) {
+        if (model.api === "anthropic-messages") {
+          p.stop_sequences = opts.stopSequences;
+        } else if (model.api === "openai-completions") {
+          p.stop = opts.stopSequences;
+        }
+      }
+      if (model.provider === "mlx-local" && (!effort || effort === "off")) {
+        const existingKwargs =
+          p.chat_template_kwargs && typeof p.chat_template_kwargs === "object"
+            ? (p.chat_template_kwargs as Record<string, unknown>)
+            : {};
+        p.chat_template_kwargs = { ...existingKwargs, enable_thinking: false };
+      }
+      return p;
+    },
     signal: opts.signal,
   };
 
@@ -466,6 +509,133 @@ export async function completeProviderText(
   let outputTokens: number | undefined;
   let costUsd: number | undefined;
   for await (const ev of streamProviderText(cfg, opts)) {
+    if (ev.type === "delta") {
+      text += ev.text;
+    } else if (ev.type === "usage") {
+      if (ev.cachedInputTokens !== undefined) cachedInputTokens = ev.cachedInputTokens;
+      if (ev.inputTokens !== undefined) inputTokens = ev.inputTokens;
+      if (ev.outputTokens !== undefined) outputTokens = ev.outputTokens;
+      if (ev.costUsd !== undefined) costUsd = ev.costUsd;
+    }
+  }
+  return { text, cachedInputTokens, inputTokens, outputTokens, costUsd };
+}
+
+export async function* streamRawCompletion(
+  cfg: ResolvedModelConfig,
+  opts: RawCompletionOptions,
+): AsyncGenerator<LlmStreamEvent> {
+  const url = `${cfg.baseUrl.replace(/\/+$/, "")}/completions`;
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+  };
+  if (cfg.apiKey.trim()) {
+    headers.authorization = `Bearer ${cfg.apiKey.trim()}`;
+  }
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model: cfg.model,
+      prompt: opts.prompt,
+      max_tokens: opts.maxTokens,
+      temperature: opts.temperature,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(opts.stopSequences && opts.stopSequences.length > 0
+        ? { stop: opts.stopSequences }
+        : {}),
+    }),
+    signal: opts.signal,
+  });
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`Raw completion HTTP ${res.status}: ${body.slice(0, 200)}`);
+  }
+
+  const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+  if (!contentType.includes("text/event-stream") || !res.body) {
+    const data = (await res.json()) as {
+      choices?: Array<{ text?: string }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
+      };
+    };
+    const text = data.choices?.[0]?.text ?? "";
+    const cached = data.usage?.prompt_tokens_details?.cached_tokens;
+    if (
+      typeof cached === "number" ||
+      typeof data.usage?.prompt_tokens === "number" ||
+      typeof data.usage?.completion_tokens === "number"
+    ) {
+      yield {
+        type: "usage",
+        ...(typeof cached === "number" ? { cachedInputTokens: cached } : {}),
+        ...(typeof data.usage?.prompt_tokens === "number"
+          ? { inputTokens: data.usage.prompt_tokens }
+          : {}),
+        ...(typeof data.usage?.completion_tokens === "number"
+          ? { outputTokens: data.usage.completion_tokens }
+          : {}),
+      };
+    }
+    if (text) yield { type: "delta", text };
+    return;
+  }
+
+  for await (const raw of parseSseStream(res.body)) {
+    if (!raw || raw === "[DONE]") continue;
+    let payload: {
+      choices?: Array<{ text?: string }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
+      };
+    };
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const cached = payload.usage?.prompt_tokens_details?.cached_tokens;
+    if (
+      typeof cached === "number" ||
+      typeof payload.usage?.prompt_tokens === "number" ||
+      typeof payload.usage?.completion_tokens === "number"
+    ) {
+      yield {
+        type: "usage",
+        ...(typeof cached === "number" ? { cachedInputTokens: cached } : {}),
+        ...(typeof payload.usage?.prompt_tokens === "number"
+          ? { inputTokens: payload.usage.prompt_tokens }
+          : {}),
+        ...(typeof payload.usage?.completion_tokens === "number"
+          ? { outputTokens: payload.usage.completion_tokens }
+          : {}),
+      };
+    }
+    const delta = payload.choices?.[0]?.text;
+    if (typeof delta === "string" && delta.length > 0) {
+      yield { type: "delta", text: delta };
+    }
+  }
+}
+
+export async function completeRawCompletion(
+  cfg: ResolvedModelConfig,
+  opts: RawCompletionOptions,
+): Promise<LlmCompleteResult> {
+  let text = "";
+  let cachedInputTokens: number | undefined;
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let costUsd: number | undefined;
+  for await (const ev of streamRawCompletion(cfg, opts)) {
     if (ev.type === "delta") {
       text += ev.text;
     } else if (ev.type === "usage") {

@@ -11,6 +11,18 @@ export const MLX_INSTALL_HINT =
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const MAX_STDERR_LINES = 20;
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
+
+function sanitizeStatusLine(text: string): string | null {
+  const cleaned = text.replace(ANSI_ESCAPE_RE, "");
+  const parts = cleaned
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  const last = parts[parts.length - 1];
+  return last.length > 140 ? `${last.slice(0, 137)}…` : last;
+}
 
 export interface MlxLaunchCommand {
   command: string;
@@ -39,6 +51,32 @@ function defaultProbePythonMlx(cmd: string, args: string[]): boolean {
   }
 }
 
+function readShebangInterpreter(filePath: string): string | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.alloc(256);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead < 2) return null;
+    const head = buf.subarray(0, bytesRead).toString("utf8");
+    if (!head.startsWith("#!")) return null;
+    const firstLine = head.slice(2).split(/\r?\n/, 1)[0]?.trim();
+    if (!firstLine) return null;
+    const token = firstLine.split(/\s+/, 1)[0];
+    return token && token.startsWith("/") ? token : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
 export function findMlxLaunchCommand(
   opts: FindMlxOptions = {},
 ): MlxLaunchCommand | null {
@@ -48,21 +86,40 @@ export function findMlxLaunchCommand(
   const exists = opts.existsFn ?? fs.existsSync;
   const probe = opts.probeFn ?? defaultProbePythonMlx;
 
+  const isUsableBinary = (candidate: string): boolean => {
+    if (!exists(candidate)) return false;
+    const interp = readShebangInterpreter(candidate);
+    if (interp && !exists(interp)) return false;
+    return true;
+  };
+
   // 1. Explicit override
-  if (env.ANVIL_MLX_BIN?.trim() && exists(env.ANVIL_MLX_BIN.trim())) {
+  if (env.ANVIL_MLX_BIN?.trim() && isUsableBinary(env.ANVIL_MLX_BIN.trim())) {
     const bin = env.ANVIL_MLX_BIN.trim();
     return { command: bin, prefixArgs: [], label: bin };
   }
 
-  // 2. Managed or workspace virtualenvs
-  const venvCandidates: string[] = [];
+  // 2. Managed or workspace virtualenvs (fall back to venv python if script shebang broke after rename/move)
+  const venvDirs: string[] = [];
   if (opts.dataDir) {
-    venvCandidates.push(path.join(opts.dataDir, "mlx-venv", "bin", "mlx_lm.server"));
+    venvDirs.push(path.join(opts.dataDir, "mlx-venv"));
   }
-  venvCandidates.push(path.join(cwd, ".mlx-venv", "bin", "mlx_lm.server"));
-  for (const candidate of venvCandidates) {
-    if (exists(candidate)) {
-      return { command: candidate, prefixArgs: [], label: candidate };
+  venvDirs.push(path.join(cwd, ".mlx-venv"));
+  for (const venvDir of venvDirs) {
+    const binDir = path.join(venvDir, "bin");
+    const script = path.join(binDir, "mlx_lm.server");
+    if (isUsableBinary(script)) {
+      return { command: script, prefixArgs: [], label: script };
+    }
+    for (const pyName of ["python3", "python"]) {
+      const py = path.join(binDir, pyName);
+      if (exists(py) && probe(py, ["-c", "import mlx_lm"])) {
+        return {
+          command: py,
+          prefixArgs: ["-m", "mlx_lm.server"],
+          label: `${py} -m mlx_lm.server`,
+        };
+      }
     }
   }
 
@@ -75,7 +132,7 @@ export function findMlxLaunchCommand(
     ...pathDirs.map((dir) => path.join(dir, "mlx_lm.server")),
   ];
   for (const candidate of directCandidates) {
-    if (exists(candidate)) {
+    if (isUsableBinary(candidate)) {
       return { command: candidate, prefixArgs: [], label: candidate };
     }
   }
@@ -148,7 +205,7 @@ export async function defaultProbeMlxModels(
   signal?: AbortSignal,
 ): Promise<string[] | null> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 500);
+  const timeout = setTimeout(() => controller.abort(), 2000);
   timeout.unref?.();
   const onParent = () => controller.abort();
   signal?.addEventListener("abort", onParent, { once: true });
@@ -203,12 +260,26 @@ export class MlxManager {
 
   private child: ChildProcess | null = null;
   private stopping = false;
+  private startSeq = 0;
   private recentStderr: string[] = [];
   private startPromise: Promise<MlxServerStatus> | null = null;
   private startTargetKey: string | null = null;
   private current: MlxServerStatus;
 
-  constructor(options: MlxManagerOptions) {
+  constructor(options: {
+    dataDir: string;
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    findRuntime?: () => MlxLaunchCommand | null;
+    probeModels?: (baseUrl: string, signal?: AbortSignal) => Promise<string[] | null>;
+    spawnFn?: (
+      cmd: string,
+      args: string[],
+      opts: { cwd?: string; env?: NodeJS.ProcessEnv; stdio: ["ignore", "pipe", "pipe"] },
+    ) => ChildProcess;
+    readyTimeoutMs?: number;
+    pollIntervalMs?: number;
+  }) {
     this.dataDir = options.dataDir;
     this.cwd = options.cwd;
     this.env = options.env ?? process.env;
@@ -237,6 +308,7 @@ export class MlxManager {
       pid: null,
       runtime: null,
       logFile: this.logFile,
+      statusMessage: null,
       error: null,
     };
   }
@@ -281,10 +353,13 @@ export class MlxManager {
     if (this.current.managed && this.child && this.child.exitCode === null) {
       const loaded = await this.probeModels(this.current.baseUrl);
       if (loaded !== null) {
+        const ordered = this.current.model
+          ? [this.current.model, ...loaded.filter((m) => m !== this.current.model)]
+          : loaded;
         this.current = {
           ...this.current,
           state: "running",
-          loadedModels: loaded,
+          loadedModels: ordered,
           error: null,
         };
         return this.currentStatus();
@@ -374,15 +449,43 @@ export class MlxManager {
       return this.currentStatus();
     }
 
+    const seq = ++this.startSeq;
+    this.stopping = false;
+    this.current = {
+      state: "starting",
+      managed: true,
+      baseUrl,
+      port,
+      model,
+      loadedModels: [],
+      pid: null,
+      runtime: this.current.runtime,
+      logFile: this.logFile,
+      statusMessage: "Starting MLX server…",
+      error: null,
+    };
+
     const run = async (): Promise<MlxServerStatus> => {
-      if (this.current.managed && this.child && this.child.exitCode === null) {
-        if (this.current.port !== port || this.current.model !== model) {
-          await this.stop();
+      const prevChild = this.child;
+      if (prevChild && prevChild.exitCode === null) {
+        this.appendLog(
+          `\n[${new Date().toISOString()}] Switching MLX server to ${model} on port ${port}\n`,
+        );
+        await this.stopChild(prevChild);
+        if (this.child === prevChild) {
+          this.child = null;
         }
+      }
+
+      if (this.startSeq !== seq) {
+        throw new Error("MLX server start superseded.");
       }
 
       // Adopt any external server already listening on this port without spawning a duplicate.
       const existingModels = await this.probeModels(baseUrl);
+      if (this.startSeq !== seq) {
+        throw new Error("MLX server start superseded.");
+      }
       if (existingModels !== null) {
         this.current = {
           state: "running",
@@ -394,12 +497,16 @@ export class MlxManager {
           pid: null,
           runtime: this.findRuntime()?.label ?? null,
           logFile: this.logFile,
+          statusMessage: null,
           error: null,
         };
         return this.currentStatus();
       }
 
       const runtime = this.findRuntime();
+      if (this.startSeq !== seq) {
+        throw new Error("MLX server start superseded.");
+      }
       if (!runtime) {
         this.current = {
           state: "missing_runtime",
@@ -411,6 +518,7 @@ export class MlxManager {
           pid: null,
           runtime: null,
           logFile: this.logFile,
+          statusMessage: null,
           error: MLX_INSTALL_HINT,
         };
         throw new Error(
@@ -438,10 +546,13 @@ export class MlxManager {
       try {
         child = this.spawnFn(runtime.command, args, {
           cwd: this.cwd,
-          env: this.env,
+          env: { ...this.env, PYTHONUNBUFFERED: "1" },
           stdio: ["ignore", "pipe", "pipe"],
         });
       } catch (err) {
+        if (this.startSeq !== seq) {
+          throw new Error("MLX server start superseded.");
+        }
         const msg = err instanceof Error ? err.message : String(err);
         this.current = {
           state: "error",
@@ -453,9 +564,15 @@ export class MlxManager {
           pid: null,
           runtime: runtime.label,
           logFile: this.logFile,
+          statusMessage: null,
           error: `Failed to spawn MLX server: ${msg}`,
         };
         throw new Error(this.current.error!);
+      }
+
+      if (this.startSeq !== seq) {
+        await this.stopChild(child);
+        throw new Error("MLX server start superseded.");
       }
 
       this.child = child;
@@ -469,6 +586,7 @@ export class MlxManager {
         pid: child.pid ?? null,
         runtime: runtime.label,
         logFile: this.logFile,
+        statusMessage: "Loading model weights…",
         error: null,
       };
 
@@ -476,21 +594,49 @@ export class MlxManager {
       let exitError: string | null = null;
 
       child.stdout?.on("data", (chunk: Buffer | string) => {
-        this.appendLog(String(chunk));
+        const text = String(chunk);
+        this.appendLog(text);
+        const line = sanitizeStatusLine(text);
+        if (line && this.startSeq === seq && this.current.state === "starting") {
+          this.current = { ...this.current, statusMessage: line };
+        }
       });
       child.stderr?.on("data", (chunk: Buffer | string) => {
         const text = String(chunk);
         this.appendLog(text);
         this.recordStderr(text);
+        const line = sanitizeStatusLine(text);
+        if (line && this.startSeq === seq && this.current.state === "starting") {
+          this.current = { ...this.current, statusMessage: line };
+        }
       });
       child.once("error", (err) => {
         exited = true;
-        exitError = err.message;
+        exitError = `Failed to start MLX server: ${err.message}`;
+        if (this.child === child) {
+          this.child = null;
+        }
+        if (this.startSeq !== seq) {
+          return;
+        }
+        this.current = {
+          ...this.current,
+          state: "error",
+          managed: false,
+          loadedModels: [],
+          pid: null,
+          statusMessage: null,
+          error: exitError,
+        };
       });
       child.once("exit", (code, sig) => {
         exited = true;
         if (this.child === child) {
           this.child = null;
+        }
+        // Ignore exits from canceled/superseded generations so they can't clobber the active start.
+        if (this.startSeq !== seq) {
+          return;
         }
         if (this.stopping) {
           this.current = {
@@ -499,6 +645,7 @@ export class MlxManager {
             managed: false,
             loadedModels: [],
             pid: null,
+            statusMessage: null,
             error: null,
           };
           return;
@@ -513,12 +660,16 @@ export class MlxManager {
           managed: false,
           loadedModels: [],
           pid: null,
+          statusMessage: null,
           error: exitError,
         };
       });
 
       const deadline = Date.now() + this.readyTimeoutMs;
       while (Date.now() < deadline) {
+        if (this.startSeq !== seq) {
+          throw new Error("MLX server start superseded.");
+        }
         if (this.stopping) {
           throw new Error("MLX server start canceled.");
         }
@@ -529,17 +680,25 @@ export class MlxManager {
           throw new Error(exitError ?? "MLX server exited before becoming ready.");
         }
         const loaded = await this.probeModels(baseUrl, opts.signal);
+        if (this.startSeq !== seq) {
+          throw new Error("MLX server start superseded.");
+        }
         if (loaded !== null) {
+          const ordered =
+            loaded.length > 0
+              ? [model, ...loaded.filter((m) => m !== model)]
+              : [model];
           this.current = {
             state: "running",
             managed: true,
             baseUrl,
             port,
             model,
-            loadedModels: loaded.length > 0 ? loaded : [model],
+            loadedModels: ordered,
             pid: child.pid ?? null,
             runtime: runtime.label,
             logFile: this.logFile,
+            statusMessage: null,
             error: null,
           };
           return this.currentStatus();
@@ -547,13 +706,21 @@ export class MlxManager {
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       }
 
-      await this.stop();
+      if (this.startSeq !== seq) {
+        throw new Error("MLX server start superseded.");
+      }
+
+      await this.stopChild(child);
+      if (this.child === child) {
+        this.child = null;
+      }
       const timeoutMsg = `MLX server did not become ready within ${Math.round(this.readyTimeoutMs / 1000)}s. See ${this.logFile}`;
       this.current = {
         ...this.current,
         state: "error",
         managed: false,
         pid: null,
+        statusMessage: null,
         error: timeoutMsg,
       };
       throw new Error(timeoutMsg);
@@ -571,37 +738,25 @@ export class MlxManager {
   }
 
   triggerBackgroundStart(opts: { baseUrl: string; model: string }): void {
-    if (this.current.state === "starting") return;
+    const baseUrl = (opts.baseUrl || DEFAULT_MLX_BASE_URL).trim().replace(/\/+$/, "");
+    const model = opts.model.trim();
+    const { port } = parseLoopbackPort(baseUrl);
+    const targetKey = `${port}:${model}`;
+    if (this.current.state === "starting" && this.startTargetKey === targetKey) {
+      return;
+    }
     if (
       this.current.state === "running" &&
-      this.current.model === opts.model.trim() &&
-      this.current.baseUrl === opts.baseUrl.trim().replace(/\/+$/, "")
+      this.current.model === model &&
+      this.current.baseUrl === baseUrl
     ) {
       return;
     }
-    void this.ensureStarted(opts).catch(() => {});
+    void this.ensureStarted({ baseUrl, model }).catch(() => {});
   }
 
-  async stop(): Promise<MlxServerStatus> {
-    this.stopping = true;
-    const child = this.child;
-    if (!child || !this.current.managed) {
-      this.child = null;
-      if (!this.current.managed && this.current.state === "running") {
-        // Never kill an external shared server.
-        return this.currentStatus();
-      }
-      this.current = {
-        ...this.current,
-        state: "stopped",
-        managed: false,
-        loadedModels: [],
-        pid: null,
-        error: null,
-      };
-      return this.currentStatus();
-    }
-
+  private async stopChild(child: ChildProcess | null): Promise<void> {
+    if (!child || child.exitCode !== null) return;
     await new Promise<void>((resolve) => {
       let finished = false;
       const done = () => {
@@ -630,14 +785,42 @@ export class MlxManager {
         done();
       }
     });
+  }
 
-    this.child = null;
+  async stop(): Promise<MlxServerStatus> {
+    this.startSeq += 1;
+    this.stopping = true;
+    const child = this.child;
+    if (!child || !this.current.managed) {
+      this.child = null;
+      if (!this.current.managed && this.current.state === "running") {
+        // Never kill an external shared server.
+        return this.currentStatus();
+      }
+      this.current = {
+        ...this.current,
+        state: "stopped",
+        managed: false,
+        loadedModels: [],
+        pid: null,
+        statusMessage: null,
+        error: null,
+      };
+      return this.currentStatus();
+    }
+
+    await this.stopChild(child);
+
+    if (this.child === child) {
+      this.child = null;
+    }
     this.current = {
       ...this.current,
       state: "stopped",
       managed: false,
       loadedModels: [],
       pid: null,
+      statusMessage: null,
       error: null,
     };
     return this.currentStatus();

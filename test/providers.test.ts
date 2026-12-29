@@ -17,7 +17,7 @@ import { AnvilCredentialStore } from "../daemon/credentials.ts";
 import { prepareDraftImage } from "../daemon/images.ts";
 import { completeProviderText } from "../daemon/llm.ts";
 import type { McpClientManager } from "../daemon/mcp-client.ts";
-import { createAnvilModels, resolvePiModel } from "../daemon/pi-models.ts";
+import { createAnvilModels, isMlxBaseModel, resolvePiModel } from "../daemon/pi-models.ts";
 import { AnvilProviders, NO_SIGN_IN } from "../daemon/providers.ts";
 import { createMemorySecrets } from "../daemon/secrets.ts";
 
@@ -206,6 +206,25 @@ describe("AnvilProviders & pi-ai catalog", () => {
 
       expect(ids).not.toContain("mlx-community/Qwen3-1.7B-4bit");
       expect(ids).not.toContain("mlx-community/Qwen3-4B-4bit");
+
+      expect(
+        catalog.find((m) => m.id === "mlx-community/Qwen3-0.6B-4bit")?.reasoning,
+      ).toBe(true);
+      expect(
+        catalog.find((m) => m.id === "mlx-community/gemma-4-e2b-it-OptiQ-4bit")
+          ?.reasoning,
+      ).toBe(true);
+      expect(
+        catalog.find((m) => m.id === "mlx-community/Qwen2.5-0.5B-Instruct-4bit")
+          ?.reasoning,
+      ).toBe(false);
+
+      expect(isMlxBaseModel("mlx-community/gemma-4-e2b-8bit")).toBe(true);
+      expect(isMlxBaseModel("mlx-community/LFM2.5-1.2B-Base-bf16")).toBe(true);
+      expect(isMlxBaseModel("mlx-community/Qwen3-0.6B-Base-4bit")).toBe(true);
+      expect(isMlxBaseModel("mlx-community/gemma-4-e2b-it-OptiQ-4bit")).toBe(false);
+      expect(isMlxBaseModel("mlx-community/Qwen2.5-1.5B-Instruct-4bit")).toBe(false);
+      expect(isMlxBaseModel("mlx-community/Qwen3-0.6B-4bit")).toBe(false);
 
       const idxOf = (id: string) => ids.indexOf(id);
       expect(idxOf("mlx-community/gemma-3-270m-it-4bit")).toBeLessThan(

@@ -79,7 +79,7 @@ export const CURATED_MLX_MODEL_SPECS: CuratedMlxModelSpec[] = [
   },
   {
     id: "mlx-community/gemma-4-e2b-8bit",
-    name: "Gemma 4 E2B Base (8-bit · ~4.9 GB · Tab)",
+    name: "Gemma 4 E2B Base (8-bit · ~4.9 GB · Tab Recommended)",
     contextWindow: 131_072,
   },
   {
@@ -176,6 +176,20 @@ function makeOpenAICompatModel(
   };
 }
 
+export function isMlxBaseModel(id: string): boolean {
+  const trimmed = id.trim();
+  if (!trimmed) return false;
+  if (/(?:^|[-_/])(it|instruct|chat)(?:$|[-_/])/i.test(trimmed)) return false;
+  if (/(?:^|[-_/])base(?:$|[-_/])/i.test(trimmed)) return true;
+  if (/gemma-[234]\b/i.test(trimmed)) return true;
+  if (/(?:qwen2\.5|llama-3)/i.test(trimmed)) return true;
+  return false;
+}
+
+function isMlxThinkingModel(id: string): boolean {
+  return /qwen3(?:\.5)?|gemma-4.*-it|deepseek-r1|qwq/i.test(id);
+}
+
 function makeMlxModel(
   baseUrl: string,
   id: string,
@@ -188,10 +202,26 @@ function makeMlxModel(
       ? `${baseName.slice(0, -1)} · cached)`
       : `${baseName} (cached)`
     : baseName;
+  const thinking = isMlxThinkingModel(id);
   return {
     ...makeOpenAICompatModel("mlx-local", baseUrl, id),
     name,
+    reasoning: thinking,
     contextWindow: spec?.contextWindow ?? 32_768,
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      supportsReasoningEffort: false,
+      maxTokensField: "max_tokens",
+      ...(thinking
+        ? {
+            thinkingFormat: "chat-template" as const,
+            chatTemplateKwargs: {
+              enable_thinking: { $var: "thinking.enabled" as const },
+            },
+          }
+        : {}),
+    },
   };
 }
 
@@ -369,6 +399,10 @@ export function resolvePiModel(
 
   const exact = models.getModel(targetProvider, modelId);
   if (exact) return exact;
+
+  if (targetProvider === "mlx-local") {
+    return makeMlxModel(provider.baseUrl ?? DEFAULT_MLX_BASE_URL, modelId, false);
+  }
 
   const fallbackTemplate = provider.getModels()[0];
   if (fallbackTemplate) {

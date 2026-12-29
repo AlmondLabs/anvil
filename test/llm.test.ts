@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 import {
   completeProviderText,
+  completeRawCompletion,
   hasSlotCredentials,
   resolveModelSlot,
   streamProviderText,
@@ -172,14 +173,23 @@ describe("daemon/llm", () => {
       expect(geminiUrl).toContain("streamGenerateContent?alt=sse");
       expect(gem).toEqual({ text: "sharp draft.", cachedInputTokens: 32 });
 
-      // Non-streaming JSON fallback
-      globalThis.fetch = (async () =>
-        new Response(
+      // Non-streaming JSON fallback + MLX thinking disabled + stop sequences forwarded
+      let capturedMlxBody: {
+        chat_template_kwargs?: { enable_thinking?: boolean };
+        stop?: string[];
+      } | null = null;
+      globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+        capturedMlxBody = JSON.parse(String(init?.body ?? "{}")) as {
+          chat_template_kwargs?: { enable_thinking?: boolean };
+          stop?: string[];
+        };
+        return new Response(
           JSON.stringify({
             choices: [{ message: { content: "json fallback" } }],
           }),
           { status: 200, headers: { "content-type": "application/json" } },
-        )) as unknown as typeof fetch;
+        );
+      }) as unknown as typeof fetch;
 
       const fallback = await completeProviderText(
         {
@@ -187,15 +197,105 @@ describe("daemon/llm", () => {
           model: "qwen",
           baseUrl: "http://127.0.0.1:8080/v1",
           apiKey: "",
+          thinkingLevel: "off",
         },
         {
           systemBlocks: [],
           user: "u",
           maxTokens: 32,
           temperature: 0.2,
+          stopSequences: ["\n\n"],
         },
       );
       expect(fallback.text).toBe("json fallback");
+      expect(capturedMlxBody!.chat_template_kwargs).toEqual({
+        enable_thinking: false,
+      });
+      expect(capturedMlxBody!.stop).toEqual(["\n\n"]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("streams and falls back cleanly on /v1/completions for Base models", async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      let seenUrl = "";
+      let seenBody: {
+        prompt?: string;
+        stop?: string[];
+        stream_options?: { include_usage?: boolean };
+      } | null = null;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        seenUrl = String(input);
+        seenBody = JSON.parse(String(init?.body ?? "{}")) as {
+          prompt?: string;
+          stop?: string[];
+          stream_options?: { include_usage?: boolean };
+        };
+        return sseResponse([
+          JSON.stringify({ choices: [{ text: " crisp" }] }),
+          JSON.stringify({
+            choices: [{ text: " prose." }],
+            usage: {
+              prompt_tokens: 120,
+              completion_tokens: 2,
+              prompt_tokens_details: { cached_tokens: 96 },
+            },
+          }),
+          "[DONE]",
+        ]);
+      }) as unknown as typeof fetch;
+
+      const sseRes = await completeRawCompletion(
+        {
+          provider: "mlx-local",
+          model: "mlx-community/gemma-4-e2b-8bit",
+          baseUrl: "http://127.0.0.1:42425/v1",
+          apiKey: "",
+        },
+        {
+          prompt: "### Draft\nWriting needs",
+          maxTokens: 32,
+          temperature: 0.2,
+          stopSequences: ["\n"],
+        },
+      );
+      expect(seenUrl).toBe("http://127.0.0.1:42425/v1/completions");
+      expect(seenBody!.prompt).toBe("### Draft\nWriting needs");
+      expect(seenBody!.stop).toEqual(["\n"]);
+      expect(seenBody!.stream_options).toEqual({ include_usage: true });
+      expect(sseRes).toEqual({
+        text: " crisp prose.",
+        cachedInputTokens: 96,
+        inputTokens: 120,
+        outputTokens: 2,
+        costUsd: undefined,
+      });
+
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ text: " json raw" }],
+            usage: { prompt_tokens_details: { cached_tokens: 10 } },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )) as unknown as typeof fetch;
+      const jsonRes = await completeRawCompletion(
+        {
+          provider: "mlx-local",
+          model: "mlx-community/gemma-4-e2b-8bit",
+          baseUrl: "http://127.0.0.1:42425/v1",
+          apiKey: "",
+        },
+        {
+          prompt: "### Draft\nHello",
+          maxTokens: 16,
+          temperature: 0.2,
+        },
+      );
+      expect(jsonRes.text).toBe(" json raw");
+      expect(jsonRes.cachedInputTokens).toBe(10);
     } finally {
       globalThis.fetch = origFetch;
     }

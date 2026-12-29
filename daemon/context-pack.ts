@@ -148,7 +148,7 @@ export function upsertPinnedSection(
   ].join("\n");
 
   const pattern = new RegExp(
-    `<!-- (?:anvil|quill):source id="${escapeRegExp(sourceId)}" start -->[\\s\\S]*?<!-- (?:anvil|quill):source id="${escapeRegExp(sourceId)}" end -->`,
+    `<!-- anvil:source id="${escapeRegExp(sourceId)}" start -->[\\s\\S]*?<!-- anvil:source id="${escapeRegExp(sourceId)}" end -->`,
     "m",
   );
   if (pattern.test(existingPack)) {
@@ -163,7 +163,7 @@ export function removePinnedSection(
   sourceId: string,
 ): string {
   const pattern = new RegExp(
-    `\\n*<!-- (?:anvil|quill):source id="${escapeRegExp(sourceId)}" start -->[\\s\\S]*?<!-- (?:anvil|quill):source id="${escapeRegExp(sourceId)}" end -->\\n*`,
+    `\\n*<!-- anvil:source id="${escapeRegExp(sourceId)}" start -->[\\s\\S]*?<!-- anvil:source id="${escapeRegExp(sourceId)}" end -->\\n*`,
     "m",
   );
   if (!pattern.test(existingPack)) return existingPack;
@@ -188,7 +188,7 @@ export function upsertProjectResearchDigest(
     DIGEST_END,
   ].join("\n");
   const pattern = new RegExp(
-    `<!-- (?:anvil|quill):project-research start -->[\\s\\S]*?<!-- (?:anvil|quill):project-research end -->`,
+    `<!-- anvil:project-research start -->[\\s\\S]*?<!-- anvil:project-research end -->`,
     "m",
   );
   if (pattern.test(existingPack)) {

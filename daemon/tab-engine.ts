@@ -7,16 +7,26 @@ import type {
 } from "../shared/types.ts";
 import {
   completeProviderText,
+  completeRawCompletion,
   hasSlotCredentialsAsync,
   resolveModelSlot,
   streamProviderText,
+  streamRawCompletion,
   type LlmSystemBlock,
 } from "./llm.ts";
+import { isMlxBaseModel } from "./pi-models.ts";
 
 export interface BuiltTabPrompt {
   staticPrefix: string;
   documentSkeleton: string;
   dynamicTail: string;
+  voiceProfile: VoiceProfile;
+}
+
+export interface BuiltBaseTabPrompt {
+  prompt: string;
+  strippedTrailingSpace: boolean;
+  sameLineSuffix: string;
   voiceProfile: VoiceProfile;
 }
 
@@ -161,12 +171,98 @@ function trimToCleanBoundary(words: string[], maxWords: number): string {
   return slice.join(" ");
 }
 
+function stripSuffixOverlap(text: string, suffix: string): string {
+  const maxCheck = Math.min(60, text.length, suffix.length);
+  for (let len = maxCheck; len >= 4; len -= 1) {
+    if (text.endsWith(suffix.slice(0, len))) {
+      return text.slice(0, -len);
+    }
+  }
+  return text;
+}
+
+export function buildBaseTabPrompt(
+  req: TabCompletionRequest,
+  settings: WorkspaceSettings,
+): BuiltBaseTabPrompt {
+  const voiceProfile = settings.voiceProfiles[req.postType];
+  const sepIdx = req.suffix.indexOf("\n\n");
+  const sameLineSuffix = sepIdx === -1 ? req.suffix : req.suffix.slice(0, sepIdx);
+  const laterSections =
+    sepIdx === -1 ? "" : req.suffix.slice(sepIdx + 2).trim().slice(0, 4000);
+
+  const strippedTrailingSpace = /[ ]+$/.test(req.prefix);
+  const prefixForPrompt = strippedTrailingSpace
+    ? req.prefix.replace(/[ ]+$/, "")
+    : req.prefix;
+
+  const sections: string[] = [];
+  if (voiceProfile.excerpts.trim().length > 0) {
+    sections.push(`### Style Reference\n${voiceProfile.excerpts.trim()}`);
+  }
+  if (req.projectContextPack && req.projectContextPack.trim().length > 0) {
+    sections.push(
+      `### Project Research (${req.projectName?.trim() || "Project"})\n${req.projectContextPack.trim()}`,
+    );
+  }
+  if (req.contextPack.trim().length > 0) {
+    sections.push(`### Research Notes\n${req.contextPack.trim()}`);
+  }
+  if (laterSections.length > 0) {
+    sections.push(`### Later Sections\n${laterSections}`);
+  }
+  sections.push(`### Draft\n${prefixForPrompt}`);
+
+  return {
+    prompt: sections.join("\n\n"),
+    strippedTrailingSpace,
+    sameLineSuffix,
+    voiceProfile,
+  };
+}
+
+export function cleanBaseCompletion(
+  raw: string,
+  strippedTrailingSpace: boolean,
+  sameLineSuffix: string,
+  maxWords: number,
+): string {
+  let text = raw.replace(/\r/g, "");
+  const nlIdx = text.indexOf("\n");
+  if (nlIdx !== -1) text = text.slice(0, nlIdx);
+
+  if (strippedTrailingSpace) {
+    text = text.replace(/^[ ]+/, "");
+  }
+
+  if (sameLineSuffix.trim().length > 0) {
+    text = stripSuffixOverlap(text, sameLineSuffix);
+    if (
+      /^([,;:.!?)]|\s*[a-z])/.test(sameLineSuffix) &&
+      text.trimEnd().endsWith(".")
+    ) {
+      text = text.trimEnd().slice(0, -1);
+    }
+  }
+
+  const trimmedLeading = text.match(/^\s*/)?.[0] ?? "";
+  const body = text.slice(trimmedLeading.length).trimEnd();
+  if (!body) return "";
+  const words = body.split(/\s+/);
+  const cappedBody =
+    words.length > maxWords ? trimToCleanBoundary(words, maxWords) : body;
+  return (strippedTrailingSpace ? "" : trimmedLeading) + cappedBody;
+}
+
 export function cleanCompletion(
   raw: string,
   prefix: string,
   maxWords: number,
 ): string {
   let text = raw.replace(/\r/g, "");
+
+  // Strip leaked reasoning blocks so thinking tags never enter Ghost Text
+  text = text.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "");
 
   // Strip accidental code fences or cursor markers
   text = text.replace(/^```[\w-]*\n?/, "").replace(/\n?```$/, "");
@@ -246,6 +342,35 @@ export async function completeTab(
     };
   }
 
+  const useBaseMode = cfg.provider === "mlx-local" && isMlxBaseModel(cfg.model);
+  if (useBaseMode) {
+    const built = buildBaseTabPrompt(req, settings);
+    const maxTokens = Math.max(
+      24,
+      Math.min(96, built.voiceProfile.maxCompletionWords * 3),
+    );
+    const result = await completeRawCompletion(cfg, {
+      prompt: built.prompt,
+      maxTokens,
+      temperature: 0.2,
+      stopSequences: ["\n"],
+      signal,
+    });
+    const suggestion = cleanBaseCompletion(
+      result.text,
+      built.strippedTrailingSpace,
+      built.sameLineSuffix,
+      built.voiceProfile.maxCompletionWords,
+    );
+    return {
+      suggestion,
+      provider: cfg.provider,
+      model: cfg.model,
+      latencyMs: Math.round(performance.now() - start),
+      cachedInputTokens: result.cachedInputTokens,
+    };
+  }
+
   const { staticPrefix, documentSkeleton, dynamicTail, voiceProfile } =
     buildTabPrompt(req, settings);
   const maxTokens = Math.max(24, Math.min(96, voiceProfile.maxCompletionWords * 3));
@@ -303,6 +428,83 @@ export async function streamTabCompletion(
       model: cfg.model,
       latencyMs: Math.round(performance.now() - start),
       skippedReason: "no_api_key",
+    };
+  }
+
+  const useBaseMode = cfg.provider === "mlx-local" && isMlxBaseModel(cfg.model);
+  if (useBaseMode) {
+    const built = buildBaseTabPrompt(req, settings);
+    const maxTokens = Math.max(
+      24,
+      Math.min(96, built.voiceProfile.maxCompletionWords * 3),
+    );
+    const innerController = new AbortController();
+    const onUpstreamAbort = () => innerController.abort();
+    if (signal) {
+      if (signal.aborted) innerController.abort();
+      else signal.addEventListener("abort", onUpstreamAbort, { once: true });
+    }
+
+    let raw = "";
+    let cachedInputTokens: number | undefined;
+    let lastEmitted = "";
+    let stoppedEarly = false;
+
+    try {
+      for await (const ev of streamRawCompletion(cfg, {
+        prompt: built.prompt,
+        maxTokens,
+        temperature: 0.2,
+        stopSequences: ["\n"],
+        signal: innerController.signal,
+      })) {
+        if (ev.type === "usage") {
+          if (ev.cachedInputTokens !== undefined) {
+            cachedInputTokens = ev.cachedInputTokens;
+          }
+          continue;
+        }
+        raw += ev.text;
+        const cleaned = cleanBaseCompletion(
+          raw,
+          built.strippedTrailingSpace,
+          built.sameLineSuffix,
+          built.voiceProfile.maxCompletionWords,
+        );
+        if (cleaned && cleaned !== lastEmitted) {
+          lastEmitted = cleaned;
+          onDelta(cleaned);
+        }
+
+        const wordCount = cleaned.trim().split(/\s+/).filter(Boolean).length;
+        if (
+          raw.includes("\n") ||
+          wordCount > built.voiceProfile.maxCompletionWords + 2
+        ) {
+          stoppedEarly = true;
+          innerController.abort();
+          break;
+        }
+      }
+    } catch (err) {
+      if (!stoppedEarly) throw err;
+    } finally {
+      signal?.removeEventListener("abort", onUpstreamAbort);
+    }
+
+    const suggestion = cleanBaseCompletion(
+      raw,
+      built.strippedTrailingSpace,
+      built.sameLineSuffix,
+      built.voiceProfile.maxCompletionWords,
+    );
+
+    return {
+      suggestion,
+      provider: cfg.provider,
+      model: cfg.model,
+      latencyMs: Math.round(performance.now() - start),
+      cachedInputTokens,
     };
   }
 

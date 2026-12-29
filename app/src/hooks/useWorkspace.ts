@@ -56,6 +56,7 @@ import type {
   McpServerStatus,
   MlxServerStatus,
   ModelSlot,
+  ModelSlotRole,
   PostBundle,
   PostMeta,
   PostType,
@@ -227,20 +228,35 @@ export function useWorkspace() {
     async (opts?: { model?: string; baseUrl?: string }) => {
       try {
         setMlxStatus((prev) =>
-          prev ? { ...prev, state: "starting", error: null } : prev,
+          prev
+            ? {
+                ...prev,
+                state: "starting",
+                model: opts?.model ?? prev.model,
+                baseUrl: opts?.baseUrl ?? prev.baseUrl,
+                loadedModels: [],
+                statusMessage: "Starting MLX server…",
+                error: null,
+              }
+            : prev,
         );
         const res = await apiStartMlxServer(opts);
         setMlxStatus(res.status);
         setCatalogModels(res.models);
         void refreshProviderCatalog();
-        showToast(
-          res.status.managed
-            ? "MLX server started"
-            : "Connected to existing MLX server",
-        );
+        if (res.status.state === "running") {
+          showToast(
+            res.status.managed
+              ? "MLX server ready"
+              : "Connected to existing MLX server",
+          );
+        }
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
         void refreshMlxStatus();
-        reportError("Could not start MLX server", err);
+        if (!/canceled|superseded/i.test(msg)) {
+          reportError("Could not start MLX server", err);
+        }
       }
     },
     [refreshMlxStatus, refreshProviderCatalog, showToast, reportError],
@@ -1014,6 +1030,33 @@ export function useWorkspace() {
     }
   };
 
+  const handleUpdateModelSlot = useCallback(
+    async (role: ModelSlotRole, nextSlot: ModelSlot) => {
+      const patch: Partial<WorkspaceSettings> =
+        role === "inline"
+          ? { inlineModel: nextSlot, activeProvider: nextSlot.provider }
+          : { editorialModel: nextSlot };
+      setSettings((prev) => ({ ...prev, ...patch }));
+      try {
+        const saved = await apiSaveSettings(patch);
+        setSettings(saved.settings);
+        setSecretStatus(saved.secretStatus);
+        void refreshMlxStatus();
+        void refreshProviderCatalog();
+        void refreshChatUsage(activePost?.meta.id);
+      } catch (err) {
+        reportError("Could not switch model", err);
+      }
+    },
+    [
+      activePost?.meta.id,
+      refreshChatUsage,
+      refreshMlxStatus,
+      refreshProviderCatalog,
+      reportError,
+    ],
+  );
+
   const handleSaveSettings = async (
     next: WorkspaceSettings,
     clearSecrets?: ClearSecretsInput,
@@ -1099,5 +1142,6 @@ export function useWorkspace() {
     handleResolveChatToolCall,
     handleApplyResearchUpdate,
     handleSaveSettings,
+    handleUpdateModelSlot,
   };
 }

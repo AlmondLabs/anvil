@@ -745,6 +745,7 @@ export function App() {
           mlxStatus={ws.mlxStatus}
           initialSection={settingsSection}
           onSave={ws.handleSaveSettings}
+          onUpdateModelSlot={ws.handleUpdateModelSlot}
           onProvidersChanged={ws.handleProvidersChanged}
           onRefreshCatalog={ws.refreshProviderCatalog}
           onRefreshMlx={ws.refreshMlxStatus}

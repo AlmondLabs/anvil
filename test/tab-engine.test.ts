@@ -8,7 +8,9 @@ import {
 } from "@earendil-works/pi-ai";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 import {
+  buildBaseTabPrompt,
   buildTabPrompt,
+  cleanBaseCompletion,
   cleanCompletion,
   completeTab,
   shouldSkipCompletion,
@@ -108,6 +110,103 @@ describe("tab-engine", () => {
       cleanCompletion("one two three four. five six", "start ", 5),
     ).toBe("one two three four.");
     expect(cleanCompletion("<|cursor|>next.", "start ", 10)).toBe("next.");
+    expect(
+      cleanCompletion("<think>internal reasoning</think>precision.", "clarity and ", 10),
+    ).toBe("precision.");
+    expect(
+      cleanCompletion("<think>cut off before closing", "clarity and ", 10),
+    ).toBe("");
+  });
+
+  it("builds pure-append Base prompts with Later Sections above Draft and cleans trailing spaces/suffix overlaps", () => {
+    const req1 = makeRequest({
+      prefix: "High-craft writing stays ",
+      suffix: "\n\n## Conclusion\n\nKeep the voice yours.",
+    });
+    const req2 = makeRequest({
+      prefix: "High-craft writing stays sharp and ",
+      suffix: "\n\n## Conclusion\n\nKeep the voice yours.",
+    });
+    const b1 = buildBaseTabPrompt(req1, DEFAULT_SETTINGS);
+    const b2 = buildBaseTabPrompt(req2, DEFAULT_SETTINGS);
+
+    expect(b1.strippedTrailingSpace).toBe(true);
+    expect(b1.prompt.endsWith("stays")).toBe(true);
+    expect(b1.prompt.indexOf("### Later Sections")).toBeLessThan(
+      b1.prompt.indexOf("### Draft"),
+    );
+    expect(b2.prompt.startsWith(b1.prompt)).toBe(true);
+
+    expect(cleanBaseCompletion(" sharp.\nNext line", true, "", 10)).toBe("sharp.");
+    expect(cleanBaseCompletion(" sharp.", false, "", 10)).toBe(" sharp.");
+    expect(
+      cleanBaseCompletion("pacing, which is why", true, ", which is why writers stop.", 10),
+    ).toBe("pacing");
+    expect(
+      cleanBaseCompletion("pacing.", true, ", which is why writers stop.", 10),
+    ).toBe("pacing");
+  });
+
+  it("routes mlx-local Base models through /v1/completions with trailing-space stripping", async () => {
+    const origFetch = globalThis.fetch;
+    let seenUrl = "";
+    let seenBody: { prompt?: string; stop?: string[] } | null = null;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(input);
+      seenBody = JSON.parse(String(init?.body ?? "{}")) as {
+        prompt?: string;
+        stop?: string[];
+      };
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ text: " human" }] })}\n\n`,
+            ),
+          );
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                choices: [{ text: " and sharp.\nignored" }],
+                usage: { prompt_tokens_details: { cached_tokens: 42 } },
+              })}\n\n`,
+            ),
+          );
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as unknown as typeof fetch;
+
+    try {
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        inlineModel: {
+          provider: "mlx-local" as const,
+          model: "mlx-community/gemma-4-e2b-8bit",
+          thinkingLevel: "off" as const,
+        },
+      };
+      const deltas: string[] = [];
+      const res = await streamTabCompletion(
+        makeRequest({ prefix: "High-craft writing stays ", suffix: "" }),
+        settings,
+        (d) => deltas.push(d),
+      );
+      expect(seenUrl).toBe("http://127.0.0.1:42425/v1/completions");
+      expect(seenBody!.prompt!.endsWith("stays")).toBe(true);
+      expect(seenBody!.stop).toEqual(["\n"]);
+      expect(res.suggestion).toBe("human and sharp.");
+      expect(res.cachedInputTokens).toBe(42);
+      expect(deltas.at(-1)).toBe("human and sharp.");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it("returns no_api_key cleanly for unconfigured hosted providers", async () => {

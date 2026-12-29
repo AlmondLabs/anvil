@@ -88,7 +88,7 @@ export function parseChatProposals(raw: string): {
   const proposedResearchUpdates: ProposedResearchUpdate[] = [];
 
   let content = raw.replace(
-    /```(?:anvil|quill)-edit\s*([\s\S]*?)\s*```/gi,
+    /```anvil-edit\s*([\s\S]*?)\s*```/gi,
     (_match, jsonBody: string) => {
       try {
         const parsed = JSON.parse(jsonBody.trim()) as {
@@ -117,7 +117,7 @@ export function parseChatProposals(raw: string): {
   );
 
   content = content.replace(
-    /```(?:anvil|quill)-research\s*([\s\S]*?)\s*```/gi,
+    /```anvil-research\s*([\s\S]*?)\s*```/gi,
     (_match, jsonBody: string) => {
       try {
         const parsed = JSON.parse(jsonBody.trim()) as {

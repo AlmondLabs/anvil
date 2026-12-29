@@ -88,6 +88,7 @@ export interface MlxServerStatus {
   pid: number | null;
   runtime: string | null;
   logFile: string;
+  statusMessage?: string | null;
   error: string | null;
 }
 
