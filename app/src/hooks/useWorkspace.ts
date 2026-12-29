@@ -42,6 +42,7 @@ import {
   apiUnpinProjectMcpSource,
   apiUpdateChatProposalStatus,
   apiUpdateProject,
+  apiVerifyProvider,
 } from "../api.ts";
 import type { WorkspaceView } from "../components/LeftBinder.tsx";
 import { EntitySaveQueue } from "../saveQueue.ts";
@@ -107,6 +108,7 @@ export function useWorkspace() {
   const [providers, setProviders] = useState<ConnectProviderInfo[]>([]);
   const [catalogModels, setCatalogModels] = useState<CatalogModelInfo[]>([]);
   const [mlxStatus, setMlxStatus] = useState<MlxServerStatus | null>(null);
+  const prevMlxStateRef = useRef<MlxServerStatus["state"] | null>(null);
   const [chatUsage, setChatUsage] = useState<ChatUsageInfo | null>(null);
   const [mcpStatuses, setMcpStatuses] = useState<McpServerStatus[]>([]);
   const [staleStatus, setStaleStatus] = useState<ContextPackStaleStatus | null>(null);
@@ -223,6 +225,28 @@ export function useWorkspace() {
       // Non-fatal; catalog stays as last loaded.
     }
   }, [refreshMlxStatus]);
+
+  // Poll MLX status globally while starting/downloading so TopBar & Settings stay live.
+  useEffect(() => {
+    if (mlxStatus?.state !== "starting") return;
+    const timer = setInterval(() => {
+      void refreshMlxStatus();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [mlxStatus?.state, refreshMlxStatus]);
+
+  // Refresh catalog and notify once when a background MLX start finishes or errors.
+  useEffect(() => {
+    const prev = prevMlxStateRef.current;
+    const cur = mlxStatus?.state ?? null;
+    prevMlxStateRef.current = cur;
+    if (prev === "starting" && cur === "running") {
+      void refreshProviderCatalog();
+      showToast("Local MLX model ready");
+    } else if (prev === "starting" && cur === "error") {
+      void refreshProviderCatalog();
+    }
+  }, [mlxStatus?.state, refreshProviderCatalog, showToast]);
 
   const handleStartMlx = useCallback(
     async (opts?: { model?: string; baseUrl?: string }) => {
@@ -1075,6 +1099,60 @@ export function useWorkspace() {
     }
   };
 
+  const inlineProviderRef = useRef(settings.inlineModel.provider);
+  inlineProviderRef.current = settings.inlineModel.provider;
+
+  const handleTabError = useCallback((message: string) => {
+    const rawId = inlineProviderRef.current;
+    const normalized = rawId === "gemini" ? "google" : rawId;
+    setProviders((prev) => {
+      let changed = false;
+      const next = prev.map((p) => {
+        if (p.id !== rawId && p.id !== normalized) return p;
+        if (p.lastError?.message === message && p.lastError?.source === "tab") {
+          return p;
+        }
+        changed = true;
+        return {
+          ...p,
+          lastError: {
+            message,
+            source: "tab" as const,
+            at: new Date().toISOString(),
+          },
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleTabSuccess = useCallback(() => {
+    const rawId = inlineProviderRef.current;
+    const normalized = rawId === "gemini" ? "google" : rawId;
+    setProviders((prev) => {
+      let changed = false;
+      const next = prev.map((p) => {
+        if (p.id !== rawId && p.id !== normalized) return p;
+        if (!p.lastError) return p;
+        changed = true;
+        return { ...p, lastError: null };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleVerifyProvider = useCallback(
+    async (providerId: string, modelId?: string) => {
+      const res = await apiVerifyProvider(
+        providerId,
+        modelId ? { model: modelId } : undefined,
+      );
+      setProviders(res.providers);
+      return { ok: res.ok, error: res.error };
+    },
+    [],
+  );
+
   return {
     projects,
     projectBundles,
@@ -1106,6 +1184,9 @@ export function useWorkspace() {
     handleStartMlx,
     handleStopMlx,
     handleProvidersChanged,
+    handleTabError,
+    handleTabSuccess,
+    handleVerifyProvider,
     handleSelectEditorialModel,
     handleCompactChat,
     handleResetChat,

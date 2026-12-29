@@ -489,6 +489,169 @@ describe("MlxManager", () => {
     await mgr.stop();
   });
 
+  it("stays in downloading phase while weights are incomplete, then loading until probeReady succeeds", async () => {
+    let isComplete = false;
+    let downloadedBytes = 250_000_000;
+    let spawned = false;
+    let ready = false;
+    let probeReadyCalls = 0;
+
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 2000,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      // /v1/models responds 200 immediately after spawn even while weights are still downloading.
+      probeModels: async () =>
+        spawned ? ["mlx-community/gemma-3-1b-it-4bit"] : null,
+      inspectModel: () => ({
+        status: isComplete ? "available" : "partial",
+        isComplete,
+        snapshotDir: isComplete ? "/fake/snap" : null,
+        completedWeightBytes: isComplete ? 600_000_000 : 0,
+        downloadedBytes: isComplete ? 600_000_000 : downloadedBytes,
+        totalBytes: 600_000_000,
+        completedWeightFiles: isComplete ? 1 : 0,
+        expectedWeightFiles: 1,
+      }),
+      probeReady: async () => {
+        probeReadyCalls += 1;
+        return ready;
+      },
+      spawnFn: () => {
+        spawned = true;
+        return new FakeChild(8000) as unknown as ChildProcess;
+      },
+    });
+
+    const startPromise = mgr.ensureStarted({
+      baseUrl: "http://127.0.0.1:42499/v1",
+      model: "mlx-community/gemma-3-1b-it-4bit",
+    });
+
+    await new Promise((r) => setTimeout(r, 35));
+    const dlStatus = await mgr.status("http://127.0.0.1:42499/v1");
+    expect(dlStatus.state).toBe("starting");
+    expect(dlStatus.phase).toBe("downloading");
+    expect(dlStatus.download?.downloadedBytes).toBe(250_000_000);
+    expect(dlStatus.download?.totalBytes).toBe(600_000_000);
+    expect(dlStatus.download?.percent).toBe(42);
+    expect(probeReadyCalls).toBe(0);
+
+    // Finish download but keep probeReady returning false (loading weights into memory).
+    downloadedBytes = 600_000_000;
+    isComplete = true;
+    await new Promise((r) => setTimeout(r, 40));
+    const loadStatus = mgr.currentStatus();
+    expect(loadStatus.state).toBe("starting");
+    expect(loadStatus.phase).toBe("loading");
+    expect(loadStatus.download).toBeNull();
+    expect(probeReadyCalls).toBeGreaterThan(0);
+
+    // Now inference probe succeeds.
+    ready = true;
+    const finalStatus = await startPromise;
+    expect(finalStatus.state).toBe("running");
+    expect(finalStatus.phase).toBeNull();
+    expect(finalStatus.download).toBeNull();
+    await mgr.stop();
+  });
+
+  it("passes sinceMs to inspectModel so stale .incomplete files do not pin download progress", async () => {
+    const seenSinceMs: Array<number | undefined> = [];
+    let isComplete = false;
+    let spawned = false;
+    const beforeStart = Date.now();
+
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 1000,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      probeModels: async () =>
+        spawned ? ["mlx-community/gemma-4-e2b-8bit"] : null,
+      inspectModel: (_modelId, opts) => {
+        seenSinceMs.push(opts?.sinceMs);
+        return {
+          status: isComplete ? "available" : "partial",
+          isComplete,
+          snapshotDir: isComplete ? "/fake/snap" : null,
+          completedWeightBytes: isComplete ? 5_500_000_000 : 508_000_000,
+          downloadedBytes: isComplete ? 5_500_000_000 : 542_000_000,
+          totalBytes: 5_500_000_000,
+          completedWeightFiles: isComplete ? 2 : 1,
+          expectedWeightFiles: 2,
+        };
+      },
+      probeReady: async () => true,
+      spawnFn: () => {
+        spawned = true;
+        return new FakeChild(8050) as unknown as ChildProcess;
+      },
+    });
+
+    const startPromise = mgr.ensureStarted({
+      baseUrl: "http://127.0.0.1:42498/v1",
+      model: "mlx-community/gemma-4-e2b-8bit",
+    });
+
+    await new Promise((r) => setTimeout(r, 25));
+    const st = mgr.currentStatus();
+    expect(st.phase).toBe("downloading");
+    expect(st.download?.downloadedBytes).toBe(542_000_000);
+    expect(seenSinceMs.length).toBeGreaterThan(0);
+    for (const ts of seenSinceMs) {
+      expect(typeof ts).toBe("number");
+      expect(ts!).toBeGreaterThanOrEqual(beforeStart);
+    }
+
+    isComplete = true;
+    await startPromise;
+    await mgr.stop();
+  });
+
+  it("fails fast into error state when stderr emits RepositoryNotFoundError before exit", async () => {
+    const child = new FakeChild(8100);
+    const mgr = new MlxManager({
+      dataDir: tempDir,
+      pollIntervalMs: 10,
+      readyTimeoutMs: 2000,
+      findRuntime: () => ({
+        command: "/fake/mlx_lm.server",
+        prefixArgs: [],
+        label: "/fake/mlx_lm.server",
+      }),
+      probeModels: async () => null,
+      spawnFn: () => {
+        setTimeout(() => {
+          child.stderr.emit(
+            "data",
+            "huggingface_hub.errors.RepositoryNotFoundError: 401 Client Error for repo\n",
+          );
+        }, 15);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    await expect(
+      mgr.ensureStarted({
+        baseUrl: DEFAULT_MLX_BASE_URL,
+        model: "mlx-community/nonexistent-model",
+      }),
+    ).rejects.toThrow(/RepositoryNotFoundError/i);
+    expect(mgr.currentStatus().state).toBe("error");
+    expect(mgr.currentStatus().phase).toBeNull();
+    expect(child.kills).toContain("SIGTERM");
+  });
+
   it("serves /api/mlx/status, /api/mlx/start, and /api/mlx/stop HTTP endpoints", async () => {
     let running = false;
     let model = "";

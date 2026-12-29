@@ -3,16 +3,65 @@ import {
   Brain,
   Check,
   ChevronDown,
+  Download,
+  HardDrive,
   Image as ImageIcon,
+  Loader2,
   Search,
   Sparkles,
 } from "lucide-react";
 import type {
   CatalogModelInfo,
   ConnectProviderInfo,
+  LocalModelStatus,
   ModelSlot,
   ReasoningEffort,
 } from "../../../shared/types.ts";
+
+function renderLocalBadge(status?: LocalModelStatus) {
+  if (!status) return null;
+  if (status === "available") {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#edf3ec] px-1.5 py-0.5 text-[10px] font-medium text-[#2f6b4a]"
+        title="Downloaded locally on this device"
+      >
+        <HardDrive className="h-2.5 w-2.5" />
+        Local
+      </span>
+    );
+  }
+  if (status === "downloading") {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f1fb] px-1.5 py-0.5 text-[10px] font-medium text-[#1b6ec2]"
+        title="Currently downloading"
+      >
+        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+        Downloading
+      </span>
+    );
+  }
+  if (status === "partial") {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#fbf3db] px-1.5 py-0.5 text-[10px] font-medium text-[#8f6216]"
+        title="Partially downloaded; resumes on use"
+      >
+        Partial
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#f4f3f0] px-1.5 py-0.5 text-[10px] font-medium text-[#6f6e69]"
+      title="Not downloaded yet; downloads on first use"
+    >
+      <Download className="h-2.5 w-2.5" />
+      Download
+    </span>
+  );
+}
 
 function normalizeProvider(id: string): string {
   return id === "gemini" ? "google" : id;
@@ -191,13 +240,18 @@ export function ModelPicker({
             </span>
           )}
         </span>
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+        <span className="flex shrink-0 items-center gap-1.5">
+          {!compact && renderLocalBadge(currentModel?.localStatus)}
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+        </span>
       </button>
 
       {open && (
         <div
-          className={`notion-popover absolute z-50 mt-1.5 flex w-[320px] max-w-[90vw] flex-col overflow-hidden rounded-[10px] ${
-            align === "right" ? "right-0" : "left-0"
+          className={`notion-popover absolute z-50 mt-1.5 flex flex-col overflow-hidden rounded-[10px] ${
+            compact
+              ? `w-[320px] max-w-[90vw] ${align === "right" ? "right-0" : "left-0"}`
+              : "inset-x-0 w-full"
           }`}
         >
           <div className="flex items-center gap-1.5 border-b border-[rgba(55,53,47,0.08)] px-2.5 py-2">
@@ -264,6 +318,7 @@ export function ModelPicker({
                     <button
                       key={`${m.provider}:${m.id}`}
                       type="button"
+                      title={m.name === m.id ? m.id : `${m.name} (${m.id})`}
                       onClick={() => {
                         const nextEffort =
                           value.thinkingLevel &&
@@ -305,9 +360,12 @@ export function ModelPicker({
                           {m.supportsCache && <span>· cache</span>}
                         </div>
                       </div>
-                      {selected && (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-[#2383e2]" />
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {renderLocalBadge(m.localStatus)}
+                        {selected && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#2383e2]" />
+                        )}
+                      </div>
                     </button>
                   );
                 })}

@@ -1111,8 +1111,19 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           proposedResearchUpdates = result.proposedResearchUpdates;
           proposedToolCalls = result.proposedToolCalls;
           toolTraces = result.toolTraces;
+          rt.providers.clearError(resolveModelSlot(resolved, "editorial").provider);
         } catch (err) {
-          replyContent = `Could not reach chat provider: ${err instanceof Error ? err.message : String(err)}`;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if ((err as { name?: string })?.name !== "AbortError") {
+            const recorded = rt.providers.recordError(
+              resolveModelSlot(resolved, "editorial").provider,
+              errMsg,
+              "chat",
+            );
+            replyContent = `Could not reach chat provider: ${recorded.message}`;
+          } else {
+            replyContent = `Could not reach chat provider: ${errMsg}`;
+          }
         }
         const assistantMessage = appendChatMessage(dataDir, postId, {
           role: "assistant",
@@ -1278,8 +1289,19 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           proposedResearchUpdates = result.proposedResearchUpdates;
           proposedToolCalls = result.proposedToolCalls;
           toolTraces = result.toolTraces;
+          rt.providers.clearError(resolveModelSlot(resolved, "editorial").provider);
         } catch (err) {
-          replyContent = `Could not reach chat provider: ${err instanceof Error ? err.message : String(err)}`;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if ((err as { name?: string })?.name !== "AbortError") {
+            const recorded = rt.providers.recordError(
+              resolveModelSlot(resolved, "editorial").provider,
+              errMsg,
+              "chat",
+            );
+            replyContent = `Could not reach chat provider: ${recorded.message}`;
+          } else {
+            replyContent = `Could not reach chat provider: ${errMsg}`;
+          }
         }
         const assistantMessage = appendChatMessage(dataDir, postId, {
           role: "assistant",
@@ -1512,6 +1534,29 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         return;
       }
 
+      const providerVerifyMatch = pathname.match(/^\/api\/providers\/([^/]+)\/verify$/);
+      if (providerVerifyMatch && method === "POST") {
+        const providerId = decodeURIComponent(providerVerifyMatch[1]);
+        const rt = await ensureModels();
+        const body = await readJsonBody<{ model?: string }>(req).catch(() => ({
+          model: undefined,
+        }));
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const baseUrl =
+          resolved.customEndpoints?.[providerId]?.baseUrl ??
+          resolved.providerConfigs?.[providerId]?.baseUrl;
+        const inlineCfg = resolveModelSlot(resolved, "inline");
+        const editorialCfg = resolveModelSlot(resolved, "editorial");
+        const modelId =
+          body.model?.trim() ||
+          (inlineCfg.provider === providerId ? inlineCfg.model : undefined) ||
+          (editorialCfg.provider === providerId ? editorialCfg.model : undefined);
+        const result = await rt.providers.verify(providerId, { modelId, baseUrl });
+        const providers = await rt.providers.list(resolved);
+        sendJson(res, 200, { ...result, providers });
+        return;
+      }
+
       const providerDisconnectMatch = pathname.match(/^\/api\/providers\/([^/]+)\/disconnect$/);
       if (providerDisconnectMatch && method === "POST") {
         const providerId = decodeURIComponent(providerDisconnectMatch[1]);
@@ -1733,12 +1778,21 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             controller.signal,
             rt.models,
           );
+          if (!result.skippedReason) {
+            rt.providers.clearError(result.provider);
+          }
           writeSse({ type: "done", ...result });
         } catch (err) {
           if ((err as { name?: string })?.name !== "AbortError") {
+            const cfg = resolveModelSlot(effectiveSettings, "inline");
+            const recorded = rt.providers.recordError(
+              cfg.provider,
+              err instanceof Error ? err.message : String(err),
+              "tab",
+            );
             writeSse({
               type: "error",
-              error: err instanceof Error ? err.message : String(err),
+              error: recorded.message,
             });
           }
         } finally {
@@ -1787,12 +1841,28 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           });
           return;
         }
-        const result = await completeTab(
-          body,
-          effectiveSettings,
-          controller.signal,
-          rt.models,
-        );
+        let result: Awaited<ReturnType<typeof completeTab>>;
+        try {
+          result = await completeTab(
+            body,
+            effectiveSettings,
+            controller.signal,
+            rt.models,
+          );
+          if (!result.skippedReason) {
+            rt.providers.clearError(result.provider);
+          }
+        } catch (err) {
+          if ((err as { name?: string })?.name !== "AbortError") {
+            const cfg = resolveModelSlot(effectiveSettings, "inline");
+            rt.providers.recordError(
+              cfg.provider,
+              err instanceof Error ? err.message : String(err),
+              "tab",
+            );
+          }
+          throw err;
+        }
         sendJson(res, 200, result);
         return;
       }
@@ -1856,12 +1926,26 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           if (!res.writableEnded) controller.abort();
         });
         await ensureMlxForSlot(resolved, "editorial", "await", controller.signal);
-        const result = await runCmdKEdit(
-          body,
-          resolved,
-          controller.signal,
-          rt.models,
-        );
+        let result: Awaited<ReturnType<typeof runCmdKEdit>>;
+        try {
+          result = await runCmdKEdit(
+            body,
+            resolved,
+            controller.signal,
+            rt.models,
+          );
+          rt.providers.clearError(resolveModelSlot(resolved, "editorial").provider);
+        } catch (err) {
+          if ((err as { name?: string })?.name !== "AbortError") {
+            const cfg = resolveModelSlot(resolved, "editorial");
+            rt.providers.recordError(
+              cfg.provider,
+              err instanceof Error ? err.message : String(err),
+              "cmd-k",
+            );
+          }
+          throw err;
+        }
         sendJson(res, 200, result);
         return;
       }

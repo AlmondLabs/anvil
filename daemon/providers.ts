@@ -12,12 +12,66 @@ import {
 import type {
   CatalogModelInfo,
   ConnectProviderInfo,
+  LocalModelStatus,
   MlxServerStatus,
   ProviderAuthMethodInfo,
+  ProviderErrorInfo,
+  ProviderErrorSource,
   ReasoningEffort,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import { inspectLocalHfModel } from "./hf-cache.ts";
 import type { MlxManager } from "./mlx-manager.ts";
+import {
+  getCuratedMlxApproxBytes,
+  normalizeProviderId,
+  resolvePiModel,
+} from "./pi-models.ts";
+
+export function formatProviderError(raw: string): string {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (!normalized) return "Provider request failed.";
+
+  const statusMatch = normalized.match(/\b(401|402|403|404|429|5\d\d)\b/);
+  const statusCode = statusMatch ? statusMatch[1] : null;
+
+  let detail: string | null = null;
+  const jsonStart = normalized.indexOf("{");
+  const jsonEnd = normalized.lastIndexOf("}");
+  if (jsonStart !== -1 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(normalized.slice(jsonStart, jsonEnd + 1)) as {
+        message?: unknown;
+        error?: { message?: unknown } | string;
+      };
+      if (typeof parsed.error === "object" && parsed.error && typeof parsed.error.message === "string" && parsed.error.message.trim()) {
+        detail = parsed.error.message.trim();
+      } else if (typeof parsed.error === "string" && parsed.error.trim()) {
+        detail = parsed.error.trim();
+      } else if (typeof parsed.message === "string" && parsed.message.trim()) {
+        detail = parsed.message.trim();
+      }
+    } catch {
+      detail = null;
+    }
+  }
+
+  let formatted: string;
+  if (statusCode === "401" && !/^Authentication failed/i.test(normalized)) {
+    formatted = `Authentication failed (401): ${detail || normalized}`;
+  } else if (statusCode === "402" && !/^Insufficient credits/i.test(normalized)) {
+    formatted = `Insufficient credits (402): ${detail || normalized}`;
+  } else if (statusCode === "403" && !/^Access denied/i.test(normalized)) {
+    formatted = `Access denied (403): ${detail || normalized}`;
+  } else if (statusCode === "429" && !/^Rate limited/i.test(normalized)) {
+    formatted = `Rate limited (429): ${detail || normalized}`;
+  } else {
+    formatted = detail || normalized;
+  }
+
+  const collapsed = formatted.replace(/\s+/g, " ").trim();
+  return collapsed.length > 220 ? `${collapsed.slice(0, 217)}…` : collapsed;
+}
 
 // Mirror Loki's policy: Anthropic uses API keys instead of subscription OAuth.
 export const NO_SIGN_IN = new Set(["anthropic"]);
@@ -99,6 +153,26 @@ export class AnvilProviders {
   private readonly mlxManager?: MlxManager;
   private readonly pending = new Map<string, PendingSignIn>();
   private readonly signInStatuses = new Map<string, SignInStatus>();
+  private readonly providerErrors = new Map<string, ProviderErrorInfo>();
+
+  recordError(
+    providerId: string,
+    rawMessage: string,
+    source: ProviderErrorSource,
+  ): ProviderErrorInfo {
+    const key = normalizeProviderId(providerId);
+    const info: ProviderErrorInfo = {
+      message: formatProviderError(rawMessage),
+      source,
+      at: new Date().toISOString(),
+    };
+    this.providerErrors.set(key, info);
+    return info;
+  }
+
+  clearError(providerId: string): void {
+    this.providerErrors.delete(normalizeProviderId(providerId));
+  }
 
   constructor(options: {
     models: Models | (() => Models);
@@ -197,7 +271,13 @@ export class AnvilProviders {
                 ? "Running (managed)"
                 : "Running (external)"
               : mlxStatus.state === "starting"
-                ? "Starting…"
+                ? mlxStatus.phase === "downloading"
+                  ? mlxStatus.download?.percent != null
+                    ? `Downloading ${mlxStatus.download.percent}%`
+                    : "Downloading…"
+                  : mlxStatus.phase === "loading"
+                    ? "Loading…"
+                    : "Starting…"
                 : mlxStatus.state === "missing_runtime"
                   ? "mlx-lm not installed"
                   : mlxStatus.state === "error"
@@ -241,6 +321,7 @@ export class AnvilProviders {
             ? { defaultModel: p.getModels()[0].id }
             : {}),
         modelCount: p.getModels().length,
+        lastError: this.providerErrors.get(p.id) ?? null,
       };
     });
 
@@ -255,9 +336,29 @@ export class AnvilProviders {
       ? await this.models.getAvailable(opts.provider)
       : this.models.getModels(opts?.provider);
 
+    const mlxCur = this.mlxManager?.currentStatus();
     const out: CatalogModelInfo[] = [];
     for (const m of rawModels) {
       const provider = this.models.getProvider(m.provider);
+      let localStatus: LocalModelStatus | undefined;
+      if (m.provider === "mlx-local") {
+        const info = inspectLocalHfModel(m.id, {
+          fallbackTotalBytes: getCuratedMlxApproxBytes(m.id),
+        });
+        if (
+          mlxCur?.state === "starting" &&
+          mlxCur.model === m.id &&
+          !info.isComplete
+        ) {
+          localStatus = "downloading";
+        } else if (info.isComplete) {
+          localStatus = "available";
+        } else if (info.status === "partial") {
+          localStatus = "partial";
+        } else {
+          localStatus = "remote";
+        }
+      }
       out.push({
         id: m.id,
         name: m.name || m.id,
@@ -269,6 +370,7 @@ export class AnvilProviders {
         supportedThinkingLevels: toReasoningEffortList(m),
         supportsImages: Array.isArray(m.input) && m.input.includes("image"),
         supportsCache: Boolean(m.promptCache || (m.cost?.cacheRead ?? 0) > 0),
+        ...(localStatus ? { localStatus } : {}),
         cost: {
           input: m.cost?.input ?? 0,
           output: m.cost?.output ?? 0,
@@ -276,6 +378,28 @@ export class AnvilProviders {
           cacheWrite: m.cost?.cacheWrite ?? 0,
         },
       });
+    }
+
+    // Stable-sort mlx-local entries so locally available models appear first.
+    const tierOf = (s?: LocalModelStatus): number => {
+      if (s === "available") return 0;
+      if (s === "downloading") return 1;
+      if (s === "partial") return 2;
+      return 3;
+    };
+    const mlxIndices: number[] = [];
+    const mlxItems: CatalogModelInfo[] = [];
+    for (let i = 0; i < out.length; i += 1) {
+      if (out[i].provider === "mlx-local") {
+        mlxIndices.push(i);
+        mlxItems.push(out[i]);
+      }
+    }
+    if (mlxItems.length > 1) {
+      mlxItems.sort((a, b) => tierOf(a.localStatus) - tierOf(b.localStatus));
+      for (let i = 0; i < mlxIndices.length; i += 1) {
+        out[mlxIndices[i]] = mlxItems[i];
+      }
     }
     return out;
   }
@@ -319,12 +443,147 @@ export class AnvilProviders {
         );
       }
     }
+    this.clearError(providerId);
+  }
+
+  async verify(
+    providerId: string,
+    opts?: {
+      modelId?: string;
+      baseUrl?: string;
+      fetchImpl?: typeof fetch;
+    },
+  ): Promise<{ ok: boolean; error?: string }> {
+    const targetId = this.models.getProvider(providerId)
+      ? providerId
+      : normalizeProviderId(providerId);
+
+    if (targetId === "mlx-local") {
+      const mlxStatus = this.mlxManager
+        ? await this.mlxManager.status(opts?.baseUrl).catch(() => null)
+        : null;
+      if (mlxStatus?.state === "error" || mlxStatus?.state === "missing_runtime") {
+        const recorded = this.recordError(
+          targetId,
+          mlxStatus.error || "MLX server error.",
+          "verify",
+        );
+        return { ok: false, error: recorded.message };
+      }
+      this.clearError(targetId);
+      return { ok: true };
+    }
+
+    const provider = this.models.getProvider(targetId);
+    if (!provider) {
+      return { ok: false, error: `Unknown provider: ${providerId}` };
+    }
+
+    let auth: Awaited<ReturnType<Models["getAuth"]>>;
+    try {
+      auth = await this.models.getAuth(targetId);
+    } catch (err) {
+      const recorded = this.recordError(
+        targetId,
+        err instanceof Error ? err.message : String(err),
+        "verify",
+      );
+      return { ok: false, error: recorded.message };
+    }
+    if (!auth) {
+      return { ok: false, error: "Provider is not connected." };
+    }
+
+    if (targetId === "openrouter") {
+      const apiKey =
+        auth.auth && "apiKey" in auth.auth && typeof auth.auth.apiKey === "string"
+          ? auth.auth.apiKey.trim()
+          : "";
+      if (!apiKey) {
+        return { ok: false, error: "Missing OpenRouter API key." };
+      }
+      const base = (
+        opts?.baseUrl ||
+        provider.baseUrl ||
+        "https://openrouter.ai/api/v1"
+      ).replace(/\/+$/, "");
+      const fetchImpl = opts?.fetchImpl ?? fetch;
+      try {
+        const res = await fetchImpl(`${base}/key`, {
+          headers: { authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) {
+          const body = await res.text().catch(() => "");
+          const recorded = this.recordError(
+            targetId,
+            `${res.status}: ${body || res.statusText}`,
+            "verify",
+          );
+          return { ok: false, error: recorded.message };
+        }
+        this.clearError(targetId);
+        return { ok: true };
+      } catch (err) {
+        const recorded = this.recordError(
+          targetId,
+          err instanceof Error ? err.message : String(err),
+          "verify",
+        );
+        return { ok: false, error: recorded.message };
+      }
+    }
+
+    const fallbackModelId =
+      opts?.modelId?.trim() ||
+      provider.getDefaultModelId?.() ||
+      provider.getModels()[0]?.id ||
+      "";
+    const model = fallbackModelId
+      ? resolvePiModel(this.models, targetId, fallbackModelId)
+      : undefined;
+    if (!model) {
+      return { ok: false, error: "No model available to test." };
+    }
+
+    try {
+      const msg = await this.models.completeSimple(
+        model,
+        {
+          messages: [
+            { role: "user", content: "hi", timestamp: Date.now() },
+          ],
+        },
+        {
+          maxTokens: 1,
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+      if (msg.stopReason === "error") {
+        const recorded = this.recordError(
+          targetId,
+          msg.errorMessage || "Verification failed.",
+          "verify",
+        );
+        return { ok: false, error: recorded.message };
+      }
+      this.clearError(targetId);
+      return { ok: true };
+    } catch (err) {
+      const recorded = this.recordError(
+        targetId,
+        err instanceof Error ? err.message : String(err),
+        "verify",
+      );
+      return { ok: false, error: recorded.message };
+    }
   }
 
   async disconnect(providerId: string): Promise<void> {
     this.pending.get(providerId)?.abort.abort(new Error("disconnected"));
     this.pending.delete(providerId);
     this.signInStatuses.delete(providerId);
+    this.clearError(providerId);
     await this.credentials.delete(providerId);
   }
 
@@ -405,6 +664,7 @@ export class AnvilProviders {
       done
         .then(
           () => {
+            this.clearError(providerId);
             this.signInStatuses.set(providerId, { status: "done" });
           },
           (error: unknown) => {
