@@ -8,5 +8,6 @@ desktop/resources/
 *.log
 .anvil/
 .mlx-venv/
+.worktrees/
 __pycache__/
 *.pyc
