@@ -167,6 +167,81 @@ describe("AnvilProviders & pi-ai catalog", () => {
     expect(res.text).toBe("crisp line.");
     expect(typeof res.outputTokens).toBe("number");
   });
+
+  it("includes small fast-starting MLX models ordered smallest-to-largest and hoists cached models", async () => {
+    const prevHfHome = process.env.HF_HOME;
+    const hfHome = fs.mkdtempSync(path.join(os.tmpdir(), "anvil-hf-test-"));
+    try {
+      process.env.HF_HOME = hfHome;
+      const hubDir = path.join(hfHome, "hub");
+      fs.mkdirSync(hubDir, { recursive: true });
+
+      const credentials = new AnvilCredentialStore(createMemorySecrets());
+      const emptyModels = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+      const emptyProviders = new AnvilProviders({ models: emptyModels, credentials });
+      const catalog = await emptyProviders.listModels({ provider: "mlx-local" });
+      const ids = catalog.map((m) => m.id);
+
+      const expectedSmall = [
+        "mlx-community/gemma-3-270m-it-4bit",
+        "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+        "mlx-community/Qwen3-0.6B-4bit",
+        "mlx-community/gemma-3-1b-it-4bit",
+        "mlx-community/Llama-3.2-1B-Instruct-4bit",
+      ];
+      for (const id of expectedSmall) {
+        expect(ids).toContain(id);
+      }
+
+      const expectedGemma4 = [
+        "mlx-community/gemma-4-e2b-it-OptiQ-4bit",
+        "mlx-community/gemma-4-e2b-it-8bit",
+        "mlx-community/gemma-4-e2b-8bit",
+      ];
+      for (const id of expectedGemma4) {
+        const entry = catalog.find((m) => m.id === id);
+        expect(entry).toBeDefined();
+        expect(entry?.contextWindow).toBe(131_072);
+      }
+
+      expect(ids).not.toContain("mlx-community/Qwen3-1.7B-4bit");
+      expect(ids).not.toContain("mlx-community/Qwen3-4B-4bit");
+
+      const idxOf = (id: string) => ids.indexOf(id);
+      expect(idxOf("mlx-community/gemma-3-270m-it-4bit")).toBeLessThan(
+        idxOf("mlx-community/Qwen2.5-3B-Instruct-4bit"),
+      );
+      expect(idxOf("mlx-community/Qwen2.5-0.5B-Instruct-4bit")).toBeLessThan(
+        idxOf("mlx-community/Qwen2.5-7B-Instruct-4bit"),
+      );
+      expect(idxOf("mlx-community/Qwen3-0.6B-4bit")).toBeLessThan(
+        idxOf("mlx-community/Qwen3-8B-4bit"),
+      );
+      expect(idxOf("mlx-community/Llama-3.2-1B-Instruct-4bit")).toBeLessThan(
+        idxOf("mlx-community/Llama-3.2-3B-Instruct-4bit"),
+      );
+
+      for (const id of expectedSmall) {
+        const entry = catalog.find((m) => m.id === id);
+        expect(entry?.name).toMatch(/MB|GB/);
+      }
+
+      // Now simulate a cached model in HF_HOME/hub and verify it is hoisted first.
+      fs.mkdirSync(
+        path.join(hubDir, "models--mlx-community--Qwen2.5-0.5B-Instruct-4bit"),
+        { recursive: true },
+      );
+      const cachedModels = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+      const cachedProviders = new AnvilProviders({ models: cachedModels, credentials });
+      const cachedCatalog = await cachedProviders.listModels({ provider: "mlx-local" });
+      expect(cachedCatalog[0]?.id).toBe("mlx-community/Qwen2.5-0.5B-Instruct-4bit");
+      expect(cachedCatalog[0]?.name).toContain("cached");
+    } finally {
+      if (prevHfHome === undefined) delete process.env.HF_HOME;
+      else process.env.HF_HOME = prevHfHome;
+      fs.rmSync(hfHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Durable SQLite chat, parked approvals, workspace tools & pi-images", () => {
