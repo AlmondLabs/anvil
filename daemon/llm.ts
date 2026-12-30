@@ -37,6 +37,7 @@ export interface RawCompletionOptions {
   maxTokens: number;
   temperature: number;
   stopSequences?: string[];
+  pinnedPrefixChars?: number;
   signal?: AbortSignal;
 }
 
@@ -531,6 +532,15 @@ export async function* streamRawCompletion(
   };
   if (cfg.apiKey.trim()) {
     headers.authorization = `Bearer ${cfg.apiKey.trim()}`;
+  }
+  if (
+    cfg.provider === "mlx-local" &&
+    typeof opts.pinnedPrefixChars === "number" &&
+    opts.pinnedPrefixChars > 0
+  ) {
+    headers["x-anvil-pinned-prefix-chars"] = String(
+      Math.floor(opts.pinnedPrefixChars),
+    );
   }
 
   const res = await fetch(url, {

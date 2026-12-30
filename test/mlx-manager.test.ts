@@ -7,6 +7,7 @@ import type { ChildProcess } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   DEFAULT_MLX_BASE_URL,
+  DEFAULT_MLX_PREFILL_STEP_SIZE,
   findMlxLaunchCommand,
   MlxManager,
   parseLoopbackPort,
@@ -708,6 +709,98 @@ describe("MlxManager", () => {
         method: "POST",
       }).then((r) => r.json() as Promise<{ status: { state: string } }>);
       expect(stopped.status.state).toBe("stopped");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
+
+  it("resolves sidecar runtime, passes prefill-step-size/cache-dir, and serves /api/mlx/warm", async () => {
+    const sidecarPath = path.join(tempDir, "mlx_sidecar.py");
+    fs.writeFileSync(sidecarPath, "# sidecar\n", "utf8");
+
+    const venvPy = path.join(tempDir, "mlx-venv", "bin", "python");
+    const cmd1 = findMlxLaunchCommand({
+      dataDir: tempDir,
+      env: { PATH: "" },
+      sidecarScript: sidecarPath,
+      existsFn: (p) => p === sidecarPath || p === venvPy,
+      probeFn: (cmd, args) => cmd === venvPy && args.includes("import mlx_lm"),
+    });
+    expect(cmd1?.kind).toBe("sidecar");
+    expect(cmd1?.command).toBe(venvPy);
+    expect(cmd1?.prefixArgs).toEqual([sidecarPath]);
+
+    const uvxBin = "/opt/homebrew/bin/uvx";
+    const cmdUvx = findMlxLaunchCommand({
+      env: { PATH: "" },
+      home: "/empty",
+      sidecarScript: sidecarPath,
+      existsFn: (p) => p === sidecarPath || p === uvxBin,
+      probeFn: () => false,
+    });
+    expect(cmdUvx?.kind).toBe("sidecar");
+    expect(cmdUvx?.prefixArgs).toEqual(["--from", "mlx-lm", "python", sidecarPath]);
+
+    const overrideBin = "/custom/mlx_lm.server";
+    const cmdOverride = findMlxLaunchCommand({
+      env: { ANVIL_MLX_BIN: overrideBin, PATH: "" },
+      sidecarScript: sidecarPath,
+      existsFn: (p) => p === sidecarPath || p === overrideBin,
+      probeFn: () => false,
+    });
+    expect(cmdOverride?.kind).not.toBe("sidecar");
+    expect(cmdOverride?.command).toBe(overrideBin);
+
+    const seenArgs: string[][] = [];
+    let spawned = false;
+    const manager = new MlxManager({
+      dataDir: tempDir,
+      env: { ANVIL_MLX_PREFILL_STEP_SIZE: "1024" },
+      findRuntime: () => ({
+        command: venvPy,
+        prefixArgs: [sidecarPath],
+        label: "fake sidecar",
+        kind: "sidecar",
+      }),
+      probeModels: async () =>
+        spawned ? ["mlx-community/gemma-4-e2b-8bit"] : null,
+      spawnFn: (_cmd, args) => {
+        spawned = true;
+        seenArgs.push(args);
+        return new FakeChild(9999) as unknown as ChildProcess;
+      },
+      readyTimeoutMs: 2000,
+      pollIntervalMs: 10,
+    });
+    await manager.ensureStarted({
+      baseUrl: DEFAULT_MLX_BASE_URL,
+      model: "mlx-community/gemma-4-e2b-8bit",
+    });
+    expect(DEFAULT_MLX_PREFILL_STEP_SIZE).toBe(512);
+    expect(seenArgs[0]).toContain("--prefill-step-size");
+    expect(seenArgs[0]).toContain("1024");
+    expect(seenArgs[0]).toContain("--cache-dir");
+    expect(seenArgs[0]).toContain(path.join(tempDir, "mlx-cache"));
+    await manager.stop();
+
+    // Verify /api/mlx/warm endpoint returns { ok: false, error: "not_running" } when stopped.
+    const server = createAnvilServer({
+      dataDir: tempDir,
+      secrets: createMemorySecrets(),
+      mlxManager: manager,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const warm = await fetch(`http://127.0.0.1:${port}/api/mlx/warm`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "hello" }),
+      }).then((r) => r.json() as Promise<{ ok: boolean; error?: string }>);
+      expect(warm.ok).toBe(false);
+      expect(warm.error).toBe("not_running");
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve())),

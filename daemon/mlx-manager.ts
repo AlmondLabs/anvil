@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   MlxDownloadProgress,
   MlxServerStatus,
@@ -16,6 +17,7 @@ import { getCuratedMlxApproxBytes } from "./pi-models.ts";
 
 export const DEFAULT_MLX_PORT = 42425;
 export const DEFAULT_MLX_BASE_URL = `http://127.0.0.1:${DEFAULT_MLX_PORT}/v1`;
+export const DEFAULT_MLX_PREFILL_STEP_SIZE = 512;
 export const MLX_INSTALL_HINT =
   "Install mlx-lm: uv tool install mlx-lm  (or: pip install mlx-lm)";
 
@@ -38,6 +40,7 @@ export interface MlxLaunchCommand {
   command: string;
   prefixArgs: string[];
   label: string;
+  kind?: "sidecar" | "mlx-lm-server";
 }
 
 export interface FindMlxOptions {
@@ -45,8 +48,38 @@ export interface FindMlxOptions {
   cwd?: string;
   home?: string;
   env?: NodeJS.ProcessEnv;
+  sidecarScript?: string | null;
   existsFn?: (p: string) => boolean;
   probeFn?: (cmd: string, args: string[]) => boolean;
+}
+
+export function resolveMlxSidecarScript(opts?: {
+  cwd?: string;
+  existsFn?: (p: string) => boolean;
+}): string | null {
+  const exists = opts?.existsFn ?? fs.existsSync;
+  const cwd = opts?.cwd ?? process.cwd();
+  const candidates: string[] = [];
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(path.join(here, "mlx_sidecar.py"));
+  } catch {
+    // Ignore import.meta.url errors in unusual environments.
+  }
+  candidates.push(path.join(cwd, "daemon", "mlx_sidecar.py"));
+  for (const candidate of candidates) {
+    if (exists(candidate)) return candidate;
+  }
+  return null;
+}
+
+function resolvePrefillStepSize(env: NodeJS.ProcessEnv): number {
+  const raw = env.ANVIL_MLX_PREFILL_STEP_SIZE?.trim();
+  if (!raw) return DEFAULT_MLX_PREFILL_STEP_SIZE;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed >= 64 && parsed <= 8192
+    ? parsed
+    : DEFAULT_MLX_PREFILL_STEP_SIZE;
 }
 
 function defaultProbePythonMlx(cmd: string, args: string[]): boolean {
@@ -109,6 +142,18 @@ export function findMlxLaunchCommand(
     return { command: bin, prefixArgs: [], label: bin };
   }
 
+  const sidecar =
+    opts.sidecarScript && exists(opts.sidecarScript)
+      ? opts.sidecarScript
+      : null;
+
+  const sidecarCmd = (py: string, label?: string): MlxLaunchCommand => ({
+    command: py,
+    prefixArgs: [sidecar!],
+    label: label ?? `${py} ${path.basename(sidecar!)}`,
+    kind: "sidecar",
+  });
+
   // 2. Managed or workspace virtualenvs (fall back to venv python if script shebang broke after rename/move)
   const venvDirs: string[] = [];
   if (opts.dataDir) {
@@ -118,17 +163,32 @@ export function findMlxLaunchCommand(
   for (const venvDir of venvDirs) {
     const binDir = path.join(venvDir, "bin");
     const script = path.join(binDir, "mlx_lm.server");
-    if (isUsableBinary(script)) {
-      return { command: script, prefixArgs: [], label: script };
-    }
-    for (const pyName of ["python3", "python"]) {
-      const py = path.join(binDir, pyName);
-      if (exists(py) && probe(py, ["-c", "import mlx_lm"])) {
-        return {
-          command: py,
-          prefixArgs: ["-m", "mlx_lm.server"],
-          label: `${py} -m mlx_lm.server`,
-        };
+    if (sidecar) {
+      for (const pyName of ["python3", "python"]) {
+        const py = path.join(binDir, pyName);
+        if (exists(py) && probe(py, ["-c", "import mlx_lm"])) {
+          return sidecarCmd(py);
+        }
+      }
+      if (isUsableBinary(script)) {
+        const interp = readShebangInterpreter(script);
+        if (interp && exists(interp)) {
+          return sidecarCmd(interp);
+        }
+      }
+    } else {
+      if (isUsableBinary(script)) {
+        return { command: script, prefixArgs: [], label: script };
+      }
+      for (const pyName of ["python3", "python"]) {
+        const py = path.join(binDir, pyName);
+        if (exists(py) && probe(py, ["-c", "import mlx_lm"])) {
+          return {
+            command: py,
+            prefixArgs: ["-m", "mlx_lm.server"],
+            label: `${py} -m mlx_lm.server`,
+          };
+        }
       }
     }
   }
@@ -143,11 +203,17 @@ export function findMlxLaunchCommand(
   ];
   for (const candidate of directCandidates) {
     if (isUsableBinary(candidate)) {
+      if (sidecar) {
+        const interp = readShebangInterpreter(candidate);
+        if (interp && exists(interp)) {
+          return sidecarCmd(interp);
+        }
+      }
       return { command: candidate, prefixArgs: [], label: candidate };
     }
   }
 
-  // 4. python3 -m mlx_lm.server (only if mlx_lm is importable)
+  // 4. python3 -m mlx_lm.server (or sidecar) only if mlx_lm is importable
   const pyCandidates = [
     "/opt/homebrew/bin/python3",
     "/usr/local/bin/python3",
@@ -158,6 +224,9 @@ export function findMlxLaunchCommand(
     if (seenPy.has(py)) continue;
     seenPy.add(py);
     if (exists(py) && probe(py, ["-c", "import mlx_lm"])) {
+      if (sidecar) {
+        return sidecarCmd(py);
+      }
       return {
         command: py,
         prefixArgs: ["-m", "mlx_lm.server"],
@@ -175,6 +244,14 @@ export function findMlxLaunchCommand(
   ];
   for (const uvx of uvxCandidates) {
     if (exists(uvx)) {
+      if (sidecar) {
+        return {
+          command: uvx,
+          prefixArgs: ["--from", "mlx-lm", "python", sidecar],
+          label: `uvx --from mlx-lm python ${path.basename(sidecar)}`,
+          kind: "sidecar",
+        };
+      }
       return {
         command: uvx,
         prefixArgs: ["--from", "mlx-lm", "mlx_lm.server"],
@@ -357,6 +434,10 @@ export class MlxManager {
           dataDir: this.dataDir,
           cwd: this.cwd,
           env: this.env,
+          sidecarScript:
+            this.env.ANVIL_MLX_LEGACY_SERVER === "1"
+              ? null
+              : resolveMlxSidecarScript({ cwd: this.cwd }),
         }));
     this.hasCustomProbeModels = Boolean(options.probeModels);
     this.hasExplicitTimeout = options.readyTimeoutMs !== undefined;
@@ -751,6 +832,7 @@ export class MlxManager {
 
       this.stopping = false;
       this.recentStderr = [];
+      const prefillStepSize = resolvePrefillStepSize(this.env);
       const args = [
         ...runtime.prefixArgs,
         "--model",
@@ -759,6 +841,11 @@ export class MlxManager {
         "127.0.0.1",
         "--port",
         String(port),
+        "--prefill-step-size",
+        String(prefillStepSize),
+        ...(runtime.kind === "sidecar"
+          ? ["--cache-dir", path.join(this.dataDir, "mlx-cache")]
+          : []),
       ];
 
       this.appendLog(
@@ -1147,6 +1234,74 @@ export class MlxManager {
         done();
       }
     });
+  }
+
+  async warmPrefix(opts: {
+    baseUrl?: string;
+    prompt?: string;
+    messages?: Array<{ role: string; content: string }>;
+    chatTemplateKwargs?: Record<string, unknown>;
+    signal?: AbortSignal;
+  }): Promise<{
+    ok: boolean;
+    tokens?: number;
+    source?: string;
+    prefillMs?: number;
+    error?: string;
+  }> {
+    if (this.current.state !== "running") {
+      return { ok: false, error: "not_running" };
+    }
+    const baseUrl = (opts.baseUrl || this.current.baseUrl || DEFAULT_MLX_BASE_URL)
+      .trim()
+      .replace(/\/+$/, "");
+    let origin = "";
+    try {
+      origin = new URL(baseUrl).origin;
+    } catch {
+      return { ok: false, error: "invalid_base_url" };
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 180_000);
+    timeout.unref?.();
+    const onParent = () => controller.abort();
+    opts.signal?.addEventListener("abort", onParent, { once: true });
+    try {
+      const res = await fetch(`${origin}/anvil/warm-prefix`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...(opts.prompt !== undefined ? { prompt: opts.prompt } : {}),
+          ...(opts.messages !== undefined ? { messages: opts.messages } : {}),
+          ...(opts.chatTemplateKwargs !== undefined
+            ? { chat_template_kwargs: opts.chatTemplateKwargs }
+            : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        return { ok: false, error: `http_${res.status}` };
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        tokens?: number;
+        source?: string;
+        prefill_ms?: number;
+        error?: string;
+      };
+      return {
+        ok: Boolean(data.ok),
+        ...(typeof data.tokens === "number" ? { tokens: data.tokens } : {}),
+        ...(typeof data.source === "string" ? { source: data.source } : {}),
+        ...(typeof data.prefill_ms === "number" ? { prefillMs: data.prefill_ms } : {}),
+        ...(typeof data.error === "string" ? { error: data.error } : {}),
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      clearTimeout(timeout);
+      opts.signal?.removeEventListener("abort", onParent);
+    }
   }
 
   async stop(): Promise<MlxServerStatus> {

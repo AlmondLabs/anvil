@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 import {
+  anchorLocalPrefix,
   buildBaseTabPrompt,
   buildTabPrompt,
   cleanBaseCompletion,
@@ -100,6 +101,46 @@ describe("tab-engine", () => {
     expect(shortBuilt.voiceProfile.maxCompletionWords).toBe(14);
   });
 
+  it("keeps Tier 2 skeleton and Tier 3 localPrefix anchored on block boundaries for long (>15k) documents", () => {
+    const filler = Array.from(
+      { length: 40 },
+      (_, i) => `Section ${i}: ` + "Concise concrete prose keeps the reader engaged. ".repeat(10),
+    );
+    const active1 = "This active paragraph is evolving step by step.";
+    const active2 = "This active paragraph is evolving step by step with extra words now.";
+    const doc1 = [...filler.slice(0, 20), active1, ...filler.slice(20)].join("\n\n");
+    const doc2 = [...filler.slice(0, 20), active2, ...filler.slice(20)].join("\n\n");
+    expect(doc1.length).toBeGreaterThan(15_000);
+
+    const b1 = buildTabPrompt(
+      makeRequest({
+        docMarkdown: doc1,
+        editableRegionBefore: active1,
+        prefix: [...filler.slice(0, 20), active1].join("\n\n"),
+      }),
+      DEFAULT_SETTINGS,
+    );
+    const b2 = buildTabPrompt(
+      makeRequest({
+        docMarkdown: doc2,
+        editableRegionBefore: active2,
+        prefix: [...filler.slice(0, 20), active2].join("\n\n"),
+      }),
+      DEFAULT_SETTINGS,
+    );
+
+    expect(b1.documentSkeleton).toBe(b2.documentSkeleton);
+    expect(b1.documentSkeleton).toContain("[ACTIVE BLOCK]");
+    expect(b1.documentSkeleton.length).toBeLessThanOrEqual(12_100);
+
+    const p1 = [...filler.slice(0, 10), "Active start "].join("\n\n");
+    const p2 = [...filler.slice(0, 10), "Active start with several newly typed words "].join("\n\n");
+    const lp1 = anchorLocalPrefix(p1);
+    const lp2 = anchorLocalPrefix(p2);
+    expect(lp2.startsWith(lp1)).toBe(true);
+    expect(lp1.startsWith("Section ")).toBe(true);
+  });
+
   it("cleans echoed prefix overlaps, fences, quotes, and trims on clean boundaries", () => {
     expect(cleanCompletion("```text\nhuman-led.\n```", "stays ", 10)).toBe("human-led.");
     expect(cleanCompletion("  leading words", "stays ", 10)).toBe("leading words");
@@ -136,6 +177,9 @@ describe("tab-engine", () => {
       b1.prompt.indexOf("### Draft"),
     );
     expect(b2.prompt.startsWith(b1.prompt)).toBe(true);
+    expect(b1.pinnedPrefix).toBe(b2.pinnedPrefix);
+    expect(b1.prompt.startsWith(b1.pinnedPrefix)).toBe(true);
+    expect(b2.prompt.startsWith(b2.pinnedPrefix)).toBe(true);
 
     expect(cleanBaseCompletion(" sharp.\nNext line", true, "", 10)).toBe("sharp.");
     expect(cleanBaseCompletion(" sharp.", false, "", 10)).toBe(" sharp.");
@@ -150,9 +194,11 @@ describe("tab-engine", () => {
   it("routes mlx-local Base models through /v1/completions with trailing-space stripping", async () => {
     const origFetch = globalThis.fetch;
     let seenUrl = "";
+    let seenHeaders: Record<string, string> = {};
     let seenBody: { prompt?: string; stop?: string[] } | null = null;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       seenUrl = String(input);
+      seenHeaders = (init?.headers ?? {}) as Record<string, string>;
       seenBody = JSON.parse(String(init?.body ?? "{}")) as {
         prompt?: string;
         stop?: string[];
@@ -201,6 +247,7 @@ describe("tab-engine", () => {
       expect(seenUrl).toBe("http://127.0.0.1:42425/v1/completions");
       expect(seenBody!.prompt!.endsWith("stays")).toBe(true);
       expect(seenBody!.stop).toEqual(["\n"]);
+      expect(Number(seenHeaders["x-anvil-pinned-prefix-chars"])).toBeGreaterThan(0);
       expect(res.suggestion).toBe("human and sharp.");
       expect(res.cachedInputTokens).toBe(42);
       expect(deltas.at(-1)).toBe("human and sharp.");

@@ -25,6 +25,7 @@ export interface BuiltTabPrompt {
 
 export interface BuiltBaseTabPrompt {
   prompt: string;
+  pinnedPrefix: string;
   strippedTrailingSpace: boolean;
   sameLineSuffix: string;
   voiceProfile: VoiceProfile;
@@ -49,24 +50,133 @@ export function shouldSkipCompletion(req: TabCompletionRequest): string | null {
   return null;
 }
 
+const SKELETON_MAX_CHARS = 12_000;
+const LOCAL_PREFIX_TARGET_CHARS = 1_200;
+const LOCAL_PREFIX_MAX_CHARS = 2_400;
+const LOCAL_PREFIX_QUANTIZE_CHARS = 800;
+
 function buildDocumentSkeleton(
   docMarkdown: string,
   editableRegionBefore?: string,
 ): string {
-  const capped = docMarkdown.slice(0, 12000).trim();
-  if (!capped) return "";
+  const normalized = docMarkdown.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+
+  const blocks = normalized
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  if (blocks.length === 0) return "";
 
   const active = editableRegionBefore?.trim() ?? "";
-  let skeleton = capped;
+  let activeIdx = -1;
   if (active.length >= 12) {
-    const idx = skeleton.indexOf(active);
-    if (idx !== -1) {
-      skeleton =
-        `${skeleton.slice(0, idx)}[ACTIVE BLOCK]${skeleton.slice(idx + active.length)}`;
+    activeIdx = blocks.findIndex((b) => b === active || b.includes(active));
+    if (activeIdx === -1) {
+      // Fallback if editableRegionBefore spans multiple blocks.
+      const joined = blocks.join("\n\n");
+      const idx = joined.indexOf(active);
+      if (idx !== -1) {
+        const masked = `${joined.slice(0, idx)}[ACTIVE BLOCK]${joined.slice(idx + active.length)}`;
+        const maskedBlocks = masked
+          .split(/\n{2,}/)
+          .map((b) => b.trim())
+          .filter(Boolean);
+        activeIdx = maskedBlocks.findIndex((b) => b.includes("[ACTIVE BLOCK]"));
+        blocks.splice(0, blocks.length, ...maskedBlocks);
+      }
+    } else {
+      blocks[activeIdx] = "[ACTIVE BLOCK]";
     }
   }
 
-  return `## Draft Skeleton (cache-stable; active block omitted)\n${skeleton}`;
+  // Cap strictly on block boundaries around [ACTIVE BLOCK] so edits inside
+  // the active block never shift character cutoffs in Tier 2.
+  let selected: string[];
+  const totalLen = blocks.reduce((sum, b) => sum + b.length + 2, 0);
+  if (totalLen <= SKELETON_MAX_CHARS) {
+    selected = blocks;
+  } else if (activeIdx === -1) {
+    selected = [];
+    let used = 0;
+    for (const block of blocks) {
+      const next = used + block.length + (selected.length > 0 ? 2 : 0);
+      if (selected.length > 0 && next > SKELETON_MAX_CHARS) break;
+      selected.push(block);
+      used = next;
+    }
+  } else {
+    let left = activeIdx;
+    let right = activeIdx;
+    let used = blocks[activeIdx].length;
+    while (left > 0 || right < blocks.length - 1) {
+      const canLeft = left > 0;
+      const canRight = right < blocks.length - 1;
+      const leftLen = canLeft ? blocks[left - 1].length + 2 : Infinity;
+      const rightLen = canRight ? blocks[right + 1].length + 2 : Infinity;
+      if (canLeft && used + leftLen <= SKELETON_MAX_CHARS) {
+        left -= 1;
+        used += leftLen;
+        if (canRight && used + rightLen <= SKELETON_MAX_CHARS) {
+          right += 1;
+          used += rightLen;
+        }
+      } else if (canRight && used + rightLen <= SKELETON_MAX_CHARS) {
+        right += 1;
+        used += rightLen;
+      } else {
+        break;
+      }
+    }
+    selected = blocks.slice(left, right + 1);
+  }
+
+  return `## Draft Skeleton (cache-stable; active block omitted)\n${selected.join("\n\n")}`;
+}
+
+export function anchorLocalPrefix(
+  prefix: string,
+  targetChars = LOCAL_PREFIX_TARGET_CHARS,
+  maxChars = LOCAL_PREFIX_MAX_CHARS,
+): string {
+  if (prefix.length <= targetChars) return prefix;
+
+  // Walk backwards across paragraph boundaries (\n\n) so typing inside the
+  // active paragraph keeps localPrefix's start offset fixed (pure-append Tier 3).
+  const blockStarts: number[] = [0];
+  let searchFrom = 0;
+  while (true) {
+    const idx = prefix.indexOf("\n\n", searchFrom);
+    if (idx === -1) break;
+    const nextStart = idx + 2;
+    if (nextStart < prefix.length) {
+      blockStarts.push(nextStart);
+    }
+    searchFrom = nextStart;
+  }
+
+  const activeStart = blockStarts[blockStarts.length - 1];
+  const activeLen = prefix.length - activeStart;
+  if (activeLen > maxChars) {
+    // Active paragraph itself is very long: quantize the cut so it only shifts
+    // every LOCAL_PREFIX_QUANTIZE_CHARS instead of on every keystroke.
+    const rawCut = Math.max(0, prefix.length - targetChars);
+    const quantized =
+      Math.floor(rawCut / LOCAL_PREFIX_QUANTIZE_CHARS) *
+      LOCAL_PREFIX_QUANTIZE_CHARS;
+    return prefix.slice(quantized);
+  }
+
+  let chosenStart = activeStart;
+  for (let i = blockStarts.length - 2; i >= 0; i -= 1) {
+    const candidateStart = blockStarts[i];
+    if (prefix.length - candidateStart <= targetChars) {
+      chosenStart = candidateStart;
+    } else {
+      break;
+    }
+  }
+  return prefix.slice(chosenStart);
 }
 
 export function buildTabPrompt(
@@ -133,7 +243,7 @@ export function buildTabPrompt(
     tailParts.push("");
   }
 
-  const localPrefix = req.prefix.slice(-1200);
+  const localPrefix = anchorLocalPrefix(req.prefix);
   const localSuffix = req.suffix.slice(0, 400);
   tailParts.push(
     "## Complete directly at <|cursor|>",
@@ -196,25 +306,35 @@ export function buildBaseTabPrompt(
     ? req.prefix.replace(/[ ]+$/, "")
     : req.prefix;
 
-  const sections: string[] = [];
+  const sectionsBeforeDraft: string[] = [];
   if (voiceProfile.excerpts.trim().length > 0) {
-    sections.push(`### Style Reference\n${voiceProfile.excerpts.trim()}`);
+    sectionsBeforeDraft.push(`### Style Reference\n${voiceProfile.excerpts.trim()}`);
   }
   if (req.projectContextPack && req.projectContextPack.trim().length > 0) {
-    sections.push(
+    sectionsBeforeDraft.push(
       `### Project Research (${req.projectName?.trim() || "Project"})\n${req.projectContextPack.trim()}`,
     );
   }
   if (req.contextPack.trim().length > 0) {
-    sections.push(`### Research Notes\n${req.contextPack.trim()}`);
+    sectionsBeforeDraft.push(`### Research Notes\n${req.contextPack.trim()}`);
   }
   if (laterSections.length > 0) {
-    sections.push(`### Later Sections\n${laterSections}`);
+    sectionsBeforeDraft.push(`### Later Sections\n${laterSections}`);
   }
-  sections.push(`### Draft\n${prefixForPrompt}`);
+
+  const lastBreak = prefixForPrompt.lastIndexOf("\n\n");
+  const draftStablePrefix =
+    lastBreak === -1 ? "" : prefixForPrompt.slice(0, lastBreak + 2);
+  const pinnedPrefix = [
+    ...sectionsBeforeDraft,
+    `### Draft\n${draftStablePrefix}`,
+  ].join("\n\n");
+
+  const sections = [...sectionsBeforeDraft, `### Draft\n${prefixForPrompt}`];
 
   return {
     prompt: sections.join("\n\n"),
+    pinnedPrefix,
     strippedTrailingSpace,
     sameLineSuffix,
     voiceProfile,
@@ -354,6 +474,7 @@ export async function completeTab(
       maxTokens,
       temperature: 0.2,
       stopSequences: ["\n"],
+      pinnedPrefixChars: built.pinnedPrefix.length,
       signal,
     });
     const suggestion = cleanBaseCompletion(
@@ -456,6 +577,7 @@ export async function streamTabCompletion(
         maxTokens,
         temperature: 0.2,
         stopSequences: ["\n"],
+        pinnedPrefixChars: built.pinnedPrefix.length,
         signal: innerController.signal,
       })) {
         if (ev.type === "usage") {
