@@ -34,6 +34,7 @@ import { SelectionToolbar } from "../components/SelectionToolbar.tsx";
 import { SlashCommandMenu } from "../components/SlashCommandMenu.tsx";
 import { findTextRangeInDoc } from "./diffMapper.ts";
 import {
+  SLASH_COMMANDS,
   SlashCommandExtension,
   dismissSlashCommand,
   isSlashCommandOpen,
@@ -79,6 +80,7 @@ export interface RichEditorHandle {
 export type PageFontMode = "default" | "serif" | "mono";
 
 interface RichEditorProps {
+  mode?: "post" | "research";
   postId: string;
   postType: PostType;
   initialMarkdown: string;
@@ -88,6 +90,8 @@ interface RichEditorProps {
   recentChatTurns: ChatMessage[];
   cadence: CadenceMode;
   pageFont?: PageFontMode;
+  placeholder?: string;
+  onUploadImage?: (filename: string, base64: string) => Promise<{ url: string }>;
   onMarkdownChange: (markdown: string) => void;
   onOutlineChange: (headings: OutlineHeading[]) => void;
   onStatsChange: (stats: { words: number; chars: number }) => void;
@@ -153,6 +157,7 @@ function fileToBase64(file: File): Promise<string> {
 export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
   function RichEditor(
     {
+      mode = "post",
       postId,
       postType,
       initialMarkdown,
@@ -162,6 +167,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       recentChatTurns,
       cadence,
       pageFont = "default",
+      placeholder,
+      onUploadImage,
       onMarkdownChange,
       onOutlineChange,
       onStatsChange,
@@ -173,6 +180,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     },
     ref,
   ) {
+    const isResearch = mode === "research";
     const [pendingDiff, setPendingDiff] = useState<PendingDiff | null>(null);
     const [nextEditCue, setNextEditCue] = useState<ActiveNextEditCue | null>(null);
     const [cmdKTarget, setCmdKTarget] = useState<CmdKTarget | null>(null);
@@ -184,6 +192,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     const imageInputRef = useRef<HTMLInputElement | null>(null);
 
     const latestRef = useRef({
+      isResearch,
       postId,
       postType,
       projectName,
@@ -191,6 +200,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       contextPack,
       recentChatTurns,
       cadence,
+      onUploadImage,
       onMarkdownChange,
       onOutlineChange,
       onStatsChange,
@@ -201,6 +211,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onChatEditResolved,
     });
     latestRef.current = {
+      isResearch,
       postId,
       postType,
       projectName,
@@ -208,6 +219,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       contextPack,
       recentChatTurns,
       cadence,
+      onUploadImage,
       onMarkdownChange,
       onOutlineChange,
       onStatsChange,
@@ -241,13 +253,13 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       const ed = editorInstanceRef.current;
       if (!ed) return;
       void fileToBase64(file)
-        .then((base64) =>
-          apiUploadAsset(
-            latestRef.current.postId,
-            file.name || "pasted-image.png",
-            base64,
-          ),
-        )
+        .then((base64) => {
+          const fname = file.name || "pasted-image.png";
+          if (latestRef.current.onUploadImage) {
+            return latestRef.current.onUploadImage(fname, base64);
+          }
+          return apiUploadAsset(latestRef.current.postId, fname, base64);
+        })
         .then(({ url }) => {
           const view = editorInstanceRef.current?.view;
           if (!view) return;
@@ -266,6 +278,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       addKeyboardShortcuts() {
         return {
           "Mod-k": () => {
+            if (latestRef.current.isResearch) return false;
             openCmdKRef.current();
             return true;
           },
@@ -325,6 +338,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         }),
         Placeholder.configure({
           placeholder:
+            placeholder ??
             "Start writing… type / for commands, highlight text to format, pause for Tab, or press ⌘K.",
         }),
         EditHistoryExtension.configure({
@@ -336,6 +350,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         cmdKShortcut,
         // Shortcut priority: SlashCommand -> GhostText -> InlineDiff -> NextEdit
         SlashCommandExtension.configure({
+          commands: isResearch
+            ? SLASH_COMMANDS.filter((c) => c.id !== "askAi")
+            : SLASH_COMMANDS,
           onSelect: (item, trigger) => {
             executeSlashCommandRef.current(item, trigger);
           },
@@ -344,7 +361,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
           },
         }),
         GhostTextExtension.configure({
-          getCadence: () => latestRef.current.cadence,
+          getCadence: () =>
+            latestRef.current.isResearch ? "off" : latestRef.current.cadence,
           isSuppressed: () =>
             Boolean(
               editorInstanceRef.current &&
@@ -475,7 +493,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
           },
         }),
         NextEditExtension.configure({
-          getCadence: () => latestRef.current.cadence,
+          getCadence: () =>
+            latestRef.current.isResearch ? "off" : latestRef.current.cadence,
           requestNextEdit: async (ctx, signal) => {
             const current = latestRef.current;
             return apiPredictNextEdit(
@@ -827,6 +846,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
             editor={editor}
             top={selectionPos.top}
             left={selectionPos.left}
+            showAskAi={!isResearch}
             onAskAi={() => openCmdKRef.current()}
             onLinkEditingChange={(editing) => {
               linkEditingRef.current = editing;

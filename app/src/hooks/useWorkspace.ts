@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiApplyResearchUpdate,
   apiCompactChat,
-  apiContextPackStatus,
   apiCreatePost,
   apiCreateProject,
   apiCreateResearchNote,
@@ -10,7 +9,6 @@ import {
   apiDeletePost,
   apiDeleteProject,
   apiDeleteResearchNote,
-  apiDistillProjectContextPack,
   apiGetChatUsage,
   apiGetMlxStatus,
   apiGetPost,
@@ -21,25 +19,15 @@ import {
   apiListPosts,
   apiListProjects,
   apiListProviders,
-  apiMcpStatus,
-  apiPinMcpSource,
-  apiPinProjectMcpSource,
-  apiProjectContextPackStatus,
-  apiRefreshContextPack,
-  apiRefreshProjectContextPack,
   apiResetChat,
   apiResolveChatToolCall,
   apiRestoreSnapshot,
-  apiSaveContextPack,
   apiSaveDraft,
-  apiSaveProjectContextPack,
   apiSaveResearchNote,
   apiSaveSettings,
   apiStartMlxServer,
   apiStopMlxServer,
   apiStreamChat,
-  apiUnpinMcpSource,
-  apiUnpinProjectMcpSource,
   apiUpdateChatProposalStatus,
   apiUpdateProject,
   apiVerifyProvider,
@@ -49,27 +37,26 @@ import type { WorkspaceView } from "../components/LeftBinder.tsx";
 import { toast } from "../components/ui/sonner.tsx";
 import { EntitySaveQueue } from "../saveQueue.ts";
 import { DEFAULT_SETTINGS } from "../../../shared/defaults.ts";
-import type {
-  CatalogModelInfo,
-  ChatToolTrace,
-  ChatUsageInfo,
-  ClearSecretsInput,
-  ConnectProviderInfo,
-  ContextPackStaleStatus,
-  McpServerStatus,
-  MlxServerStatus,
-  ModelSlot,
-  ModelSlotRole,
-  PostBundle,
-  PostMeta,
-  PostType,
-  ProjectBundle,
-  ProjectMeta,
-  ProposedResearchUpdate,
-  ProposedToolCall,
-  ResearchNote,
-  SecretStatus,
-  WorkspaceSettings,
+import {
+  INBOX_PROJECT_ID,
+  type CatalogModelInfo,
+  type ChatToolTrace,
+  type ChatUsageInfo,
+  type ClearSecretsInput,
+  type ConnectProviderInfo,
+  type MlxServerStatus,
+  type ModelSlot,
+  type ModelSlotRole,
+  type PostBundle,
+  type PostMeta,
+  type PostType,
+  type ProjectBundle,
+  type ProjectMeta,
+  type ProposedResearchUpdate,
+  type ProposedToolCall,
+  type ResearchNote,
+  type SecretStatus,
+  type WorkspaceSettings,
 } from "../../../shared/types.ts";
 
 const DEFAULT_SECRET_STATUS: SecretStatus = {
@@ -83,16 +70,6 @@ const DEFAULT_SECRET_STATUS: SecretStatus = {
   mcpServers: {},
 };
 
-export interface PinSourcePayload {
-  kind: "mcp-resource" | "mcp-tool";
-  title: string;
-  serverId: string;
-  resourceUri?: string;
-  toolName?: string;
-  toolArgs?: Record<string, unknown>;
-  rawText?: string;
-}
-
 export function useWorkspace() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [projectBundles, setProjectBundles] = useState<Record<string, ProjectBundle>>({});
@@ -103,7 +80,6 @@ export function useWorkspace() {
     postId: "",
   });
   const [activeNote, setActiveNote] = useState<ResearchNote | null>(null);
-  const [distillingProject, setDistillingProject] = useState(false);
 
   const [settings, setSettings] = useState<WorkspaceSettings>(DEFAULT_SETTINGS);
   const [secretStatus, setSecretStatus] = useState<SecretStatus>(DEFAULT_SECRET_STATUS);
@@ -113,11 +89,6 @@ export function useWorkspace() {
   const prevMlxStateRef = useRef<MlxServerStatus["state"] | null>(null);
   const lastWarmedKeyRef = useRef<string | null>(null);
   const [chatUsage, setChatUsage] = useState<ChatUsageInfo | null>(null);
-  const [mcpStatuses, setMcpStatuses] = useState<McpServerStatus[]>([]);
-  const [staleStatus, setStaleStatus] = useState<ContextPackStaleStatus | null>(null);
-  const [projectStaleStatus, setProjectStaleStatus] =
-    useState<ContextPackStaleStatus | null>(null);
-  const [refreshingPack, setRefreshingPack] = useState(false);
   const [sendingChat, setSendingChat] = useState(false);
   const [streamingReply, setStreamingReply] = useState<{
     content: string;
@@ -169,24 +140,6 @@ export function useWorkspace() {
       window.removeEventListener("beforeunload", flushBestEffort);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, []);
-
-  const refreshMcpHealth = useCallback(async (postId?: string, projectId?: string) => {
-    void apiMcpStatus()
-      .then((res) => setMcpStatuses(res.servers))
-      .catch(() => setMcpStatuses([]));
-    if (postId) {
-      void apiContextPackStatus(postId)
-        .then(setStaleStatus)
-        .catch(() => setStaleStatus(null));
-    }
-    if (projectId) {
-      void apiProjectContextPackStatus(projectId)
-        .then(setProjectStaleStatus)
-        .catch(() => setProjectStaleStatus(null));
-    } else {
-      setProjectStaleStatus(null);
-    }
   }, []);
 
   const refreshProjectBundle = useCallback(async (projectId: string) => {
@@ -402,25 +355,22 @@ export function useWorkspace() {
       setProjectBundles(bundleMap);
 
       let activeId: string | undefined;
-      let activeProjId: string | undefined;
       if (postList.length > 0) {
         const bundle = await apiGetPost(postList[0].id);
         setActivePost(bundle);
         setActiveView({ kind: "post", postId: bundle.meta.id });
         activeId = bundle.meta.id;
-        activeProjId = bundle.meta.projectId;
       } else {
         const created = await apiCreatePost({
           title: "Untitled",
           postType: "long-form",
+          projectId: INBOX_PROJECT_ID,
         });
         setPosts([created.meta]);
         setActivePost(created);
         setActiveView({ kind: "post", postId: created.meta.id });
         activeId = created.meta.id;
-        activeProjId = created.meta.projectId;
       }
-      void refreshMcpHealth(activeId, activeProjId);
       void refreshChatUsage(activeId);
       setError(null);
     } catch (err) {
@@ -430,7 +380,7 @@ export function useWorkspace() {
     } finally {
       setLoading(false);
     }
-  }, [refreshMcpHealth, refreshProviderCatalog, refreshChatUsage]);
+  }, [refreshProviderCatalog, refreshChatUsage]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -447,17 +397,41 @@ export function useWorkspace() {
       setActivePost(bundle);
       setActiveNote(null);
       setActiveView({ kind: "post", postId: bundle.meta.id });
-      void refreshMcpHealth(bundle.meta.id, bundle.meta.projectId);
+      if (bundle.meta.projectId) {
+        void refreshProjectBundle(bundle.meta.projectId);
+      }
       void refreshChatUsage(bundle.meta.id);
     } catch (err) {
-      reportError("Could not open draft", err);
+      reportError("Could not open post", err);
+    }
+  };
+
+  const handleEnterProject = async (projectId: string) => {
+    try {
+      await flushAllSaves();
+      void refreshProjectBundle(projectId);
+      const projectPosts = posts
+        .filter((p) => (p.projectId ?? INBOX_PROJECT_ID) === projectId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      if (projectPosts.length > 0) {
+        const bundle = await apiGetPost(projectPosts[0].id);
+        setActivePost(bundle);
+        setActiveNote(null);
+        setActiveView({ kind: "post", postId: bundle.meta.id });
+        void refreshChatUsage(bundle.meta.id);
+      } else {
+        setActiveNote(null);
+        setActiveView({ kind: "empty-project", projectId });
+      }
+    } catch (err) {
+      reportError("Could not open project", err);
     }
   };
 
   const handleCreatePost = async (
     title: string,
     postType: PostType,
-    projectId?: string,
+    projectId: string = INBOX_PROJECT_ID,
   ) => {
     try {
       await flushAllSaves();
@@ -467,41 +441,55 @@ export function useWorkspace() {
       setActivePost(created);
       setActiveNote(null);
       setActiveView({ kind: "post", postId: created.meta.id });
-      void refreshMcpHealth(created.meta.id, created.meta.projectId);
+      void refreshProjectBundle(created.meta.projectId ?? projectId);
+      void refreshChatUsage(created.meta.id);
     } catch (err) {
-      reportError("Could not create draft", err);
+      reportError("Could not create post", err);
     }
   };
 
   const handleDeletePost = async (postId: string) => {
     try {
+      const deleting = posts.find((p) => p.id === postId);
+      const deletingProjectId = deleting?.projectId ?? INBOX_PROJECT_ID;
       saveQueueRef.current?.cancelKey(`draft:${postId}`);
-      saveQueueRef.current?.cancelKey(`context:${postId}`);
       await apiDeletePost(postId);
       const updatedList = await apiListPosts();
       setPosts(updatedList);
-      if (activePost?.meta.id === postId && updatedList.length > 0) {
-        const next = await apiGetPost(updatedList[0].id);
-        setActivePost(next);
-        setActiveView({ kind: "post", postId: next.meta.id });
-        void refreshMcpHealth(next.meta.id, next.meta.projectId);
+      if (activePost?.meta.id === postId) {
+        const nextInProject = updatedList.find(
+          (p) => (p.projectId ?? INBOX_PROJECT_ID) === deletingProjectId,
+        );
+        if (nextInProject) {
+          const next = await apiGetPost(nextInProject.id);
+          setActivePost(next);
+          setActiveView({ kind: "post", postId: next.meta.id });
+          void refreshChatUsage(next.meta.id);
+        } else if (updatedList.length > 0) {
+          const fallback = await apiGetPost(updatedList[0].id);
+          setActivePost(fallback);
+          setActiveView({ kind: "empty-project", projectId: deletingProjectId });
+          void refreshChatUsage(fallback.meta.id);
+        }
       }
-      showToast("Draft deleted");
+      showToast("Post deleted");
     } catch (err) {
-      reportError("Could not delete draft", err);
+      reportError("Could not delete post", err);
     }
   };
 
-  const handleCreateProject = async (name: string) => {
+  const handleCreateProject = async (name: string): Promise<string | null> => {
     try {
       await flushAllSaves();
       const bundle = await apiCreateProject({ name });
       setProjects((prev) => [bundle.meta, ...prev]);
       setProjectBundles((prev) => ({ ...prev, [bundle.meta.id]: bundle }));
-      setActiveView({ kind: "project-context", projectId: bundle.meta.id });
-      void refreshMcpHealth(activePost?.meta.id, bundle.meta.id);
+      setActiveNote(null);
+      setActiveView({ kind: "empty-project", projectId: bundle.meta.id });
+      return bundle.meta.id;
     } catch (err) {
       reportError("Could not create project", err);
+      return null;
     }
   };
 
@@ -520,9 +508,9 @@ export function useWorkspace() {
     }
   };
 
-  const handleDeleteProject = async (projectId: string) => {
+  const handleDeleteProject = async (projectId: string): Promise<boolean> => {
+    if (projectId === INBOX_PROJECT_ID) return false;
     try {
-      saveQueueRef.current?.cancelKey(`project-pack:${projectId}`);
       saveQueueRef.current?.cancelPrefix(`note:${projectId}:`);
       await apiDeleteProject(projectId);
       setProjects((prev) => prev.filter((p) => p.id !== projectId));
@@ -533,38 +521,38 @@ export function useWorkspace() {
       });
       const updatedList = await apiListPosts();
       setPosts(updatedList);
+      void refreshProjectBundle(INBOX_PROJECT_ID);
       if (activePost?.meta.projectId === projectId) {
-        setActivePost((prev) => {
-          if (!prev) return prev;
-          const meta = { ...prev.meta };
-          delete meta.projectId;
-          return { ...prev, meta };
-        });
+        setActivePost((prev) =>
+          prev
+            ? { ...prev, meta: { ...prev.meta, projectId: INBOX_PROJECT_ID } }
+            : prev,
+        );
       }
       if (
-        (activeView.kind === "research" || activeView.kind === "project-context") &&
-        activeView.projectId === projectId &&
-        activePost
+        (activeView.kind === "research" ||
+          activeView.kind === "empty-project") &&
+        activeView.projectId === projectId
       ) {
-        setActiveView({ kind: "post", postId: activePost.meta.id });
+        const inboxPosts = updatedList.filter(
+          (p) => (p.projectId ?? INBOX_PROJECT_ID) === INBOX_PROJECT_ID,
+        );
+        if (inboxPosts.length > 0) {
+          const next = await apiGetPost(inboxPosts[0].id);
+          setActivePost(next);
+          setActiveNote(null);
+          setActiveView({ kind: "post", postId: next.meta.id });
+          void refreshChatUsage(next.meta.id);
+        } else {
+          setActiveNote(null);
+          setActiveView({ kind: "empty-project", projectId: INBOX_PROJECT_ID });
+        }
       }
-      showToast("Project deleted");
+      showToast("Project deleted (posts moved to Inbox)");
+      return true;
     } catch (err) {
       reportError("Could not delete project", err);
-    }
-  };
-
-  const handleSelectProjectContext = async (projectId: string) => {
-    try {
-      await flushAllSaves();
-      if (!projectBundles[projectId]) {
-        await refreshProjectBundle(projectId);
-      }
-      setActiveNote(null);
-      setActiveView({ kind: "project-context", projectId });
-      void refreshMcpHealth(activePost?.meta.id, projectId);
-    } catch (err) {
-      reportError("Could not open project context", err);
+      return false;
     }
   };
 
@@ -577,7 +565,6 @@ export function useWorkspace() {
       ]);
       setActiveNote(note);
       setActiveView({ kind: "research", projectId, noteId: note.id });
-      void refreshMcpHealth(activePost?.meta.id, projectId);
     } catch (err) {
       reportError("Could not open research note", err);
     }
@@ -592,39 +579,6 @@ export function useWorkspace() {
       setActiveView({ kind: "research", projectId, noteId: note.id });
     } catch (err) {
       reportError("Could not create note", err);
-    }
-  };
-
-  const handleChangeProjectContextPack = (projectId: string, contextPack: string) => {
-    setProjectBundles((prev) => {
-      const cur = prev[projectId];
-      if (!cur) return prev;
-      return { ...prev, [projectId]: { ...cur, contextPack } };
-    });
-    saveQueueRef.current?.enqueue(
-      `project-pack:${projectId}`,
-      { contextPack },
-      async (merged, keepalive) => {
-        await apiSaveProjectContextPack(projectId, merged.contextPack, { keepalive });
-      },
-      400,
-    );
-  };
-
-  const handleDistillProject = async (projectId: string) => {
-    setDistillingProject(true);
-    try {
-      await flushAllSaves();
-      const updated = await apiDistillProjectContextPack(projectId);
-      setProjectBundles((prev) => ({ ...prev, [projectId]: updated }));
-      setProjects((prev) =>
-        prev.map((p) => (p.id === updated.meta.id ? updated.meta : p)),
-      );
-      showToast("Context Pack updated");
-    } catch (err) {
-      reportError("Distill failed", err);
-    } finally {
-      setDistillingProject(false);
     }
   };
 
@@ -659,56 +613,59 @@ export function useWorkspace() {
     );
   };
 
+  const handleRenameResearchNote = async (
+    projectId: string,
+    noteId: string,
+    title: string,
+  ) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    try {
+      saveQueueRef.current?.cancelKey(`note:${projectId}:${noteId}`);
+      const saved = await apiSaveResearchNote(projectId, noteId, {
+        title: trimmed,
+      });
+      setProjectBundles((prev) => {
+        const cur = prev[projectId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [projectId]: {
+            ...cur,
+            researchNotes: cur.researchNotes.map((n) =>
+              n.id === noteId
+                ? { ...n, title: saved.title, updatedAt: saved.updatedAt }
+                : n,
+            ),
+          },
+        };
+      });
+      setActiveNote((prev) =>
+        prev && prev.id === noteId
+          ? { ...prev, title: saved.title, updatedAt: saved.updatedAt }
+          : prev,
+      );
+      showToast("Note renamed");
+    } catch (err) {
+      reportError("Could not rename note", err);
+    }
+  };
+
   const handleDeleteResearchNote = async (projectId: string, noteId: string) => {
     try {
       saveQueueRef.current?.cancelKey(`note:${projectId}:${noteId}`);
       await apiDeleteResearchNote(projectId, noteId);
       await refreshProjectBundle(projectId);
-      setActiveNote(null);
-      setActiveView({ kind: "project-context", projectId });
+      if (
+        activeView.kind === "research" &&
+        activeView.projectId === projectId &&
+        activeView.noteId === noteId
+      ) {
+        await handleEnterProject(projectId);
+      }
       showToast("Research note deleted");
     } catch (err) {
       reportError("Could not delete note", err);
-    }
-  };
-
-  const handlePinProjectSource = async (
-    projectId: string,
-    input: PinSourcePayload,
-  ) => {
-    try {
-      await flushAllSaves();
-      const { project } = await apiPinProjectMcpSource(projectId, input);
-      setProjectBundles((prev) => ({ ...prev, [projectId]: project }));
-      void refreshMcpHealth(activePost?.meta.id, projectId);
-      showToast("Context Pack updated");
-    } catch (err) {
-      reportError("Could not pin source", err);
-    }
-  };
-
-  const handleRefreshProjectPinned = async (projectId: string) => {
-    setRefreshingPack(true);
-    try {
-      await flushAllSaves();
-      const { project } = await apiRefreshProjectContextPack(projectId);
-      setProjectBundles((prev) => ({ ...prev, [projectId]: project }));
-      void refreshMcpHealth(activePost?.meta.id, projectId);
-      showToast("Context Pack updated");
-    } catch (err) {
-      reportError("Refresh failed", err);
-    } finally {
-      setRefreshingPack(false);
-    }
-  };
-
-  const handleUnpinProjectSource = async (projectId: string, sourceId: string) => {
-    try {
-      const { project } = await apiUnpinProjectMcpSource(projectId, sourceId);
-      setProjectBundles((prev) => ({ ...prev, [projectId]: project }));
-      void refreshMcpHealth(activePost?.meta.id, projectId);
-    } catch (err) {
-      reportError("Could not unpin source", err);
     }
   };
 
@@ -750,24 +707,34 @@ export function useWorkspace() {
     scheduleDraftSave(activePost.meta.id, { postType });
   };
 
-  const handleMovePostToProject = async (projectId: string) => {
-    if (!activePost) return;
+  const handleMovePostToProject = async (
+    postId: string,
+    projectId: string,
+  ): Promise<string | null> => {
     try {
       await flushAllSaves();
-      const nextProjectId = projectId || null;
-      const saved = await apiSaveDraft(activePost.meta.id, {
+      const nextProjectId = projectId.trim() || INBOX_PROJECT_ID;
+      const saved = await apiSaveDraft(postId, {
         projectId: nextProjectId,
       });
-      setActivePost(saved);
       setPosts((prev) =>
         prev.map((p) => (p.id === saved.meta.id ? saved.meta : p)),
       );
-      if (nextProjectId && !projectBundles[nextProjectId]) {
+      if (activePost?.meta.id === saved.meta.id) {
+        setActivePost(saved);
+      }
+      if (!projectBundles[nextProjectId]) {
         await refreshProjectBundle(nextProjectId);
       }
-      void refreshMcpHealth(saved.meta.id, nextProjectId ?? undefined);
+      const projName =
+        projectBundles[nextProjectId]?.meta.name ??
+        projects.find((p) => p.id === nextProjectId)?.name ??
+        "project";
+      showToast(`Moved to ${projName}`);
+      return nextProjectId;
     } catch (err) {
-      reportError("Could not move draft", err);
+      reportError("Could not move post", err);
+      return null;
     }
   };
 
@@ -775,60 +742,6 @@ export function useWorkspace() {
     if (!activePost) return;
     setActivePost((prev) => (prev ? { ...prev, markdown } : prev));
     scheduleDraftSave(activePost.meta.id, { markdown });
-  };
-
-  const handleContextPackChange = (contextPack: string) => {
-    if (!activePost) return;
-    const postId = activePost.meta.id;
-    setActivePost((prev) => (prev ? { ...prev, contextPack } : prev));
-    saveQueueRef.current?.enqueue(
-      `context:${postId}`,
-      { contextPack },
-      async (merged, keepalive) => {
-        await apiSaveContextPack(postId, merged.contextPack, { keepalive });
-      },
-      400,
-    );
-  };
-
-  const handlePinSource = async (input: PinSourcePayload) => {
-    if (!activePost) return;
-    try {
-      await flushAllSaves();
-      const { post } = await apiPinMcpSource(activePost.meta.id, input);
-      setActivePost(post);
-      void refreshMcpHealth(post.meta.id, post.meta.projectId);
-      showToast("Context Pack updated");
-    } catch (err) {
-      reportError("Could not pin source", err);
-    }
-  };
-
-  const handleUnpinSource = async (sourceId: string) => {
-    if (!activePost) return;
-    try {
-      const { post } = await apiUnpinMcpSource(activePost.meta.id, sourceId);
-      setActivePost(post);
-      void refreshMcpHealth(post.meta.id, post.meta.projectId);
-    } catch (err) {
-      reportError("Could not unpin source", err);
-    }
-  };
-
-  const handleRefreshContextPack = async () => {
-    if (!activePost) return;
-    setRefreshingPack(true);
-    try {
-      await flushAllSaves();
-      const { post } = await apiRefreshContextPack(activePost.meta.id);
-      setActivePost(post);
-      void refreshMcpHealth(post.meta.id, post.meta.projectId);
-      showToast("Context Pack updated");
-    } catch (err) {
-      reportError("Refresh failed", err);
-    } finally {
-      setRefreshingPack(false);
-    }
   };
 
   const handleCreateSnapshot = async (name: string, currentMd: string) => {
@@ -1073,22 +986,8 @@ export function useWorkspace() {
     if (!activePost) return null;
     try {
       await flushAllSaves();
-      let targetProjectId = update.projectId || activePost.meta.projectId;
-      if (!targetProjectId) {
-        const createdProj = await apiCreateProject({
-          name: activePost.meta.title.trim() || "Research project",
-        });
-        targetProjectId = createdProj.meta.id;
-        setProjects((prev) => [createdProj.meta, ...prev]);
-        setProjectBundles((prev) => ({ ...prev, [targetProjectId!]: createdProj }));
-        const updatedPost = await apiSaveDraft(activePost.meta.id, {
-          projectId: targetProjectId,
-        });
-        setActivePost(updatedPost);
-        setPosts((prev) =>
-          prev.map((p) => (p.id === updatedPost.meta.id ? updatedPost.meta : p)),
-        );
-      }
+      const targetProjectId =
+        update.projectId || activePost.meta.projectId || INBOX_PROJECT_ID;
 
       const res = await apiApplyResearchUpdate(targetProjectId, {
         action: update.action,
@@ -1097,7 +996,7 @@ export function useWorkspace() {
         content: update.content,
         source: "chat",
       });
-      setProjectBundles((prev) => ({ ...prev, [targetProjectId!]: res.project }));
+      setProjectBundles((prev) => ({ ...prev, [targetProjectId]: res.project }));
       setProjects((prev) =>
         prev.some((p) => p.id === res.project.meta.id)
           ? prev.map((p) => (p.id === res.project.meta.id ? res.project.meta : p))
@@ -1160,7 +1059,6 @@ export function useWorkspace() {
       setSecretStatus(saved.secretStatus);
       void refreshProviderCatalog();
       void refreshChatUsage(activePost?.meta.id);
-      void refreshMcpHealth(activePost?.meta.id, activePost?.meta.projectId);
       showToast("Settings saved");
     } catch (err) {
       reportError("Could not save settings", err);
@@ -1230,17 +1128,12 @@ export function useWorkspace() {
     activeView,
     setActiveView,
     activeNote,
-    distillingProject,
     settings,
     secretStatus,
     providers,
     catalogModels,
     mlxStatus,
     chatUsage,
-    mcpStatuses,
-    staleStatus,
-    projectStaleStatus,
-    refreshingPack,
     sendingChat,
     streamingReply,
     showToast,
@@ -1260,29 +1153,21 @@ export function useWorkspace() {
     handleResetChat,
     flushAllSaves,
     handleSelectPost,
+    handleEnterProject,
     handleCreatePost,
     handleDeletePost,
     handleCreateProject,
     handleRenameProject,
     handleDeleteProject,
-    handleSelectProjectContext,
     handleSelectResearchNote,
     handleCreateResearchNote,
-    handleChangeProjectContextPack,
-    handleDistillProject,
     handleChangeResearchNote,
+    handleRenameResearchNote,
     handleDeleteResearchNote,
-    handlePinProjectSource,
-    handleRefreshProjectPinned,
-    handleUnpinProjectSource,
     handleTitleChange,
     handlePostTypeChange,
     handleMovePostToProject,
     handleMarkdownChange,
-    handleContextPackChange,
-    handlePinSource,
-    handleUnpinSource,
-    handleRefreshContextPack,
     handleCreateSnapshot,
     handleRestoreSnapshot,
     handleSendChat,

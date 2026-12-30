@@ -1,392 +1,408 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   BookOpen,
   ChevronDown,
   ChevronRight,
   ChevronsLeft,
   FileText,
   Folder,
-  FolderOpen,
-  Layers,
+  FolderInput,
+  Inbox,
+  MoreHorizontal,
   Pencil,
   Plus,
   Search,
   Settings,
-  SquarePen,
   Trash2,
   X,
 } from "lucide-react";
-import type {
-  OutlineHeading,
-  PostMeta,
-  PostType,
-  ProjectBundle,
-  ProjectMeta,
+import {
+  INBOX_PROJECT_ID,
+  type OutlineHeading,
+  type PostMeta,
+  type PostType,
+  type ProjectBundle,
+  type ProjectMeta,
 } from "../../../shared/types.ts";
 import { cn } from "../lib/utils.ts";
 import type { SettingsSection } from "./SettingsModal.tsx";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./ui/collapsible.tsx";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "./ui/select.tsx";
 import { SimpleTooltip } from "./ui/tooltip.tsx";
 
 export type WorkspaceView =
   | { kind: "post"; postId: string }
   | { kind: "research"; projectId: string; noteId: string }
-  | { kind: "project-context"; projectId: string };
+  | { kind: "empty-project"; projectId: string };
+
+export type SidebarMode =
+  | { kind: "projects" }
+  | { kind: "project"; projectId: string };
 
 interface LeftBinderProps {
   projects: ProjectMeta[];
   projectBundles: Record<string, ProjectBundle>;
   posts: PostMeta[];
+  sidebarMode: SidebarMode;
   activeView: WorkspaceView;
   headings: OutlineHeading[];
   hasProviderKey: boolean;
   macDesktop: boolean;
   onCollapse: () => void;
+  onBackToProjects: () => void;
+  onEnterProject: (projectId: string) => void;
   onSelectPost: (postId: string) => void;
-  onCreatePost: (title: string, postType: PostType, projectId?: string) => void;
+  onCreatePost: (title: string, postType: PostType, projectId: string) => void;
   onDeletePost: (postId: string) => void;
+  onMovePostToProject: (postId: string, projectId: string) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
   onRenameProject: (projectId: string, name: string) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
-  onSelectProjectContext: (projectId: string) => void;
   onSelectResearchNote: (projectId: string, noteId: string) => void;
   onCreateResearchNote: (projectId: string, title: string) => Promise<void>;
+  onRenameResearchNote: (
+    projectId: string,
+    noteId: string,
+    title: string,
+  ) => Promise<void>;
+  onDeleteResearchNote: (projectId: string, noteId: string) => Promise<void>;
   onJumpToHeading: (pos: number) => void;
   onOpenSettings: (section?: SettingsSection) => void;
 }
 
-type PendingDelete =
-  | { kind: "post"; id: string; name: string }
-  | { kind: "project"; id: string; name: string };
+function isDefaultProject(proj: ProjectMeta): boolean {
+  return Boolean(proj.isDefault) || proj.id === INBOX_PROJECT_ID;
+}
 
 export function LeftBinder({
   projects,
   projectBundles,
   posts,
+  sidebarMode,
   activeView,
   headings,
   hasProviderKey,
   macDesktop,
   onCollapse,
+  onBackToProjects,
+  onEnterProject,
   onSelectPost,
   onCreatePost,
   onDeletePost,
+  onMovePostToProject,
   onCreateProject,
   onRenameProject,
   onDeleteProject,
-  onSelectProjectContext,
   onSelectResearchNote,
   onCreateResearchNote,
+  onRenameResearchNote,
+  onDeleteResearchNote,
   onJumpToHeading,
   onOpenSettings,
 }: LeftBinderProps) {
-  const [filter, setFilter] = useState<"all" | PostType>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [newTitle, setNewTitle] = useState("");
-  const [newType, setNewType] = useState<PostType>("long-form");
-  const [showNew, setShowNew] = useState(false);
+  // Separate search strings for Level 1 (Projects) vs Level 2 (Active Project)
+  const [projectsSearch, setProjectsSearch] = useState("");
+  const [projectSearch, setProjectSearch] = useState("");
+  const [postFilter, setPostFilter] = useState<"all" | PostType>("all");
 
+  // Level 1: create project
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
-  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(
-    () => new Set(),
-  );
 
-  // Inline new-draft form per project
-  const [newPostProjectId, setNewPostProjectId] = useState<string | null>(null);
-  const [newProjPostTitle, setNewProjPostTitle] = useState("");
-  const [newProjPostType, setNewProjPostType] = useState<PostType>("long-form");
+  // Level 2: create post / research note
+  const [showNewPost, setShowNewPost] = useState(false);
+  const [newPostTitle, setNewPostTitle] = useState("");
+  const [newPostType, setNewPostType] = useState<PostType>("long-form");
 
-  // Inline project rename
-  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState("");
+  const [showNewNote, setShowNewNote] = useState(false);
+  const [newNoteTitle, setNewNoteTitle] = useState("");
 
-  // Collapsible Notion sections
-  const [projectsOpen, setProjectsOpen] = useState(true);
-  const [draftsOpen, setDraftsOpen] = useState(true);
+  // Section collapse state inside Level 2
+  const [researchOpen, setResearchOpen] = useState(true);
+  const [postsOpen, setPostsOpen] = useState(true);
   const [outlineOpen, setOutlineOpen] = useState(false);
 
-  // Controlled AlertDialog for destructive deletes
-  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  // Inline rename
+  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(
+    null,
+  );
+  const [renameProjectValue, setRenameProjectValue] = useState("");
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const ungroupedPosts = posts.filter((p) => {
-    if (p.projectId) return false;
-    if (filter !== "all" && p.postType !== filter) return false;
-    if (normalizedQuery && !p.title.toLowerCase().includes(normalizedQuery)) {
-      return false;
-    }
-    return true;
-  });
+  const [renamingNoteId, setRenamingNoteId] = useState<string | null>(null);
+  const [renameNoteValue, setRenameNoteValue] = useState("");
 
-  // Auto-expand project containing the active view
+  // Popover menus (project row menu, active project header menu, post row menu)
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [moveSubmenuOpen, setMoveSubmenuOpen] = useState(false);
+  const [confirmProjectDeleteId, setConfirmProjectDeleteId] = useState<
+    string | null
+  >(null);
+  const [confirmInlineDeleteKey, setConfirmInlineDeleteKey] = useState<
+    string | null
+  >(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
-    let targetProjId: string | undefined;
-    if (activeView.kind === "research" || activeView.kind === "project-context") {
-      targetProjId = activeView.projectId;
-    } else {
-      targetProjId = posts.find((p) => p.id === activeView.postId)?.projectId;
-    }
-    if (!targetProjId) return;
-    setExpandedProjects((prev) => {
-      if (prev.has(targetProjId!)) return prev;
-      const next = new Set(prev);
-      next.add(targetProjId!);
-      return next;
-    });
-  }, [activeView, posts]);
+    setShowNewPost(false);
+    setShowNewNote(false);
+    setProjectSearch("");
+    setPostFilter("all");
+    setOpenMenuKey(null);
+    setMoveSubmenuOpen(false);
+    setConfirmProjectDeleteId(null);
+    setConfirmInlineDeleteKey(null);
+    setRenamingNoteId(null);
+    setRenamingProjectId(null);
+  }, [sidebarMode.kind === "project" ? sidebarMode.projectId : "__projects__"]);
 
-  const setProjectExpanded = (id: string, open: boolean) => {
-    setExpandedProjects((prev) => {
-      const next = new Set(prev);
-      if (open) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  };
+  useEffect(() => {
+    if (!confirmInlineDeleteKey) return;
+    const timer = setTimeout(() => setConfirmInlineDeleteKey(null), 3000);
+    return () => clearTimeout(timer);
+  }, [confirmInlineDeleteKey]);
 
-  const handleCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    onCreatePost(newTitle.trim() || "Untitled", newType);
-    setNewTitle("");
-    setShowNew(false);
-    setDraftsOpen(true);
-  };
-
-  const handleCreateInProject = (e: React.FormEvent, projectId: string) => {
-    e.preventDefault();
-    onCreatePost(
-      newProjPostTitle.trim() || "Untitled",
-      newProjPostType,
-      projectId,
-    );
-    setNewProjPostTitle("");
-    setNewProjPostType("long-form");
-    setNewPostProjectId(null);
-    setProjectExpanded(projectId, true);
-  };
+  useEffect(() => {
+    if (!openMenuKey) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpenMenuKey(null);
+        setMoveSubmenuOpen(false);
+        setConfirmProjectDeleteId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpenMenuKey(null);
+        setMoveSubmenuOpen(false);
+        setConfirmProjectDeleteId(null);
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuKey]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = newProjectName.trim();
     if (!name) return;
-    await onCreateProject(name);
     setNewProjectName("");
     setShowNewProject(false);
-    setProjectsOpen(true);
-  };
-
-  const startRenameProject = (proj: ProjectMeta) => {
-    setRenamingProjectId(proj.id);
-    setRenameValue(proj.name);
+    await onCreateProject(name);
   };
 
   const commitRenameProject = async (proj: ProjectMeta) => {
-    const trimmed = renameValue.trim();
+    const trimmed = renameProjectValue.trim();
     setRenamingProjectId(null);
     if (trimmed && trimmed !== proj.name) {
       await onRenameProject(proj.id, trimmed);
     }
   };
 
-  const confirmPendingDelete = () => {
-    if (!pendingDelete) return;
-    const target = pendingDelete;
-    setPendingDelete(null);
-    if (target.kind === "post") {
-      onDeletePost(target.id);
-    } else {
-      void onDeleteProject(target.id);
+  const commitRenameNote = async (
+    projectId: string,
+    noteId: string,
+    originalTitle: string,
+  ) => {
+    const trimmed = renameNoteValue.trim();
+    setRenamingNoteId(null);
+    if (trimmed && trimmed !== originalTitle) {
+      await onRenameResearchNote(projectId, noteId, trimmed);
     }
   };
 
-  const renderPostRow = (post: PostMeta, indented = false) => {
-    const isActive =
-      activeView.kind === "post" && activeView.postId === post.id;
+  const countProjectItems = (projectId: string) => ({
+    postCount: posts.filter((p) => p.projectId === projectId).length,
+    noteCount: projectBundles[projectId]?.researchNotes.length ?? 0,
+  });
+
+  const renderProjectDeleteConfirm = (proj: ProjectMeta) => {
+    const { postCount, noteCount } = countProjectItems(proj.id);
     return (
-      <div
-        key={post.id}
-        className={cn(
-          "group flex h-7 items-center justify-between gap-1 rounded-[6px] pr-1.5 transition-colors",
-          indented ? "pl-6" : "pl-2",
-          isActive
-            ? "bg-active font-medium text-ink"
-            : "text-[#57544d] hover:bg-[rgba(55,53,47,0.055)]",
-        )}
-      >
-        <button
-          type="button"
-          onClick={() => onSelectPost(post.id)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/30 rounded-[4px]"
-        >
-          <FileText
-            className={cn(
-              "h-[13.5px] w-[13.5px] shrink-0",
-              isActive ? "text-ink" : "text-ink-muted",
-            )}
-          />
-          <span className="truncate text-[13px]">{post.title || "Untitled"}</span>
-        </button>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <span
-            className={cn(
-              "rounded px-1 text-[9.5px] text-ink-muted",
-              posts.length > 1 && "group-hover:hidden",
-            )}
-          >
-            {post.postType === "long-form" ? "L" : "S"}
+      <div className="space-y-2 p-1.5">
+        <p className="text-[11.5px] leading-snug text-ink">
+          Delete <strong>{proj.name}</strong>?{" "}
+          <span className="text-ink-secondary">
+            {postCount} post{postCount === 1 ? "" : "s"} will move to Inbox.{" "}
+            {noteCount} research note{noteCount === 1 ? "" : "s"} will be
+            permanently removed.
           </span>
-          {posts.length > 1 && (
-            <SimpleTooltip label="Delete draft" side="right">
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`Delete ${post.title || "Untitled"}`}
-                onClick={() =>
-                  setPendingDelete({
-                    kind: "post",
-                    id: post.id,
-                    name: post.title || "Untitled",
-                  })
-                }
-                className="hidden text-ink-muted hover:bg-active hover:text-danger-solid group-hover:flex"
-              >
-                <Trash2 className="h-3 w-3" />
-              </Button>
-            </SimpleTooltip>
-          )}
+        </p>
+        <div className="flex justify-end gap-1">
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => setConfirmProjectDeleteId(null)}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            size="xs"
+            onClick={() => {
+              setOpenMenuKey(null);
+              setConfirmProjectDeleteId(null);
+              void onDeleteProject(proj.id);
+            }}
+          >
+            Delete
+          </Button>
         </div>
       </div>
     );
   };
 
-  return (
-    <aside className="group/sidebar flex h-screen w-[256px] shrink-0 select-none flex-col border-r border-border bg-surface-sidebar text-ink">
-      {/* Top workspace switcher strip */}
-      <div
-        className={cn(
-          "anvil-drag flex h-11 shrink-0 items-center justify-between px-2.5",
-          macDesktop && "pl-[76px]",
-        )}
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-ink text-[11px] font-semibold text-white">
-            A
-          </span>
-          <span className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-ink">
-            Anvil
-          </span>
-        </div>
+  // =========================================================================
+  // LEVEL 1: Searchable Projects List
+  // =========================================================================
+  if (sidebarMode.kind === "projects") {
+    const q = projectsSearch.trim().toLowerCase();
+    const inboxProject = projects.find(isDefaultProject) ?? null;
+    const regularProjects = projects.filter((p) => !isDefaultProject(p));
 
-        <div className="anvil-no-drag flex items-center gap-0.5">
-          <SimpleTooltip label="New draft">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="New draft"
-              onClick={() => {
-                setDraftsOpen(true);
-                setShowNew((v) => !v);
-              }}
-            >
-              <SquarePen className="h-[15px] w-[15px]" />
-            </Button>
-          </SimpleTooltip>
-          <SimpleTooltip label="Close sidebar" shortcut="⌘\">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Close sidebar"
-              onClick={onCollapse}
-              className="opacity-70 transition-all group-hover/sidebar:opacity-100"
-            >
-              <ChevronsLeft className="h-4 w-4" />
-            </Button>
-          </SimpleTooltip>
-        </div>
-      </div>
+    const matchProject = (proj: ProjectMeta) => {
+      const projPosts = posts.filter((p) => p.projectId === proj.id);
+      const projNotes = projectBundles[proj.id]?.researchNotes ?? [];
+      if (!q) {
+        return { visible: true, postCount: projPosts.length, matchingItems: 0 };
+      }
+      const nameMatch = proj.name.toLowerCase().includes(q);
+      const matchingPosts = projPosts.filter((p) =>
+        p.title.toLowerCase().includes(q),
+      ).length;
+      const matchingNotes = projNotes.filter((n) =>
+        n.title.toLowerCase().includes(q),
+      ).length;
+      const matchingItems = matchingPosts + matchingNotes;
+      return {
+        visible: nameMatch || matchingItems > 0,
+        postCount: projPosts.length,
+        matchingItems,
+      };
+    };
 
-      {/* Search row */}
-      <div className="px-2 pb-2">
-        <div className="flex h-7 items-center gap-2 rounded-[6px] px-2 text-[13px] text-ink-secondary transition-colors focus-within:bg-hover hover:bg-hover">
-          <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search drafts & notes…"
-            className="min-w-0 flex-1 select-text bg-transparent text-[13px] text-ink placeholder:text-ink-muted outline-none"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              aria-label="Clear search"
-              className="text-ink-muted hover:text-ink"
-            >
-              <X className="h-3 w-3" />
-            </button>
+    const inboxMatch = inboxProject ? matchProject(inboxProject) : null;
+    const filteredRegular = regularProjects
+      .map((proj) => ({ proj, ...matchProject(proj) }))
+      .filter((entry) => entry.visible);
+
+    const anyVisible = Boolean(inboxMatch?.visible) || filteredRegular.length > 0;
+
+    return (
+      <aside className="group/sidebar flex h-screen w-[256px] shrink-0 flex-col border-r border-border bg-surface-sidebar text-ink select-none">
+        {/* Top strip */}
+        <div
+          className={cn(
+            "anvil-drag flex h-11 shrink-0 items-center justify-between px-2.5",
+            macDesktop && "pl-[76px]",
           )}
-        </div>
-      </div>
-
-      {/* Scrollable Notion navigation sections */}
-      <div className="flex-1 space-y-3 overflow-y-auto px-2 pb-6">
-        {/* Projects (1-level folders) */}
-        <Collapsible open={projectsOpen} onOpenChange={setProjectsOpen}>
-          <div className="flex h-6 items-center justify-between px-1.5">
-            <CollapsibleTrigger className="flex items-center gap-1 rounded text-[11.5px] font-medium text-ink-secondary outline-none transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30">
-              {projectsOpen ? (
-                <ChevronDown className="h-3 w-3 text-ink-muted" />
-              ) : (
-                <ChevronRight className="h-3 w-3 text-ink-muted" />
-              )}
-              <span>Projects</span>
-              {projects.length > 0 && (
-                <span className="ml-0.5 text-[10.5px] tabular-nums text-ink-muted">
-                  {projects.length}
-                </span>
-              )}
-            </CollapsibleTrigger>
-            <SimpleTooltip label="New project" side="right">
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-ink text-[11px] font-semibold text-white">
+              A
+            </span>
+            <span className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-ink">
+              Anvil
+            </span>
+          </div>
+          <div className="anvil-no-drag flex items-center gap-0.5">
+            <SimpleTooltip label="New project">
               <Button
                 variant="ghost"
-                size="icon-xs"
+                size="icon-sm"
                 aria-label="New project"
-                onClick={() => {
-                  setProjectsOpen(true);
-                  setShowNewProject((v) => !v);
-                }}
-                className="text-ink-muted"
+                onClick={() => setShowNewProject((v) => !v)}
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-[15px] w-[15px]" />
+              </Button>
+            </SimpleTooltip>
+            <SimpleTooltip label="Close sidebar" shortcut="⌘\">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Close sidebar"
+                onClick={onCollapse}
+                className="opacity-70 transition-opacity group-hover/sidebar:opacity-100"
+              >
+                <ChevronsLeft className="h-4 w-4" />
               </Button>
             </SimpleTooltip>
           </div>
+        </div>
 
-          <CollapsibleContent className="mt-0.5 space-y-0.5">
+        {/* Search projects, posts, notes */}
+        <div className="px-2 pb-2">
+          <div className="flex h-7 items-center gap-2 rounded-[6px] px-2 text-[13px] text-ink-secondary transition-colors focus-within:bg-hover hover:bg-hover">
+            <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <input
+              type="text"
+              value={projectsSearch}
+              onChange={(e) => setProjectsSearch(e.target.value)}
+              placeholder="Search projects, posts, notes…"
+              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink placeholder:text-ink-muted outline-none select-text"
+            />
+            {projectsSearch && (
+              <button
+                type="button"
+                onClick={() => setProjectsSearch("")}
+                title="Clear search"
+                className="text-ink-muted hover:text-ink"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 space-y-2 overflow-y-auto px-2 pb-6">
+          {/* Pinned Inbox project (non-deletable, no rename) */}
+          {inboxProject && inboxMatch?.visible && (
+            <>
+              <button
+                type="button"
+                onClick={() => onEnterProject(inboxProject.id)}
+                className="flex h-8 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left transition-colors hover:bg-[rgba(55,53,47,0.055)]"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Inbox className="h-[15px] w-[15px] shrink-0 text-ink-secondary" />
+                  <span className="truncate text-[13px] font-medium text-ink">
+                    {inboxProject.name}
+                  </span>
+                </span>
+                <span className="shrink-0 text-[10.5px] tabular-nums text-ink-muted">
+                  {q && inboxMatch.matchingItems > 0
+                    ? `${inboxMatch.matchingItems} match${inboxMatch.matchingItems === 1 ? "" : "es"}`
+                    : inboxMatch.postCount}
+                </span>
+              </button>
+              <div className="mx-1 border-t border-[rgba(55,53,47,0.08)]" />
+            </>
+          )}
+
+          {/* Projects header */}
+          <section className="space-y-0.5">
+            <div className="flex h-6 items-center justify-between px-1.5">
+              <span className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary">
+                <span>Projects</span>
+                {regularProjects.length > 0 && (
+                  <span className="tabular-nums text-ink-muted">
+                    {filteredRegular.length}
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowNewProject((v) => !v)}
+                title="New project"
+                className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
             {showNewProject && (
               <form
                 onSubmit={(e) => void handleCreateProject(e)}
@@ -398,7 +414,7 @@ export function LeftBinder({
                   onChange={(e) => setNewProjectName(e.target.value)}
                   placeholder="Project name…"
                   autoFocus
-                  className="w-full select-text rounded px-1.5 py-1 text-[13px] text-ink placeholder:text-ink-muted outline-none"
+                  className="w-full rounded px-1.5 py-1 text-[13px] text-ink placeholder:text-ink-muted outline-none select-text"
                 />
                 <div className="flex justify-end gap-1">
                   <Button
@@ -415,351 +431,429 @@ export function LeftBinder({
               </form>
             )}
 
-            {projects.length === 0 && !showNewProject && (
-              <p className="px-2.5 py-1 text-[11.5px] text-ink-muted">
-                Group related drafts &amp; shared research.
+            {q && !anyVisible && (
+              <div className="rounded-[8px] border border-border bg-white px-3 py-4 text-center">
+                <p className="text-[12px] text-ink-secondary">
+                  No matching projects, posts, or notes.
+                </p>
+                <Button
+                  variant="subtle"
+                  size="xs"
+                  onClick={() => setProjectsSearch("")}
+                  className="mt-2"
+                >
+                  Clear
+                </Button>
+              </div>
+            )}
+
+            {!q && regularProjects.length === 0 && !showNewProject && (
+              <p className="px-2 py-1.5 text-[11.5px] leading-snug text-ink-muted">
+                Create a project to keep related posts and research together.
               </p>
             )}
 
-            {projects.map((proj) => {
+            {filteredRegular.map(({ proj, postCount, matchingItems }) => {
               const isRenaming = renamingProjectId === proj.id;
-              const bundle = projectBundles[proj.id];
-              const projPosts = posts.filter((p) => {
-                if (p.projectId !== proj.id) return false;
-                if (filter !== "all" && p.postType !== filter) return false;
-                if (
-                  normalizedQuery &&
-                  !p.title.toLowerCase().includes(normalizedQuery)
-                ) {
-                  return false;
-                }
-                return true;
-              });
-              const notes = (bundle?.researchNotes ?? []).filter((n) =>
-                normalizedQuery
-                  ? n.title.toLowerCase().includes(normalizedQuery)
-                  : true,
-              );
-              const hasSearchMatch =
-                Boolean(normalizedQuery) &&
-                (projPosts.length > 0 || notes.length > 0);
-              const isExpanded = expandedProjects.has(proj.id) || hasSearchMatch;
-              const isCtxActive =
-                activeView.kind === "project-context" &&
-                activeView.projectId === proj.id;
+              const menuKey = `proj:${proj.id}`;
+              const menuOpen = openMenuKey === menuKey;
 
               return (
-                <Collapsible
+                <div
                   key={proj.id}
-                  open={isExpanded}
-                  onOpenChange={(open) => setProjectExpanded(proj.id, open)}
-                  className="space-y-0.5"
+                  className="group/proj relative flex h-8 items-center justify-between gap-1 rounded-[6px] px-2 transition-colors hover:bg-[rgba(55,53,47,0.055)]"
                 >
-                  <div className="group/proj flex h-7 items-center justify-between gap-1 rounded-[6px] px-1.5 hover:bg-[rgba(55,53,47,0.055)]">
-                    {isRenaming ? (
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <FolderOpen className="h-[14px] w-[14px] shrink-0 text-ink-secondary" />
-                        <input
-                          type="text"
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onBlur={() => void commitRenameProject(proj)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              void commitRenameProject(proj);
-                            } else if (e.key === "Escape") {
-                              setRenamingProjectId(null);
-                            }
+                  {isRenaming ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <Folder className="h-[15px] w-[15px] shrink-0 text-ink-secondary" />
+                      <input
+                        type="text"
+                        value={renameProjectValue}
+                        onChange={(e) => setRenameProjectValue(e.target.value)}
+                        onBlur={() => void commitRenameProject(proj)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitRenameProject(proj);
+                          } else if (e.key === "Escape") {
+                            setRenamingProjectId(null);
+                          }
+                        }}
+                        autoFocus
+                        className="min-w-0 flex-1 rounded bg-white px-1.5 py-0.5 text-[13px] font-medium text-ink ring-1 ring-accent outline-none select-text"
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onEnterProject(proj.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <Folder className="h-[15px] w-[15px] shrink-0 text-ink-secondary" />
+                        <span className="truncate text-[13px] font-medium text-ink">
+                          {proj.name}
+                        </span>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {!menuOpen && (
+                          <span className="pr-0.5 text-[10.5px] tabular-nums text-ink-muted group-hover/proj:hidden">
+                            {q && matchingItems > 0
+                              ? `${matchingItems} match${matchingItems === 1 ? "" : "es"}`
+                              : postCount}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmProjectDeleteId(null);
+                            setOpenMenuKey((cur) =>
+                              cur === menuKey ? null : menuKey,
+                            );
                           }}
-                          autoFocus
-                          className="min-w-0 flex-1 select-text rounded bg-white px-1.5 py-0.5 text-[13px] font-medium text-ink ring-1 ring-accent outline-none"
-                        />
+                          title="Project actions"
+                          className={cn(
+                            "h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-ink",
+                            menuOpen
+                              ? "flex bg-active text-ink"
+                              : "hidden group-hover/proj:flex",
+                          )}
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </button>
                       </div>
+
+                      {menuOpen && (
+                        <div
+                          ref={menuRef}
+                          onClick={(e) => e.stopPropagation()}
+                          className="notion-popover absolute right-0 top-8 z-40 w-56 rounded-[10px] p-1.5"
+                        >
+                          {confirmProjectDeleteId === proj.id ? (
+                            renderProjectDeleteConfirm(proj)
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  setRenamingProjectId(proj.id);
+                                  setRenameProjectValue(proj.name);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-ink hover:bg-hover"
+                              >
+                                <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
+                                <span>Rename</span>
+                              </button>
+                              <div className="my-1 border-t border-[rgba(55,53,47,0.08)]" />
+                              <button
+                                type="button"
+                                onClick={() => setConfirmProjectDeleteId(proj.id)}
+                                className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-danger hover:bg-danger-bg"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Delete project</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        </div>
+
+        {/* Pinned bottom footer: Settings */}
+        <div className="mt-auto shrink-0 border-t border-[rgba(55,53,47,0.08)] p-2">
+          <button
+            type="button"
+            onClick={() => onOpenSettings("providers")}
+            className="flex h-7 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left text-[13px] font-medium text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Settings className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+              <span className="truncate">Settings</span>
+              {!hasProviderKey && (
+                <span
+                  title="Add a model API key in Settings"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning-dot"
+                />
+              )}
+            </span>
+            <span className="shrink-0 font-mono text-[10.5px] font-normal text-ink-muted">
+              ⌘,
+            </span>
+          </button>
+        </div>
+      </aside>
+    );
+  }
+
+  // =========================================================================
+  // LEVEL 2: Active Project View (Flat Research + Posts, room for Chats)
+  // =========================================================================
+  const activeProject =
+    projects.find((p) => p.id === sidebarMode.projectId) ??
+    projects.find(isDefaultProject) ??
+    projects[0];
+
+  if (!activeProject) return null;
+
+  const isInbox = isDefaultProject(activeProject);
+  const projectBundle = projectBundles[activeProject.id];
+  const allNotes = projectBundle?.researchNotes ?? [];
+  const allProjectPosts = posts.filter((p) => p.projectId === activeProject.id);
+
+  const q = projectSearch.trim().toLowerCase();
+  const visibleNotes = allNotes.filter((n) =>
+    q ? n.title.toLowerCase().includes(q) : true,
+  );
+  const visiblePosts = allProjectPosts.filter((p) => {
+    if (postFilter !== "all" && p.postType !== postFilter) return false;
+    if (q && !p.title.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const handleCreatePostSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onCreatePost(newPostTitle.trim() || "Untitled", newPostType, activeProject.id);
+    setNewPostTitle("");
+    setNewPostType("long-form");
+    setShowNewPost(false);
+    setPostsOpen(true);
+  };
+
+  const handleCreateNoteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newNoteTitle.trim() || "Untitled note";
+    setNewNoteTitle("");
+    setShowNewNote(false);
+    setResearchOpen(true);
+    await onCreateResearchNote(activeProject.id, title);
+  };
+
+  const moveTargets = projects.filter((p) => p.id !== activeProject.id);
+  const headerMenuKey = `header:${activeProject.id}`;
+  const headerMenuOpen = openMenuKey === headerMenuKey;
+
+  return (
+    <aside className="group/sidebar flex h-screen w-[256px] shrink-0 flex-col border-r border-border bg-surface-sidebar text-ink select-none">
+      {/* Top strip: Back to Projects + Collapse */}
+      <div
+        className={cn(
+          "anvil-drag flex h-11 shrink-0 items-center justify-between px-2",
+          macDesktop && "pl-[76px]",
+        )}
+      >
+        <button
+          type="button"
+          onClick={onBackToProjects}
+          className="anvil-no-drag flex h-7 items-center gap-1 rounded-[6px] px-1.5 text-[12.5px] font-medium text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Projects</span>
+        </button>
+
+        <SimpleTooltip label="Close sidebar" shortcut="⌘\">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Close sidebar"
+            onClick={onCollapse}
+            className="anvil-no-drag opacity-70 transition-opacity group-hover/sidebar:opacity-100"
+          >
+            <ChevronsLeft className="h-4 w-4" />
+          </Button>
+        </SimpleTooltip>
+      </div>
+
+      {/* Active Project Header */}
+      <div className="relative flex items-center justify-between gap-1 px-3 pb-2">
+        {renamingProjectId === activeProject.id ? (
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Folder className="h-4 w-4 shrink-0 text-ink-secondary" />
+            <input
+              type="text"
+              value={renameProjectValue}
+              onChange={(e) => setRenameProjectValue(e.target.value)}
+              onBlur={() => void commitRenameProject(activeProject)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitRenameProject(activeProject);
+                } else if (e.key === "Escape") {
+                  setRenamingProjectId(null);
+                }
+              }}
+              autoFocus
+              className="min-w-0 flex-1 rounded bg-white px-1.5 py-0.5 text-[14px] font-semibold text-ink ring-1 ring-accent outline-none select-text"
+            />
+          </div>
+        ) : (
+          <>
+            <div
+              onDoubleClick={() => {
+                if (!isInbox) {
+                  setRenamingProjectId(activeProject.id);
+                  setRenameProjectValue(activeProject.name);
+                }
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2"
+            >
+              {isInbox ? (
+                <Inbox className="h-4 w-4 shrink-0 text-ink-secondary" />
+              ) : (
+                <Folder className="h-4 w-4 shrink-0 text-ink-secondary" />
+              )}
+              <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
+                {activeProject.name}
+              </span>
+            </div>
+
+            {!isInbox && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmProjectDeleteId(null);
+                    setOpenMenuKey((cur) =>
+                      cur === headerMenuKey ? null : headerMenuKey,
+                    );
+                  }}
+                  title="Project options"
+                  className={cn(
+                    "flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-ink-muted transition-colors hover:bg-hover hover:text-ink",
+                    headerMenuOpen && "bg-active text-ink",
+                  )}
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </button>
+
+                {headerMenuOpen && (
+                  <div
+                    ref={menuRef}
+                    className="notion-popover absolute right-2 top-7 z-40 w-56 rounded-[10px] p-1.5"
+                  >
+                    {confirmProjectDeleteId === activeProject.id ? (
+                      renderProjectDeleteConfirm(activeProject)
                     ) : (
                       <>
-                        <CollapsibleTrigger
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            startRenameProject(proj);
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenMenuKey(null);
+                            setRenamingProjectId(activeProject.id);
+                            setRenameProjectValue(activeProject.name);
                           }}
-                          title="Double-click to rename"
-                          className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                          className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-ink hover:bg-hover"
                         >
-                          {isExpanded ? (
-                            <ChevronDown className="h-3 w-3 shrink-0 text-ink-muted" />
-                          ) : (
-                            <ChevronRight className="h-3 w-3 shrink-0 text-ink-muted" />
-                          )}
-                          {isExpanded ? (
-                            <FolderOpen className="h-[14px] w-[14px] shrink-0 text-ink-secondary" />
-                          ) : (
-                            <Folder className="h-[14px] w-[14px] shrink-0 text-ink-secondary" />
-                          )}
-                          <span className="truncate text-[13px] font-medium text-ink">
-                            {proj.name}
-                          </span>
-                        </CollapsibleTrigger>
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/proj:opacity-100 focus-within:opacity-100">
-                          <SimpleTooltip label="New draft in project">
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label="New draft in project"
-                              onClick={() => {
-                                setProjectExpanded(proj.id, true);
-                                setNewPostProjectId((cur) =>
-                                  cur === proj.id ? null : proj.id,
-                                );
-                                setNewProjPostTitle("");
-                                setNewProjPostType("long-form");
-                              }}
-                              className="text-ink-muted hover:bg-active"
-                            >
-                              <Plus className="h-3 w-3" />
-                            </Button>
-                          </SimpleTooltip>
-                          <SimpleTooltip label="Rename project">
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label="Rename project"
-                              onClick={() => startRenameProject(proj)}
-                              className="text-ink-muted hover:bg-active"
-                            >
-                              <Pencil className="h-2.5 w-2.5" />
-                            </Button>
-                          </SimpleTooltip>
-                          <SimpleTooltip label="Delete project (keeps drafts)">
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`Delete project ${proj.name}`}
-                              onClick={() =>
-                                setPendingDelete({
-                                  kind: "project",
-                                  id: proj.id,
-                                  name: proj.name,
-                                })
-                              }
-                              className="text-ink-muted hover:bg-active hover:text-danger-solid"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
-                          </SimpleTooltip>
-                        </div>
+                          <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
+                          <span>Rename</span>
+                        </button>
+                        <div className="my-1 border-t border-[rgba(55,53,47,0.08)]" />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmProjectDeleteId(activeProject.id)
+                          }
+                          className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-danger hover:bg-danger-bg"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Delete project</span>
+                        </button>
                       </>
                     )}
                   </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
 
-                  <CollapsibleContent className="space-y-0.5">
-                    {/* Shared project context pack */}
-                    <button
-                      type="button"
-                      onClick={() => onSelectProjectContext(proj.id)}
-                      className={cn(
-                        "flex h-6 w-full items-center gap-2 rounded-[5px] pl-6 pr-2 text-left text-[12px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent/30",
-                        isCtxActive
-                          ? "bg-active font-medium text-ink"
-                          : "text-ink-secondary hover:bg-[rgba(55,53,47,0.055)] hover:text-ink",
-                      )}
-                    >
-                      <Layers className="h-3 w-3 shrink-0 text-ai" />
-                      <span className="truncate">Context Pack</span>
-                    </button>
+      {/* Scoped search inside active project */}
+      <div className="px-2 pb-2.5">
+        <div className="flex h-7 items-center gap-2 rounded-[6px] px-2 text-[13px] text-ink-secondary transition-colors focus-within:bg-hover hover:bg-hover">
+          <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+          <input
+            type="text"
+            value={projectSearch}
+            onChange={(e) => setProjectSearch(e.target.value)}
+            placeholder={`Search in ${activeProject.name}…`}
+            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink placeholder:text-ink-muted outline-none select-text"
+          />
+          {projectSearch && (
+            <button
+              type="button"
+              onClick={() => setProjectSearch("")}
+              title="Clear search"
+              className="text-ink-muted hover:text-ink"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
 
-                    {/* Inline new-draft form inside project */}
-                    {newPostProjectId === proj.id && (
-                      <form
-                        onSubmit={(e) => handleCreateInProject(e, proj.id)}
-                        className="my-1 ml-5 space-y-1.5 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-white p-2"
-                      >
-                        <input
-                          type="text"
-                          value={newProjPostTitle}
-                          onChange={(e) => setNewProjPostTitle(e.target.value)}
-                          placeholder="Untitled…"
-                          autoFocus
-                          className="w-full select-text rounded px-1.5 py-1 text-[12.5px] text-ink placeholder:text-ink-muted outline-none"
-                        />
-                        <div className="flex items-center justify-between gap-2">
-                          <Select
-                            value={newProjPostType}
-                            onValueChange={(v) =>
-                              setNewProjPostType(v as PostType)
-                            }
-                          >
-                            <SelectTrigger
-                              size="xs"
-                              aria-label="Draft type"
-                              className="bg-surface-sidebar"
-                            >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="long-form">Long-form</SelectItem>
-                              <SelectItem value="short-form">Short-form</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <div className="flex items-center gap-1">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => setNewPostProjectId(null)}
-                            >
-                              Cancel
-                            </Button>
-                            <Button type="submit" variant="primary" size="xs">
-                              Create
-                            </Button>
-                          </div>
-                        </div>
-                      </form>
-                    )}
-
-                    {/* Drafts inside project */}
-                    {projPosts.map((p) => renderPostRow(p, true))}
-
-                    {/* Research notes sub-group */}
-                    <div className="group/res flex h-5 items-center justify-between pl-6 pr-1.5 pt-1">
-                      <span className="text-[10.5px] font-medium text-ink-muted">
-                        Research
-                      </span>
-                      <SimpleTooltip label="Add research note" side="right">
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label="Add research note"
-                          onClick={() =>
-                            void onCreateResearchNote(
-                              proj.id,
-                              "New research note",
-                            )
-                          }
-                          className="h-4 w-4 text-ink-muted hover:bg-active"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </Button>
-                      </SimpleTooltip>
-                    </div>
-
-                    {notes.map((note) => {
-                      const isNoteActive =
-                        activeView.kind === "research" &&
-                        activeView.projectId === proj.id &&
-                        activeView.noteId === note.id;
-                      return (
-                        <button
-                          key={note.id}
-                          type="button"
-                          onClick={() => onSelectResearchNote(proj.id, note.id)}
-                          className={cn(
-                            "flex h-6 w-full items-center gap-2 rounded-[5px] pl-6 pr-2 text-left text-[12px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent/30",
-                            isNoteActive
-                              ? "bg-active font-medium text-ink"
-                              : "text-ink-secondary hover:bg-[rgba(55,53,47,0.055)] hover:text-ink",
-                          )}
-                        >
-                          <BookOpen className="h-3 w-3 shrink-0 text-ink-muted" />
-                          <span className="truncate">{note.title}</span>
-                        </button>
-                      );
-                    })}
-                  </CollapsibleContent>
-                </Collapsible>
-              );
-            })}
-          </CollapsibleContent>
-        </Collapsible>
-
-        {/* Drafts (ungrouped) */}
-        <Collapsible open={draftsOpen} onOpenChange={setDraftsOpen}>
+      {/* Flat top-level categories (Research, Posts — ready for Chats sibling later) */}
+      <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-6">
+        {/* Research section */}
+        <section>
           <div className="flex h-6 items-center justify-between px-1.5">
-            <CollapsibleTrigger className="flex items-center gap-1 rounded text-[11.5px] font-medium text-ink-secondary outline-none transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30">
-              {draftsOpen ? (
+            <button
+              type="button"
+              onClick={() => setResearchOpen((v) => !v)}
+              className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+            >
+              {researchOpen ? (
                 <ChevronDown className="h-3 w-3 text-ink-muted" />
               ) : (
                 <ChevronRight className="h-3 w-3 text-ink-muted" />
               )}
-              <span>Drafts</span>
+              <span>Research</span>
               <span className="ml-0.5 text-[10.5px] tabular-nums text-ink-muted">
-                {ungroupedPosts.length}
+                {visibleNotes.length}
               </span>
-            </CollapsibleTrigger>
-            <div className="flex items-center gap-0.5">
-              {posts.length > 0 &&
-                (["all", "long-form", "short-form"] as const).map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => setFilter(item)}
-                    className={cn(
-                      "rounded px-1 py-0.5 text-[10px] transition-colors",
-                      filter === item
-                        ? "bg-[rgba(55,53,47,0.09)] font-medium text-ink"
-                        : "text-ink-muted hover:bg-[rgba(55,53,47,0.05)] hover:text-ink-secondary",
-                    )}
-                  >
-                    {item === "all"
-                      ? "All"
-                      : item === "long-form"
-                        ? "Long"
-                        : "Short"}
-                  </button>
-                ))}
-              <SimpleTooltip label="Add draft" side="right">
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Add draft"
-                  onClick={() => {
-                    setDraftsOpen(true);
-                    setShowNew((v) => !v);
-                  }}
-                  className="ml-0.5 text-ink-muted"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </Button>
-              </SimpleTooltip>
-            </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setResearchOpen(true);
+                setShowNewNote((v) => !v);
+                setNewNoteTitle("");
+              }}
+              title="New research note"
+              className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
           </div>
 
-          <CollapsibleContent className="mt-0.5 space-y-0.5">
-            {showNew && (
-              <form
-                onSubmit={handleCreate}
-                className="mb-1.5 space-y-1.5 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-white p-2"
-              >
-                <input
-                  type="text"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Untitled…"
-                  autoFocus
-                  className="w-full select-text rounded px-1.5 py-1 text-[13px] text-ink placeholder:text-ink-muted outline-none"
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <Select
-                    value={newType}
-                    onValueChange={(v) => setNewType(v as PostType)}
-                  >
-                    <SelectTrigger
-                      size="xs"
-                      aria-label="Draft type"
-                      className="bg-surface-sidebar"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="long-form">Long-form</SelectItem>
-                      <SelectItem value="short-form">Short-form</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <div className="flex items-center gap-1">
+          {researchOpen && (
+            <div className="mt-0.5 space-y-0.5">
+              {showNewNote && (
+                <form
+                  onSubmit={(e) => void handleCreateNoteSubmit(e)}
+                  className="mb-1.5 space-y-1.5 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-white p-2"
+                >
+                  <input
+                    type="text"
+                    value={newNoteTitle}
+                    onChange={(e) => setNewNoteTitle(e.target.value)}
+                    placeholder="Note title…"
+                    autoFocus
+                    className="w-full rounded px-1.5 py-1 text-[12.5px] text-ink placeholder:text-ink-muted outline-none select-text"
+                  />
+                  <div className="flex justify-end gap-1">
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => setShowNew(false)}
+                      onClick={() => setShowNewNote(false)}
                     >
                       Cancel
                     </Button>
@@ -767,23 +861,454 @@ export function LeftBinder({
                       Create
                     </Button>
                   </div>
+                </form>
+              )}
+
+              {visibleNotes.length === 0 && !showNewNote &&
+                (q ? (
+                  <p className="px-2 py-1 text-[11.5px] text-ink-muted">
+                    No matching notes.
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewNote(true);
+                      setNewNoteTitle("");
+                    }}
+                    className="flex h-7 w-full items-center gap-1.5 rounded-[6px] px-2 text-left text-[12px] text-ink-muted hover:bg-[rgba(55,53,47,0.045)] hover:text-ink-secondary"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add research note…</span>
+                  </button>
+                ))}
+
+              {visibleNotes.map((note) => {
+                const isActive =
+                  activeView.kind === "research" &&
+                  activeView.projectId === activeProject.id &&
+                  activeView.noteId === note.id;
+                const isRenaming = renamingNoteId === note.id;
+                const delKey = `note:${note.id}`;
+
+                if (isRenaming) {
+                  return (
+                    <div
+                      key={note.id}
+                      className="flex h-7 items-center gap-2 rounded-[6px] px-2"
+                    >
+                      <BookOpen className="h-[13.5px] w-[13.5px] shrink-0 text-ink-muted" />
+                      <input
+                        type="text"
+                        value={renameNoteValue}
+                        onChange={(e) => setRenameNoteValue(e.target.value)}
+                        onBlur={() =>
+                          void commitRenameNote(
+                            activeProject.id,
+                            note.id,
+                            note.title,
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitRenameNote(
+                              activeProject.id,
+                              note.id,
+                              note.title,
+                            );
+                          } else if (e.key === "Escape") {
+                            setRenamingNoteId(null);
+                          }
+                        }}
+                        autoFocus
+                        className="min-w-0 flex-1 rounded bg-white px-1.5 py-0.5 text-[13px] text-ink ring-1 ring-accent outline-none select-text"
+                      />
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={note.id}
+                    className={cn(
+                      "group/note flex h-7 items-center justify-between gap-1 rounded-[6px] pl-2 pr-1.5 transition-colors",
+                      isActive
+                        ? "bg-active font-medium text-ink"
+                        : "text-[#57544d] hover:bg-[rgba(55,53,47,0.055)]",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectResearchNote(activeProject.id, note.id)
+                      }
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setRenamingNoteId(note.id);
+                        setRenameNoteValue(note.title);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <BookOpen
+                        className={cn(
+                          "h-[13.5px] w-[13.5px] shrink-0",
+                          isActive ? "text-ink" : "text-ink-muted",
+                        )}
+                      />
+                      <span className="truncate text-[13px]">
+                        {note.title || "Untitled note"}
+                      </span>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {confirmInlineDeleteKey === delKey ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmInlineDeleteKey(null);
+                            void onDeleteResearchNote(activeProject.id, note.id);
+                          }}
+                          onBlur={() => setConfirmInlineDeleteKey(null)}
+                          className="rounded bg-danger-solid px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#b83b37]"
+                        >
+                          Delete?
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingNoteId(note.id);
+                              setRenameNoteValue(note.title);
+                            }}
+                            title="Rename note"
+                            className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-ink group-hover/note:flex"
+                          >
+                            <Pencil className="h-2.5 w-2.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmInlineDeleteKey(delKey)}
+                            title="Delete note"
+                            className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-danger-solid group-hover/note:flex"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Posts section */}
+        <section>
+          <div className="flex h-6 items-center justify-between px-1.5">
+            <button
+              type="button"
+              onClick={() => setPostsOpen((v) => !v)}
+              className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+            >
+              {postsOpen ? (
+                <ChevronDown className="h-3 w-3 text-ink-muted" />
+              ) : (
+                <ChevronRight className="h-3 w-3 text-ink-muted" />
+              )}
+              <span>Posts</span>
+              <span className="ml-0.5 text-[10.5px] tabular-nums text-ink-muted">
+                {visiblePosts.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPostsOpen(true);
+                setShowNewPost((v) => !v);
+                setNewPostTitle("");
+                setNewPostType("long-form");
+              }}
+              title="New post"
+              className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {postsOpen && (
+            <div className="mt-1 space-y-1">
+              {allProjectPosts.length > 0 && (
+                <div className="flex items-center gap-0.5 rounded-[6px] bg-[rgba(55,53,47,0.045)] p-0.5">
+                  {(["all", "long-form", "short-form"] as const).map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setPostFilter(item)}
+                      className={cn(
+                        "flex-1 rounded-[4px] py-0.5 text-[11px] font-medium transition-colors",
+                        postFilter === item
+                          ? "bg-white text-ink shadow-[0_1px_1px_rgba(15,15,15,0.06)]"
+                          : "text-ink-secondary hover:text-ink",
+                      )}
+                    >
+                      {item === "all"
+                        ? "All"
+                        : item === "long-form"
+                          ? "Long"
+                          : "Short"}
+                    </button>
+                  ))}
                 </div>
-              </form>
-            )}
+              )}
 
-            {ungroupedPosts.length === 0 && !showNew && (
-              <p className="px-2.5 py-1 text-[11.5px] text-ink-muted">
-                No ungrouped drafts.
-              </p>
-            )}
-            {ungroupedPosts.map((post) => renderPostRow(post))}
-          </CollapsibleContent>
-        </Collapsible>
+              {showNewPost && (
+                <form
+                  onSubmit={handleCreatePostSubmit}
+                  className="mb-1 space-y-1.5 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-white p-2"
+                >
+                  <input
+                    type="text"
+                    value={newPostTitle}
+                    onChange={(e) => setNewPostTitle(e.target.value)}
+                    placeholder="Untitled…"
+                    autoFocus
+                    className="w-full rounded px-1.5 py-1 text-[13px] text-ink placeholder:text-ink-muted outline-none select-text"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <select
+                      value={newPostType}
+                      onChange={(e) =>
+                        setNewPostType(e.target.value as PostType)
+                      }
+                      className="rounded border border-[rgba(55,53,47,0.14)] bg-surface-sidebar px-1.5 py-0.5 text-[11px] text-ink outline-none"
+                    >
+                      <option value="long-form">Long-form</option>
+                      <option value="short-form">Short-form</option>
+                    </select>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setShowNewPost(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button type="submit" variant="primary" size="xs">
+                        Create
+                      </Button>
+                    </div>
+                  </div>
+                </form>
+              )}
 
-        {/* Contextual Outline section (only when editing a post with headings) */}
-        {activeView.kind === "post" && headings.length > 0 && (
-          <Collapsible open={outlineOpen} onOpenChange={setOutlineOpen}>
-            <CollapsibleTrigger className="flex h-6 w-full items-center gap-1 rounded px-1.5 text-[11.5px] font-medium text-ink-secondary outline-none transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30">
+              <div className="space-y-0.5">
+                {visiblePosts.length === 0 && !showNewPost &&
+                  (q || postFilter !== "all" ? (
+                    <p className="px-2 py-1 text-[11.5px] text-ink-muted">
+                      No matching posts.
+                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowNewPost(true);
+                        setNewPostTitle("");
+                        setNewPostType("long-form");
+                      }}
+                      className="flex h-7 w-full items-center gap-1.5 rounded-[6px] px-2 text-left text-[12px] text-ink-muted hover:bg-[rgba(55,53,47,0.045)] hover:text-ink-secondary"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>New post…</span>
+                    </button>
+                  ))}
+
+                {visiblePosts.map((post) => {
+                  const isActive =
+                    activeView.kind === "post" && activeView.postId === post.id;
+                  const menuKey = `post:${post.id}`;
+                  const menuOpen = openMenuKey === menuKey;
+                  const delKey = `post:${post.id}`;
+                  const hasMenu = moveTargets.length > 0 || posts.length > 1;
+
+                  return (
+                    <div
+                      key={post.id}
+                      className={cn(
+                        "group/post relative flex h-7 items-center justify-between gap-1 rounded-[6px] pl-2 pr-1.5 transition-colors",
+                        isActive
+                          ? "bg-active font-medium text-ink"
+                          : "text-[#57544d] hover:bg-[rgba(55,53,47,0.055)]",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectPost(post.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <FileText
+                          className={cn(
+                            "h-[13.5px] w-[13.5px] shrink-0",
+                            isActive ? "text-ink" : "text-ink-muted",
+                          )}
+                        />
+                        <span className="truncate text-[13px]">
+                          {post.title || "Untitled"}
+                        </span>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {!menuOpen && (
+                          <span
+                            className={cn(
+                              "rounded px-1 text-[9.5px] text-ink-muted",
+                              hasMenu && "group-hover/post:hidden",
+                            )}
+                          >
+                            {post.postType === "long-form" ? "L" : "S"}
+                          </span>
+                        )}
+                        {hasMenu && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMoveSubmenuOpen(false);
+                              setConfirmInlineDeleteKey(null);
+                              setOpenMenuKey((cur) =>
+                                cur === menuKey ? null : menuKey,
+                              );
+                            }}
+                            title="Post actions"
+                            className={cn(
+                              "h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-ink",
+                              menuOpen
+                                ? "flex bg-active text-ink"
+                                : "hidden group-hover/post:flex",
+                            )}
+                          >
+                            <MoreHorizontal className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {menuOpen && (
+                        <div
+                          ref={menuRef}
+                          onClick={(e) => e.stopPropagation()}
+                          className="notion-popover absolute right-0 top-7 z-40 w-52 rounded-[10px] p-1.5"
+                        >
+                          {moveTargets.length > 0 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setMoveSubmenuOpen((v) => !v)}
+                                className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-ink hover:bg-hover"
+                              >
+                                <span className="flex items-center gap-2">
+                                  <FolderInput className="h-3.5 w-3.5 text-ink-secondary" />
+                                  <span>Move to project…</span>
+                                </span>
+                                <ChevronRight
+                                  className={cn(
+                                    "h-3 w-3 text-ink-muted transition-transform",
+                                    moveSubmenuOpen && "rotate-90",
+                                  )}
+                                />
+                              </button>
+
+                              {moveSubmenuOpen && (
+                                <div className="my-1 max-h-40 space-y-0.5 overflow-y-auto border-y border-[rgba(55,53,47,0.08)] py-1">
+                                  {moveTargets.map((target) => {
+                                    const targetInbox = isDefaultProject(target);
+                                    return (
+                                      <button
+                                        key={target.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenMenuKey(null);
+                                          setMoveSubmenuOpen(false);
+                                          void onMovePostToProject(
+                                            post.id,
+                                            target.id,
+                                          );
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded-[6px] py-1.5 pl-4 pr-2 text-left text-[12px] text-ink hover:bg-hover"
+                                      >
+                                        {targetInbox ? (
+                                          <Inbox className="h-3 w-3 shrink-0 text-ink-muted" />
+                                        ) : (
+                                          <Folder className="h-3 w-3 shrink-0 text-ink-muted" />
+                                        )}
+                                        <span className="truncate">
+                                          {target.name}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </>
+                          )}
+
+                          {posts.length > 1 &&
+                            (confirmInlineDeleteKey === delKey ? (
+                              <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                                <span className="text-[11.5px] text-[#8d2c28]">
+                                  Delete post?
+                                </span>
+                                <div className="flex gap-1">
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() =>
+                                      setConfirmInlineDeleteKey(null)
+                                    }
+                                  >
+                                    No
+                                  </Button>
+                                  <Button
+                                    variant="danger"
+                                    size="xs"
+                                    onClick={() => {
+                                      setOpenMenuKey(null);
+                                      setConfirmInlineDeleteKey(null);
+                                      onDeletePost(post.id);
+                                    }}
+                                  >
+                                    Delete
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmInlineDeleteKey(delKey)}
+                                className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-danger hover:bg-danger-bg"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Delete post</span>
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Contextual Outline section */}
+        {activeView.kind !== "empty-project" && headings.length > 0 && (
+          <section>
+            <button
+              type="button"
+              onClick={() => setOutlineOpen((v) => !v)}
+              className="flex h-6 w-full items-center gap-1 px-1.5 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+            >
               {outlineOpen ? (
                 <ChevronDown className="h-3 w-3 text-ink-muted" />
               ) : (
@@ -793,22 +1318,24 @@ export function LeftBinder({
               <span className="ml-0.5 text-[10.5px] tabular-nums text-ink-muted">
                 {headings.length}
               </span>
-            </CollapsibleTrigger>
+            </button>
 
-            <CollapsibleContent className="mt-0.5 space-y-0.5">
-              {headings.map((h) => (
-                <button
-                  key={`${h.pos}-${h.text}`}
-                  type="button"
-                  onClick={() => onJumpToHeading(h.pos)}
-                  style={{ paddingLeft: `${10 + (h.level - 1) * 12}px` }}
-                  className="block h-6 w-full truncate rounded-[5px] pr-2 text-left text-[12.5px] text-ink-secondary outline-none transition-colors hover:bg-[rgba(55,53,47,0.055)] hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30"
-                >
-                  {h.text}
-                </button>
-              ))}
-            </CollapsibleContent>
-          </Collapsible>
+            {outlineOpen && (
+              <div className="mt-0.5 space-y-0.5">
+                {headings.map((h) => (
+                  <button
+                    key={`${h.pos}-${h.text}`}
+                    type="button"
+                    onClick={() => onJumpToHeading(h.pos)}
+                    style={{ paddingLeft: `${10 + (h.level - 1) * 12}px` }}
+                    className="block h-6 w-full truncate rounded-[5px] pr-2 text-left text-[12.5px] text-ink-secondary transition-colors hover:bg-[rgba(55,53,47,0.055)] hover:text-ink"
+                  >
+                    {h.text}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
         )}
       </div>
 
@@ -817,7 +1344,7 @@ export function LeftBinder({
         <button
           type="button"
           onClick={() => onOpenSettings("providers")}
-          className="flex h-7 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left text-[13px] font-medium text-ink-secondary outline-none transition-colors hover:bg-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30"
+          className="flex h-7 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left text-[13px] font-medium text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
         >
           <span className="flex min-w-0 items-center gap-2">
             <Settings className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
@@ -834,34 +1361,6 @@ export function LeftBinder({
           </span>
         </button>
       </div>
-
-      <AlertDialog
-        open={pendingDelete !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingDelete(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {pendingDelete?.kind === "project"
-                ? `Delete project “${pendingDelete.name}”?`
-                : `Delete draft “${pendingDelete?.name ?? ""}”?`}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingDelete?.kind === "project"
-                ? "The project and its research notes will be removed. Drafts inside this project will be kept in Drafts."
-                : "This draft and its saved snapshots will be permanently deleted."}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="danger" onClick={confirmPendingDelete}>
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </aside>
   );
 }

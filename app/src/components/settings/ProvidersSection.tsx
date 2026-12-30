@@ -432,7 +432,7 @@ export function ProvidersSection({
             </h3>
             <p className="text-[12.5px] text-[#6f6e69]">
               Route Tab autocomplete to an ultra-fast model and give Editorial
-              Chat, ⌘K, and distillation a stronger reasoning model.
+              Chat, ⌘K, and background research indexing a stronger reasoning model.
             </p>
           </div>
           <button
@@ -460,7 +460,7 @@ export function ProvidersSection({
           {renderSlotCard(
             "editorial",
             "Editorial",
-            "Right Chat (pi-durable SQLite), ⌘K rewrites & Context Pack distillation",
+            "Right Chat (pi-durable SQLite), ⌘K rewrites & background research indexing",
             draft.editorialModel,
             true,
           )}

@@ -248,11 +248,14 @@ export interface ContextPackStaleStatus {
   error?: string;
 }
 
+export const INBOX_PROJECT_ID = "inbox";
+
 export interface ProjectMeta {
   id: string;
   slug: string;
   name: string;
   description?: string;
+  isDefault?: boolean;
   createdAt: string;
   updatedAt: string;
   pinnedSources: PinnedSource[];

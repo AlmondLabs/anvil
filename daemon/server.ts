@@ -27,11 +27,14 @@ import {
   listResearchNotes,
   listResearchNotesFull,
   listSnapshots,
+  migrateProjectWorkspace,
   readAssetPath,
+  readProjectAssetPath,
   restoreSnapshot,
   saveAsset,
   saveContextPack,
   savePostDraft,
+  saveProjectAsset,
   saveProjectContextPack,
   saveResearchNote,
   updateChatProposalStatus,
@@ -45,6 +48,7 @@ import {
 } from "./secrets.ts";
 import { McpClientManager, type FetchFn } from "./mcp-client.ts";
 import {
+  buildCombinedResearchText,
   checkPinnedStaleness,
   distillSourceContent,
   fetchPinnedSource,
@@ -73,19 +77,20 @@ import { DEFAULT_MLX_BASE_URL, MlxManager } from "./mlx-manager.ts";
 import { createAnvilModels, registerCustomAnvilProviders } from "./pi-models.ts";
 import { AnvilProviders, deviceIdIn } from "./providers.ts";
 import type { MutableModels } from "@earendil-works/pi-ai";
-import type {
-  ClearSecretsInput,
-  CmdKRequest,
-  ModelSlotRole,
-  NextEditRequest,
-  PinnedSource,
-  PostMeta,
-  PostType,
-  ResearchUpdateAction,
-  TabCompletionRequest,
-  TrajectoryEventInput,
-  TrajectorySettleInput,
-  WorkspaceSettings,
+import {
+  INBOX_PROJECT_ID,
+  type ClearSecretsInput,
+  type CmdKRequest,
+  type ModelSlotRole,
+  type NextEditRequest,
+  type PinnedSource,
+  type PostMeta,
+  type PostType,
+  type ResearchUpdateAction,
+  type TabCompletionRequest,
+  type TrajectoryEventInput,
+  type TrajectorySettleInput,
+  type WorkspaceSettings,
 } from "../shared/types.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -258,6 +263,7 @@ export interface AnvilServerOptions {
   authToken?: string;
   mcpManager?: McpClientManager;
   mlxManager?: MlxManager;
+  digestDebounceMs?: number;
 }
 
 interface ContextPackTarget {
@@ -543,6 +549,70 @@ function postChatSqlitePath(dataDir: string, postId: string): string {
 
 export function createAnvilServer(options?: AnvilServerOptions): http.Server {
   const dataDir = options?.dataDir ?? defaultDataDir();
+  migrateProjectWorkspace(dataDir);
+  const digestDebounceMs = options?.digestDebounceMs ?? 800;
+  let serverClosed = false;
+  const digestTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const digestInFlight = new Set<string>();
+  const digestDirty = new Set<string>();
+
+  const runProjectDigestRefresh = async (projectId: string): Promise<void> => {
+    if (serverClosed) return;
+    if (digestInFlight.has(projectId)) {
+      digestDirty.add(projectId);
+      return;
+    }
+    digestInFlight.add(projectId);
+    try {
+      const project = getProject(dataDir, projectId);
+      if (!project) return;
+      const notes = listResearchNotesFull(dataDir, projectId);
+      if (notes.length === 0) {
+        saveProjectContextPack(dataDir, projectId, "", { touchUpdatedAt: false });
+        return;
+      }
+      const rt = await ensureModels().catch(() => null);
+      const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+      const combined = buildCombinedResearchText(notes);
+      const digest = await distillSourceContent({
+        title: project.meta.name,
+        sourceLabel: `${notes.length} project research note(s)`,
+        rawText: combined,
+        settings: resolved,
+        ...(rt ? { models: rt.models } : {}),
+      });
+      if (serverClosed || !getProject(dataDir, projectId)) return;
+      saveProjectContextPack(
+        dataDir,
+        projectId,
+        upsertProjectResearchDigest("", digest),
+        { touchUpdatedAt: false },
+      );
+    } catch {
+      // Background digest refreshes never interrupt writing.
+    } finally {
+      digestInFlight.delete(projectId);
+      if (!serverClosed && digestDirty.delete(projectId)) {
+        scheduleProjectDigestRefresh(projectId, digestDebounceMs);
+      }
+    }
+  };
+
+  const scheduleProjectDigestRefresh = (
+    projectId: string,
+    delayMs = digestDebounceMs,
+  ): void => {
+    if (serverClosed) return;
+    const prev = digestTimers.get(projectId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      digestTimers.delete(projectId);
+      void runProjectDigestRefresh(projectId);
+    }, delayMs);
+    timer.unref?.();
+    digestTimers.set(projectId, timer);
+  };
+
   const authToken = options?.authToken ?? (process.env.ANVIL_DAEMON_TOKEN || undefined);
   let secretsPromise: Promise<SecretBackend> | null = options?.secrets
     ? Promise.resolve(options.secrets)
@@ -717,10 +787,53 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           return;
         }
         if (method === "DELETE") {
+          if (projectId === INBOX_PROJECT_ID) {
+            sendJson(res, 400, {
+              error: "The default Inbox project cannot be deleted.",
+            });
+            return;
+          }
           const ok = deleteProject(dataDir, projectId);
           sendJson(res, ok ? 200 : 404, { ok });
           return;
         }
+      }
+
+      const projAssetsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/assets$/);
+      if (projAssetsMatch && method === "POST") {
+        const projectId = decodeURIComponent(projAssetsMatch[1]);
+        const body = await readJsonBody<{ filename: string; base64: string }>(
+          req,
+          20 * 1024 * 1024,
+        );
+        const data = Buffer.from(body.base64, "base64");
+        const saved = saveProjectAsset(
+          dataDir,
+          projectId,
+          body.filename || "image.png",
+          data,
+        );
+        sendJson(res, 201, saved);
+        return;
+      }
+
+      const projAssetFileMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/assets\/([^/]+)$/,
+      );
+      if (projAssetFileMatch && method === "GET") {
+        const projectId = decodeURIComponent(projAssetFileMatch[1]);
+        const filename = decodeURIComponent(projAssetFileMatch[2]);
+        const filePath = readProjectAssetPath(dataDir, projectId, filename);
+        if (!filePath) {
+          sendJson(res, 404, { error: "Asset not found" });
+          return;
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        res.writeHead(200, {
+          "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
+        });
+        fs.createReadStream(filePath).pipe(res);
+        return;
       }
 
       const projPackMatch = pathname.match(/^\/api\/projects\/([^/]+)\/context-pack$/);
@@ -784,6 +897,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             markdown: body.markdown,
             source: body.source,
           });
+          scheduleProjectDigestRefresh(projectId);
           sendJson(res, 201, { note });
           return;
         }
@@ -808,6 +922,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           content: body.content,
           source: body.source,
         });
+        scheduleProjectDigestRefresh(projectId);
         sendJson(res, 200, applied);
         return;
       }
@@ -830,11 +945,13 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         if (method === "PUT") {
           const body = await readJsonBody<{ title?: string; markdown?: string }>(req);
           const note = saveResearchNote(dataDir, projectId, noteId, body);
+          scheduleProjectDigestRefresh(projectId);
           sendJson(res, 200, { note });
           return;
         }
         if (method === "DELETE") {
           const ok = deleteResearchNote(dataDir, projectId, noteId);
+          if (ok) scheduleProjectDigestRefresh(projectId);
           sendJson(res, ok ? 200 : 404, { ok });
           return;
         }
@@ -2105,6 +2222,10 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
   });
 
   server.on("close", () => {
+    serverClosed = true;
+    for (const timer of digestTimers.values()) clearTimeout(timer);
+    digestTimers.clear();
+    digestDirty.clear();
     void mlxManager.stop();
     void harnessManager.closeAll();
     void mcpManager.closeAll();

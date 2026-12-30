@@ -25,6 +25,7 @@ interface SelectionToolbarProps {
   editor: Editor;
   top: number;
   left: number;
+  showAskAi?: boolean;
   onAskAi: () => void;
   onLinkEditingChange?: (editing: boolean) => void;
 }
@@ -33,6 +34,7 @@ export function SelectionToolbar({
   editor,
   top,
   left,
+  showAskAi = true,
   onAskAi,
   onLinkEditingChange,
 }: SelectionToolbarProps) {
@@ -48,7 +50,8 @@ export function SelectionToolbar({
 
   useEffect(() => {
     refs.setPositionReference({
-      getBoundingClientRect: () => DOMRect.fromRect({ x: left, y: top, width: 0, height: 0 }),
+      getBoundingClientRect: () =>
+        DOMRect.fromRect({ x: left, y: top, width: 0, height: 0 }),
     });
   }, [refs, left, top]);
 
@@ -97,17 +100,21 @@ export function SelectionToolbar({
     >
       {!linkOpen ? (
         <>
-          <button
-            type="button"
-            onClick={onAskAi}
-            className="flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium text-ai transition-colors hover:bg-ai-soft"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Ask AI</span>
-            <span className="font-mono text-[10px] text-ink-muted">⌘K</span>
-          </button>
+          {showAskAi && (
+            <>
+              <button
+                type="button"
+                onClick={onAskAi}
+                className="flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium text-ai transition-colors hover:bg-ai-soft"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Ask AI</span>
+                <span className="font-mono text-[10px] text-ink-muted">⌘K</span>
+              </button>
 
-          <span className="mx-1 h-4 w-px bg-[rgba(55,53,47,0.1)]" />
+              <span className="mx-1 h-4 w-px bg-[rgba(55,53,47,0.1)]" />
+            </>
+          )}
 
           <button
             type="button"

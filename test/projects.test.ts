@@ -9,20 +9,30 @@ import {
   createProject,
   createResearchNote,
   deleteProject,
+  ensureInboxProject,
   getPost,
   getProject,
   getResearchNote,
   listProjects,
+  listResearchNotes,
+  migrateProjectWorkspace,
+  readProjectAssetPath,
   savePostDraft,
+  saveProjectAsset,
   saveProjectContextPack,
   saveResearchNote,
 } from "../daemon/storage.ts";
-import { upsertProjectResearchDigest } from "../daemon/context-pack.ts";
+import {
+  extractManualContextPackText,
+  upsertPinnedSection,
+  upsertProjectResearchDigest,
+} from "../daemon/context-pack.ts";
 import { parseChatProposals } from "../daemon/chat-engine.ts";
 import { buildTabPrompt } from "../daemon/tab-engine.ts";
 import { createMemorySecrets } from "../daemon/secrets.ts";
 import { createAnvilServer } from "../daemon/server.ts";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
+import { INBOX_PROJECT_ID } from "../shared/types.ts";
 
 let tempDir = "";
 
@@ -35,7 +45,7 @@ afterEach(() => {
 });
 
 describe("projects & research storage", () => {
-  it("creates projects, assigns/unassigns drafts, and keeps drafts on project deletion", () => {
+  it("creates projects, moves posts to Inbox on project deletion, and protects Inbox", () => {
     const proj = createProject(tempDir, {
       name: "AI Writing Series",
       description: "Essays and social posts",
@@ -52,13 +62,80 @@ describe("projects & research storage", () => {
     });
     expect(getPost(tempDir, post.meta.id)?.meta.projectId).toBe(proj.meta.id);
 
-    // Deleting project unassigns draft instead of deleting it
+    // Deleting project moves posts to Inbox instead of deleting or orphaning them
     expect(deleteProject(tempDir, proj.meta.id)).toBe(true);
-    expect(listProjects(tempDir)).toHaveLength(0);
-    const orphan = getPost(tempDir, post.meta.id);
-    expect(orphan).not.toBeNull();
-    expect(orphan?.meta.projectId).toBeUndefined();
-    expect(orphan?.markdown).toBe("Draft body.");
+    const remaining = listProjects(tempDir);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].id).toBe(INBOX_PROJECT_ID);
+    expect(remaining[0].isDefault).toBe(true);
+    const moved = getPost(tempDir, post.meta.id);
+    expect(moved).not.toBeNull();
+    expect(moved?.meta.projectId).toBe(INBOX_PROJECT_ID);
+    expect(moved?.markdown).toBe("Draft body.");
+
+    // Inbox cannot be deleted
+    expect(() => deleteProject(tempDir, INBOX_PROJECT_ID)).toThrow();
+    expect(getProject(tempDir, INBOX_PROJECT_ID)).not.toBeNull();
+  });
+
+  it("migrates ungrouped posts to Inbox and imports legacy manual Context Pack idempotently", () => {
+    // Simulate legacy ungrouped post on disk without projectId
+    const postDir = path.join(tempDir, "posts", "legacy-essay");
+    fs.mkdirSync(postDir, { recursive: true });
+    const oldTs = "2025-05-01T10:00:00.000Z";
+    fs.writeFileSync(
+      path.join(postDir, "draft.md"),
+      `---\nid: legacy-essay\nslug: legacy-essay\ntitle: Legacy Essay\npostType: long-form\ncreatedAt: ${oldTs}\nupdatedAt: ${oldTs}\npinnedSources: []\n---\n\nLegacy body.\n`,
+      "utf8",
+    );
+
+    // Simulate legacy project with hand-written manual notes + managed pinned block
+    const proj = createProject(tempDir, { name: "Legacy Project" });
+    let legacyPack = "### Thesis\n- Writers stay in the driver's seat.\n";
+    legacyPack = upsertPinnedSection(
+      legacyPack,
+      "src-1",
+      "Survey",
+      "mcp",
+      "- 71% prefer quiet inline cues.",
+    );
+    saveProjectContextPack(tempDir, proj.meta.id, legacyPack);
+    expect(extractManualContextPackText(legacyPack)).toContain(
+      "Writers stay in the driver's seat.",
+    );
+    expect(extractManualContextPackText(legacyPack)).not.toContain("71%");
+
+    migrateProjectWorkspace(tempDir);
+
+    const migratedPost = getPost(tempDir, "legacy-essay");
+    expect(migratedPost?.meta.projectId).toBe(INBOX_PROJECT_ID);
+    expect(migratedPost?.meta.updatedAt).toBe(oldTs);
+
+    const notes = listResearchNotes(tempDir, proj.meta.id);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].title).toBe("Imported Context");
+    expect(notes[0].source).toBe("legacy-context-pack");
+    const imported = getResearchNote(tempDir, proj.meta.id, notes[0].id);
+    expect(imported?.markdown).toContain("Writers stay in the driver's seat.");
+
+    const updatedProj = getProject(tempDir, proj.meta.id);
+    expect(updatedProj?.contextPack).toContain("<!-- anvil:project-research start -->");
+    expect(extractManualContextPackText(updatedProj?.contextPack ?? "")).toBe("");
+
+    // Running migration a second time does not duplicate Imported Context
+    migrateProjectWorkspace(tempDir);
+    expect(listResearchNotes(tempDir, proj.meta.id)).toHaveLength(1);
+  });
+
+  it("saves and reads project assets for rich research images", () => {
+    const inbox = ensureInboxProject(tempDir);
+    const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const saved = saveProjectAsset(tempDir, inbox.meta.id, "chart.png", pngBytes);
+    expect(saved.url).toContain(`/api/projects/${inbox.meta.id}/assets/`);
+    const resolved = readProjectAssetPath(tempDir, inbox.meta.id, saved.filename);
+    expect(resolved).not.toBeNull();
+    expect(fs.readFileSync(resolved!)).toEqual(pngBytes);
+    expect(readProjectAssetPath(tempDir, inbox.meta.id, "../secret.txt")).toBeNull();
   });
 
   it("supports research note CRUD and all 4 applyResearchUpdate actions", () => {
@@ -182,16 +259,23 @@ describe("projects & research storage", () => {
     expect(longDraftPrompt.staticPrefix).toBe(secondLongDraftPrompt.staticPrefix);
   });
 
-  it("serves project, research, apply, and distill HTTP endpoints", async () => {
+  it("serves project, research, Inbox guard, assets, and automatic background digest", async () => {
     const server = createAnvilServer({
       dataDir: tempDir,
       secrets: createMemorySecrets(),
+      digestDebounceMs: 25,
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     const base = `http://127.0.0.1:${port}`;
 
     try {
+      // Inbox is protected from deletion
+      const delInbox = await fetch(`${base}/api/projects/${INBOX_PROJECT_ID}`, {
+        method: "DELETE",
+      });
+      expect(delInbox.status).toBe(400);
+
       const createRes = await fetch(`${base}/api/projects`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -199,39 +283,90 @@ describe("projects & research storage", () => {
       });
       expect(createRes.status).toBe(201);
       const { project } = (await createRes.json()) as {
-        project: { meta: { id: string } };
+        project: { meta: { id: string; updatedAt: string } };
       };
       const pid = project.meta.id;
 
+      // Upload and fetch project image asset
+      const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      const assetRes = await fetch(`${base}/api/projects/${pid}/assets`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          filename: "diagram.png",
+          base64: bytes.toString("base64"),
+        }),
+      });
+      expect(assetRes.status).toBe(201);
+      const asset = (await assetRes.json()) as { filename: string; url: string };
+      const getAsset = await fetch(`${base}${asset.url}`);
+      expect(getAsset.status).toBe(200);
+      expect(Buffer.from(await getAsset.arrayBuffer())).toEqual(bytes);
+
+      // Creating research note automatically refreshes background digest without AI creds
+      const createNoteRes = await fetch(`${base}/api/projects/${pid}/research`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: "Field Notes",
+          markdown: "Writers gained 22% faster drafting velocity in 2026.",
+        }),
+      });
+      expect(createNoteRes.status).toBe(201);
+      const { note } = (await createNoteRes.json()) as { note: { id: string } };
+
+      await new Promise((r) => setTimeout(r, 120));
+      const afterCreate = getProject(tempDir, pid);
+      expect(afterCreate?.contextPack).toContain("Project Research Digest");
+      expect(afterCreate?.contextPack).toContain("22%");
+
+      // Updating research note updates digest automatically
+      const updateNoteRes = await fetch(
+        `${base}/api/projects/${pid}/research/${note.id}`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            markdown: "Writers gained 37% faster drafting velocity in 2026.",
+          }),
+        },
+      );
+      expect(updateNoteRes.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 120));
+      const afterUpdate = getProject(tempDir, pid);
+      expect(afterUpdate?.contextPack).toContain("37%");
+
+      // Deleting last research note clears digest automatically
+      const delNoteRes = await fetch(
+        `${base}/api/projects/${pid}/research/${note.id}`,
+        { method: "DELETE" },
+      );
+      expect(delNoteRes.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(getProject(tempDir, pid)?.contextPack).toBe("");
+
+      // Apply endpoint still works and triggers digest
       const applyRes = await fetch(`${base}/api/projects/${pid}/research/apply`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           action: "create_note",
-          title: "Field Notes",
-          content: "Writers gained 22% faster drafting velocity in 2026.",
+          title: "Chat Finding",
+          content: "Over 64% of readers prefer short openings.",
         }),
       });
       expect(applyRes.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(getProject(tempDir, pid)?.contextPack).toContain("64%");
 
-      const distillRes = await fetch(`${base}/api/projects/${pid}/context-pack/distill`, {
-        method: "POST",
-      });
-      expect(distillRes.status).toBe(200);
-      const distilled = (await distillRes.json()) as {
-        project: { contextPack: string };
-      };
-      expect(distilled.project.contextPack).toContain("Project Research Digest");
-      expect(distilled.project.contextPack).toContain("22%");
-
-      // Assign a draft and verify server-side hydration check doesn't fail
+      // Assign a draft and verify project listing keeps Inbox first
       const draft = createPost(tempDir, {
         title: "Companion post",
         postType: "short-form",
         projectId: pid,
       });
       savePostDraft(tempDir, draft.meta.id, { markdown: "Hello world." });
-      saveProjectContextPack(tempDir, pid, distilled.project.contextPack);
+      expect(listProjects(tempDir)[0].id).toBe(INBOX_PROJECT_ID);
       expect(getProject(tempDir, pid)?.researchNotes).toHaveLength(1);
     } finally {
       await new Promise<void>((resolve, reject) =>

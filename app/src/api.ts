@@ -773,6 +773,17 @@ export async function apiUploadAsset(
   });
 }
 
+export async function apiUploadProjectAsset(
+  projectId: string,
+  filename: string,
+  base64: string,
+): Promise<{ filename: string; url: string }> {
+  return jsonRequest(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
+    method: "POST",
+    body: JSON.stringify({ filename, base64 }),
+  });
+}
+
 export async function apiGetSettings(): Promise<SettingsEnvelope> {
   return jsonRequest<SettingsEnvelope>("/api/settings");
 }
