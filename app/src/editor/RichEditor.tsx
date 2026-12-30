@@ -8,7 +8,6 @@ import {
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import Link from "@tiptap/extension-link";
 import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Check, CornerDownRight, X } from "lucide-react";
@@ -280,9 +279,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       extensions: [
         StarterKit.configure({
           heading: { levels: [1, 2, 3] },
-        }),
-        Link.configure({
-          openOnClick: false,
+          link: { openOnClick: false },
         }),
         Image.configure({
           inline: false,
@@ -659,7 +656,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         const html = markdownToHtml(markdown);
         editor.commands.clearPendingDiff();
         editor.commands.resetNextEdit();
-        editor.commands.setContent(html, false);
+        editor.commands.setContent(html, { emitUpdate: false });
         if (resetHistory) {
           editor.commands.resetEditHistory();
           historyRef.current = [];

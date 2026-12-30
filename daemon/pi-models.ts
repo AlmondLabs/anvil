@@ -63,6 +63,12 @@ export const CURATED_MLX_MODEL_SPECS: CuratedMlxModelSpec[] = [
     approxBytes: 900_000_000,
   },
   {
+    id: "Qwen/Qwen3.5-0.8B-Base",
+    name: "Qwen 3.5 0.8B Base (BF16 · ~1.5 GB · Tab Light)",
+    contextWindow: 262_144,
+    approxBytes: 1_500_000_000,
+  },
+  {
     id: "mlx-community/Qwen2.5-3B-Instruct-4bit",
     name: "Qwen 2.5 3B (4-bit · ~1.8 GB)",
     contextWindow: 32_768,
@@ -120,7 +126,9 @@ function buildBaselineMlxModels(
   baseUrl: string,
   defaultModel: string,
 ): Model<"openai-completions">[] {
-  const cachedIds = discoverLocalCachedMlxModels();
+  const cachedIds = discoverLocalCachedMlxModels({
+    extraRepoIds: CURATED_MLX_MODELS,
+  });
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const id of [...cachedIds, ...CURATED_MLX_MODELS, defaultModel]) {
@@ -186,6 +194,7 @@ export function isMlxBaseModel(id: string): boolean {
 }
 
 function isMlxThinkingModel(id: string): boolean {
+  if (isMlxBaseModel(id)) return false;
   return /qwen3(?:\.5)?|gemma-4.*-it|deepseek-r1|qwq/i.test(id);
 }
 

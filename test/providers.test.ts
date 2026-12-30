@@ -277,6 +277,12 @@ describe("AnvilProviders & pi-ai catalog", () => {
         expect(entry?.contextWindow).toBe(131_072);
       }
 
+      const qwen35Base = catalog.find((m) => m.id === "Qwen/Qwen3.5-0.8B-Base");
+      expect(qwen35Base).toBeDefined();
+      expect(qwen35Base?.contextWindow).toBe(262_144);
+      expect(qwen35Base?.reasoning).toBe(false);
+      expect(qwen35Base?.name).toMatch(/MB|GB/);
+
       expect(ids).not.toContain("mlx-community/Qwen3-1.7B-4bit");
       expect(ids).not.toContain("mlx-community/Qwen3-4B-4bit");
 
@@ -295,6 +301,7 @@ describe("AnvilProviders & pi-ai catalog", () => {
       expect(isMlxBaseModel("mlx-community/gemma-4-e2b-8bit")).toBe(true);
       expect(isMlxBaseModel("mlx-community/LFM2.5-1.2B-Base-bf16")).toBe(true);
       expect(isMlxBaseModel("mlx-community/Qwen3-0.6B-Base-4bit")).toBe(true);
+      expect(isMlxBaseModel("Qwen/Qwen3.5-0.8B-Base")).toBe(true);
       expect(isMlxBaseModel("mlx-community/gemma-4-e2b-it-OptiQ-4bit")).toBe(false);
       expect(isMlxBaseModel("mlx-community/Qwen2.5-1.5B-Instruct-4bit")).toBe(false);
       expect(isMlxBaseModel("mlx-community/Qwen3-0.6B-4bit")).toBe(false);
@@ -311,6 +318,12 @@ describe("AnvilProviders & pi-ai catalog", () => {
       );
       expect(idxOf("mlx-community/Llama-3.2-1B-Instruct-4bit")).toBeLessThan(
         idxOf("mlx-community/Llama-3.2-3B-Instruct-4bit"),
+      );
+      expect(idxOf("mlx-community/Qwen2.5-1.5B-Instruct-4bit")).toBeLessThan(
+        idxOf("Qwen/Qwen3.5-0.8B-Base"),
+      );
+      expect(idxOf("Qwen/Qwen3.5-0.8B-Base")).toBeLessThan(
+        idxOf("mlx-community/Qwen2.5-3B-Instruct-4bit"),
       );
 
       for (const id of expectedSmall) {
@@ -373,6 +386,41 @@ describe("AnvilProviders & pi-ai catalog", () => {
       expect(cachedCatalog[0]?.name).not.toContain("cached");
       expect(cachedCatalog[1]?.id).toBe("mlx-community/gemma-4-e2b-8bit");
       expect(cachedCatalog[1]?.localStatus).toBe("partial");
+
+      // Non-mlx-community curated repos are hoisted as available; uncurated ones are ignored.
+      for (const repoDirName of [
+        "models--Qwen--Qwen3.5-0.8B-Base",
+        "models--someorg--unrelated-model",
+      ]) {
+        const repo = path.join(hubDir, repoDirName);
+        const snap = path.join(repo, "snapshots", "rev");
+        fs.mkdirSync(path.join(repo, "refs"), { recursive: true });
+        fs.mkdirSync(snap, { recursive: true });
+        fs.writeFileSync(path.join(repo, "refs", "main"), "rev\n", "utf8");
+        fs.writeFileSync(path.join(snap, "config.json"), "{}", "utf8");
+        fs.writeFileSync(
+          path.join(snap, "model.safetensors.index.json"),
+          JSON.stringify({
+            metadata: { total_size: 512 },
+            weight_map: { w: "model.safetensors" },
+          }),
+          "utf8",
+        );
+        fs.writeFileSync(path.join(snap, "model.safetensors"), Buffer.alloc(512, 1));
+      }
+      const cachedModels2 = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+      const cachedProviders2 = new AnvilProviders({ models: cachedModels2, credentials });
+      const cachedCatalog2 = await cachedProviders2.listModels({ provider: "mlx-local" });
+      const cachedIds2 = cachedCatalog2.map((m) => m.id);
+      expect(cachedIds2.slice(0, 3)).toEqual([
+        "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+        "Qwen/Qwen3.5-0.8B-Base",
+        "mlx-community/gemma-4-e2b-8bit",
+      ]);
+      expect(
+        cachedCatalog2.find((m) => m.id === "Qwen/Qwen3.5-0.8B-Base")?.localStatus,
+      ).toBe("available");
+      expect(cachedIds2).not.toContain("someorg/unrelated-model");
     } finally {
       if (prevHfHome === undefined) delete process.env.HF_HOME;
       else process.env.HF_HOME = prevHfHome;

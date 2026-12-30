@@ -391,14 +391,25 @@ export function inspectLocalHfModel(
 
 export function discoverLocalCachedMlxModels(opts?: {
   hfHome?: string;
+  extraRepoIds?: readonly string[];
 }): string[] {
   const hubDir = resolveHfHubDir(opts?.hfHome);
+  const extraSet = new Set(opts?.extraRepoIds ?? []);
   try {
     return fs
       .readdirSync(hubDir)
-      .filter((name) => name.startsWith("models--mlx-community--"))
-      .map((name) => name.slice("models--".length).replace("--", "/"))
-      .filter((id) => Boolean(id) && inspectLocalHfModel(id, opts).isComplete)
+      .filter((name) => name.startsWith("models--"))
+      .map((name) => ({
+        name,
+        id: name.slice("models--".length).replace("--", "/"),
+      }))
+      .filter(
+        ({ name, id }) =>
+          Boolean(id) &&
+          (name.startsWith("models--mlx-community--") || extraSet.has(id)) &&
+          inspectLocalHfModel(id, opts).isComplete,
+      )
+      .map(({ id }) => id)
       .sort((a, b) => a.localeCompare(b));
   } catch {
     return [];
