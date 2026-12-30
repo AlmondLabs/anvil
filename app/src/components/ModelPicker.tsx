@@ -97,6 +97,7 @@ interface ModelPickerProps {
   showEffort?: boolean;
   compact?: boolean;
   align?: "left" | "right";
+  side?: "top" | "bottom";
   onChange: (next: ModelSlot) => void;
 }
 
@@ -107,6 +108,7 @@ export function ModelPicker({
   showEffort = false,
   compact = false,
   align = "left",
+  side = "bottom",
   onChange,
 }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
@@ -248,6 +250,7 @@ export function ModelPicker({
       </PopoverTrigger>
 
       <PopoverContent
+        side={side}
         align={align === "right" ? "end" : "start"}
         className={cn(
           "overflow-hidden p-0",

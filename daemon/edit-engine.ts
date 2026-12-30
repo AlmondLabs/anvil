@@ -234,6 +234,7 @@ export async function runCmdKEdit(
     .join("\n");
 
   const recentChat = req.recentChatTurns
+    .filter((m) => m.kind !== "compaction")
     .slice(-4)
     .map((m) => `${m.role === "user" ? "Writer" : "Chat"}: ${m.content.slice(0, 300)}`)
     .join("\n");
