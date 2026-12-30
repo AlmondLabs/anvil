@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import {
   createModels,
   createProvider,
@@ -17,6 +14,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { WorkspaceSettings } from "../shared/types.ts";
+import { discoverLocalCachedMlxModels } from "./hf-cache.ts";
 import {
   createOpenCodeOAuth,
   type OpenCodeOAuthOptions,
@@ -28,6 +26,7 @@ export interface CuratedMlxModelSpec {
   id: string;
   name: string;
   contextWindow: number;
+  approxBytes?: number;
 }
 
 export const CURATED_MLX_MODEL_SPECS: CuratedMlxModelSpec[] = [
@@ -35,66 +34,85 @@ export const CURATED_MLX_MODEL_SPECS: CuratedMlxModelSpec[] = [
     id: "mlx-community/gemma-3-270m-it-4bit",
     name: "Gemma 3 270M (4-bit · ~170 MB)",
     contextWindow: 32_768,
+    approxBytes: 170_000_000,
   },
   {
     id: "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
     name: "Qwen 2.5 0.5B (4-bit · ~300 MB)",
     contextWindow: 32_768,
+    approxBytes: 300_000_000,
   },
   {
     id: "mlx-community/Qwen3-0.6B-4bit",
     name: "Qwen 3 0.6B (4-bit · ~350 MB)",
     contextWindow: 32_768,
+    approxBytes: 350_000_000,
   },
   {
     id: "mlx-community/gemma-3-1b-it-4bit",
     name: "Gemma 3 1B (4-bit · ~600 MB)",
     contextWindow: 32_768,
+    approxBytes: 600_000_000,
   },
   {
     id: "mlx-community/Llama-3.2-1B-Instruct-4bit",
     name: "Llama 3.2 1B (4-bit · ~700 MB)",
     contextWindow: 128_000,
+    approxBytes: 700_000_000,
   },
   {
     id: "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
     name: "Qwen 2.5 1.5B (4-bit · ~900 MB)",
     contextWindow: 32_768,
+    approxBytes: 900_000_000,
+  },
+  {
+    id: "Qwen/Qwen3.5-0.8B-Base",
+    name: "Qwen 3.5 0.8B Base (BF16 · ~1.5 GB · Tab Light)",
+    contextWindow: 262_144,
+    approxBytes: 1_500_000_000,
   },
   {
     id: "mlx-community/Qwen2.5-3B-Instruct-4bit",
     name: "Qwen 2.5 3B (4-bit · ~1.8 GB)",
     contextWindow: 32_768,
+    approxBytes: 1_800_000_000,
   },
   {
     id: "mlx-community/Llama-3.2-3B-Instruct-4bit",
     name: "Llama 3.2 3B (4-bit · ~1.8 GB)",
     contextWindow: 128_000,
+    approxBytes: 1_800_000_000,
   },
   {
     id: "mlx-community/gemma-4-e2b-it-OptiQ-4bit",
     name: "Gemma 4 E2B Instruct (OptiQ 4-bit · ~4.3 GB · Recommended)",
     contextWindow: 131_072,
+    approxBytes: 4_300_000_000,
   },
   {
     id: "mlx-community/gemma-4-e2b-it-8bit",
     name: "Gemma 4 E2B Instruct (8-bit · ~4.9 GB)",
     contextWindow: 131_072,
+    approxBytes: 4_900_000_000,
   },
   {
     id: "mlx-community/gemma-4-e2b-8bit",
     name: "Gemma 4 E2B Base (8-bit · ~4.9 GB · Tab Recommended)",
     contextWindow: 131_072,
+    approxBytes: 4_900_000_000,
   },
   {
     id: "mlx-community/Qwen2.5-7B-Instruct-4bit",
     name: "Qwen 2.5 7B (4-bit · ~4.3 GB)",
     contextWindow: 32_768,
+    approxBytes: 4_300_000_000,
   },
   {
     id: "mlx-community/Qwen3-8B-4bit",
     name: "Qwen 3 8B (4-bit · ~4.6 GB)",
     contextWindow: 32_768,
+    approxBytes: 4_600_000_000,
   },
 ];
 
@@ -104,28 +122,17 @@ const CURATED_MLX_BY_ID = new Map(
   CURATED_MLX_MODEL_SPECS.map((spec) => [spec.id, spec]),
 );
 
-function discoverLocalCachedMlxModels(): string[] {
-  const hfHome =
-    process.env.HF_HOME?.trim() || path.join(os.homedir(), ".cache", "huggingface");
-  const hubDir = path.join(hfHome, "hub");
-  try {
-    return fs
-      .readdirSync(hubDir)
-      .filter((name) => name.startsWith("models--mlx-community--"))
-      .map((name) => name.slice("models--".length).replace("--", "/"))
-      .filter(Boolean)
-      .sort((a, b) => a.localeCompare(b));
-  } catch {
-    return [];
-  }
+export function getCuratedMlxApproxBytes(id: string): number | null {
+  return CURATED_MLX_BY_ID.get(id.trim())?.approxBytes ?? null;
 }
 
 function buildBaselineMlxModels(
   baseUrl: string,
   defaultModel: string,
 ): Model<"openai-completions">[] {
-  const cachedIds = discoverLocalCachedMlxModels();
-  const cachedSet = new Set(cachedIds);
+  const cachedIds = discoverLocalCachedMlxModels({
+    extraRepoIds: CURATED_MLX_MODELS,
+  });
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const id of [...cachedIds, ...CURATED_MLX_MODELS, defaultModel]) {
@@ -134,7 +141,7 @@ function buildBaselineMlxModels(
     seen.add(trimmed);
     ordered.push(trimmed);
   }
-  return ordered.map((id) => makeMlxModel(baseUrl, id, cachedSet.has(id)));
+  return ordered.map((id) => makeMlxModel(baseUrl, id));
 }
 
 let oauthRegistered = false;
@@ -191,21 +198,16 @@ export function isMlxBaseModel(id: string): boolean {
 }
 
 function isMlxThinkingModel(id: string): boolean {
+  if (isMlxBaseModel(id)) return false;
   return /qwen3(?:\.5)?|gemma-4.*-it|deepseek-r1|qwq/i.test(id);
 }
 
 function makeMlxModel(
   baseUrl: string,
   id: string,
-  isCached: boolean,
 ): Model<"openai-completions"> {
   const spec = CURATED_MLX_BY_ID.get(id);
-  const baseName = spec?.name ?? id;
-  const name = isCached
-    ? baseName.endsWith(")")
-      ? `${baseName.slice(0, -1)} · cached)`
-      : `${baseName} (cached)`
-    : baseName;
+  const name = spec?.name ?? id;
   const thinking = isMlxThinkingModel(id);
   return {
     ...makeOpenAICompatModel("mlx-local", baseUrl, id),
@@ -444,7 +446,7 @@ export function resolvePiModel(
   if (exact) return exact;
 
   if (targetProvider === "mlx-local") {
-    return makeMlxModel(provider.baseUrl ?? DEFAULT_MLX_BASE_URL, modelId, false);
+    return makeMlxModel(provider.baseUrl ?? DEFAULT_MLX_BASE_URL, modelId);
   }
 
   const fallbackTemplate = provider.getModels()[0];

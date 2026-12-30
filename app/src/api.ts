@@ -605,6 +605,23 @@ export async function apiDisconnectProvider(
   );
 }
 
+export async function apiVerifyProvider(
+  providerId: string,
+  opts?: { model?: string },
+): Promise<{
+  ok: boolean;
+  error?: string;
+  providers: ConnectProviderInfo[];
+}> {
+  return jsonRequest(
+    `/api/providers/${encodeURIComponent(providerId)}/verify`,
+    {
+      method: "POST",
+      body: JSON.stringify(opts ?? {}),
+    },
+  );
+}
+
 export async function apiStartProviderSignIn(
   providerId: string,
   opts?: { enterpriseDomain?: string },

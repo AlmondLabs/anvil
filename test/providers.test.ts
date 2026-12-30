@@ -19,7 +19,12 @@ import { completeProviderText } from "../daemon/llm.ts";
 import type { McpClientManager } from "../daemon/mcp-client.ts";
 import { createAnvilModels, isMlxBaseModel, resolvePiModel } from "../daemon/pi-models.ts";
 import { createOpenCodeOAuth } from "../daemon/opencode-oauth.ts";
-import { AnvilProviders, NO_SIGN_IN, OAUTH_FIRST_PROVIDERS } from "../daemon/providers.ts";
+import {
+  AnvilProviders,
+  formatProviderError,
+  NO_SIGN_IN,
+  OAUTH_FIRST_PROVIDERS,
+} from "../daemon/providers.ts";
 import { createMemorySecrets } from "../daemon/secrets.ts";
 
 let tempDir = "";
@@ -384,6 +389,75 @@ describe("AnvilProviders & pi-ai catalog", () => {
     expect(hangingProviders.getSignInStatus("opencode-go").status).toBe("idle");
   });
 
+  it("formats provider errors cleanly, surfaces lastError in list(), and verifies OpenRouter keys", async () => {
+    expect(formatProviderError('401: {"message":"User not found.","code":401}')).toBe(
+      "Authentication failed (401): User not found.",
+    );
+    expect(formatProviderError('402: {"error":{"message":"Out of credits"}}')).toBe(
+      "Insufficient credits (402): Out of credits",
+    );
+    expect(formatProviderError('429: {"message":"Too many requests"}')).toBe(
+      "Rate limited (429): Too many requests",
+    );
+    expect(formatProviderError("Network timeout")).toBe("Network timeout");
+
+    const credentials = new AnvilCredentialStore(createMemorySecrets());
+    await credentials.modify("openrouter", async () => ({
+      type: "api_key",
+      key: "sk-or-test-key",
+    }));
+    const models = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+    const providers = new AnvilProviders({ models, credentials });
+
+    // Record error and verify it appears on list()
+    const recorded = providers.recordError(
+      "openrouter",
+      '401: {"message":"User not found.","code":401}',
+      "tab",
+    );
+    expect(recorded.message).toBe("Authentication failed (401): User not found.");
+    const listedWithErr = await providers.list(DEFAULT_SETTINGS);
+    const orEntry = listedWithErr.find((p) => p.id === "openrouter");
+    expect(orEntry?.lastError?.message).toBe("Authentication failed (401): User not found.");
+    expect(orEntry?.lastError?.source).toBe("tab");
+
+    // Verify fails cleanly on 401
+    const failVerify = await providers.verify("openrouter", {
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ error: { message: "User not found." } }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+    });
+    expect(failVerify.ok).toBe(false);
+    expect(failVerify.error).toBe("Authentication failed (401): User not found.");
+
+    // Verify clears error on 200
+    const okVerify = await providers.verify("openrouter", {
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ data: { label: "test" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+    });
+    expect(okVerify).toEqual({ ok: true });
+    const listedCleared = await providers.list(DEFAULT_SETTINGS);
+    expect(listedCleared.find((p) => p.id === "openrouter")?.lastError).toBeNull();
+
+    // connectKey and disconnect also clear recorded errors
+    providers.recordError("openrouter", "401: bad key", "tab");
+    await providers.connectKey("openrouter", "sk-or-new-key", { verify: false });
+    expect(
+      (await providers.list(DEFAULT_SETTINGS)).find((p) => p.id === "openrouter")?.lastError,
+    ).toBeNull();
+
+    providers.recordError("openrouter", "402: no credits", "chat");
+    await providers.disconnect("openrouter");
+    expect(
+      (await providers.list(DEFAULT_SETTINGS)).find((p) => p.id === "openrouter")?.lastError,
+    ).toBeNull();
+  });
+
   it("routes llm.ts through pi-ai Models and returns token/cost usage", async () => {
     const faux = fauxProvider({
       provider: "faux-inline",
@@ -448,6 +522,12 @@ describe("AnvilProviders & pi-ai catalog", () => {
         expect(entry?.contextWindow).toBe(131_072);
       }
 
+      const qwen35Base = catalog.find((m) => m.id === "Qwen/Qwen3.5-0.8B-Base");
+      expect(qwen35Base).toBeDefined();
+      expect(qwen35Base?.contextWindow).toBe(262_144);
+      expect(qwen35Base?.reasoning).toBe(false);
+      expect(qwen35Base?.name).toMatch(/MB|GB/);
+
       expect(ids).not.toContain("mlx-community/Qwen3-1.7B-4bit");
       expect(ids).not.toContain("mlx-community/Qwen3-4B-4bit");
 
@@ -466,6 +546,7 @@ describe("AnvilProviders & pi-ai catalog", () => {
       expect(isMlxBaseModel("mlx-community/gemma-4-e2b-8bit")).toBe(true);
       expect(isMlxBaseModel("mlx-community/LFM2.5-1.2B-Base-bf16")).toBe(true);
       expect(isMlxBaseModel("mlx-community/Qwen3-0.6B-Base-4bit")).toBe(true);
+      expect(isMlxBaseModel("Qwen/Qwen3.5-0.8B-Base")).toBe(true);
       expect(isMlxBaseModel("mlx-community/gemma-4-e2b-it-OptiQ-4bit")).toBe(false);
       expect(isMlxBaseModel("mlx-community/Qwen2.5-1.5B-Instruct-4bit")).toBe(false);
       expect(isMlxBaseModel("mlx-community/Qwen3-0.6B-4bit")).toBe(false);
@@ -483,22 +564,108 @@ describe("AnvilProviders & pi-ai catalog", () => {
       expect(idxOf("mlx-community/Llama-3.2-1B-Instruct-4bit")).toBeLessThan(
         idxOf("mlx-community/Llama-3.2-3B-Instruct-4bit"),
       );
+      expect(idxOf("mlx-community/Qwen2.5-1.5B-Instruct-4bit")).toBeLessThan(
+        idxOf("Qwen/Qwen3.5-0.8B-Base"),
+      );
+      expect(idxOf("Qwen/Qwen3.5-0.8B-Base")).toBeLessThan(
+        idxOf("mlx-community/Qwen2.5-3B-Instruct-4bit"),
+      );
 
       for (const id of expectedSmall) {
         const entry = catalog.find((m) => m.id === id);
         expect(entry?.name).toMatch(/MB|GB/);
       }
 
-      // Now simulate a cached model in HF_HOME/hub and verify it is hoisted first.
-      fs.mkdirSync(
-        path.join(hubDir, "models--mlx-community--Qwen2.5-0.5B-Instruct-4bit"),
-        { recursive: true },
+      // First simulate an incomplete download in HF_HOME/hub; it must NOT be hoisted or marked available.
+      const partialRepo = path.join(hubDir, "models--mlx-community--gemma-4-e2b-8bit");
+      const partialSnap = path.join(partialRepo, "snapshots", "rev1");
+      fs.mkdirSync(path.join(partialRepo, "refs"), { recursive: true });
+      fs.mkdirSync(path.join(partialRepo, "blobs"), { recursive: true });
+      fs.mkdirSync(partialSnap, { recursive: true });
+      fs.writeFileSync(path.join(partialRepo, "refs", "main"), "rev1\n", "utf8");
+      fs.writeFileSync(path.join(partialSnap, "config.json"), "{}", "utf8");
+      fs.writeFileSync(
+        path.join(partialSnap, "model.safetensors.index.json"),
+        JSON.stringify({
+          metadata: { total_size: 4_900_000_000 },
+          weight_map: { w: "model-00001-of-00002.safetensors" },
+        }),
+        "utf8",
       );
+      fs.writeFileSync(path.join(partialRepo, "blobs", "abcd.1.incomplete"), Buffer.alloc(100));
+
+      const partialModels = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+      const partialProviders = new AnvilProviders({ models: partialModels, credentials });
+      const partialCatalog = await partialProviders.listModels({ provider: "mlx-local" });
+      expect(
+        partialCatalog.find((m) => m.id === "mlx-community/gemma-4-e2b-8bit")?.localStatus,
+      ).toBe("partial");
+      expect(
+        partialCatalog.find((m) => m.id === "mlx-community/gemma-3-270m-it-4bit")?.localStatus,
+      ).toBe("remote");
+      // Partial model sits after no available models, not marked available, and ahead of remote models.
+      expect(partialCatalog[0]?.localStatus).toBe("partial");
+
+      // Now simulate a complete cached model in HF_HOME/hub and verify it is hoisted first ahead of partial.
+      const completeRepo = path.join(hubDir, "models--mlx-community--Qwen2.5-0.5B-Instruct-4bit");
+      const completeSnap = path.join(completeRepo, "snapshots", "abc");
+      fs.mkdirSync(path.join(completeRepo, "refs"), { recursive: true });
+      fs.mkdirSync(completeSnap, { recursive: true });
+      fs.writeFileSync(path.join(completeRepo, "refs", "main"), "abc\n", "utf8");
+      fs.writeFileSync(path.join(completeSnap, "config.json"), "{}", "utf8");
+      fs.writeFileSync(
+        path.join(completeSnap, "model.safetensors.index.json"),
+        JSON.stringify({
+          metadata: { total_size: 512 },
+          weight_map: { w: "model.safetensors" },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(path.join(completeSnap, "model.safetensors"), Buffer.alloc(512, 1));
+
       const cachedModels = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
       const cachedProviders = new AnvilProviders({ models: cachedModels, credentials });
       const cachedCatalog = await cachedProviders.listModels({ provider: "mlx-local" });
       expect(cachedCatalog[0]?.id).toBe("mlx-community/Qwen2.5-0.5B-Instruct-4bit");
-      expect(cachedCatalog[0]?.name).toContain("cached");
+      expect(cachedCatalog[0]?.localStatus).toBe("available");
+      expect(cachedCatalog[0]?.name).not.toContain("cached");
+      expect(cachedCatalog[1]?.id).toBe("mlx-community/gemma-4-e2b-8bit");
+      expect(cachedCatalog[1]?.localStatus).toBe("partial");
+
+      // Non-mlx-community curated repos are hoisted as available; uncurated ones are ignored.
+      for (const repoDirName of [
+        "models--Qwen--Qwen3.5-0.8B-Base",
+        "models--someorg--unrelated-model",
+      ]) {
+        const repo = path.join(hubDir, repoDirName);
+        const snap = path.join(repo, "snapshots", "rev");
+        fs.mkdirSync(path.join(repo, "refs"), { recursive: true });
+        fs.mkdirSync(snap, { recursive: true });
+        fs.writeFileSync(path.join(repo, "refs", "main"), "rev\n", "utf8");
+        fs.writeFileSync(path.join(snap, "config.json"), "{}", "utf8");
+        fs.writeFileSync(
+          path.join(snap, "model.safetensors.index.json"),
+          JSON.stringify({
+            metadata: { total_size: 512 },
+            weight_map: { w: "model.safetensors" },
+          }),
+          "utf8",
+        );
+        fs.writeFileSync(path.join(snap, "model.safetensors"), Buffer.alloc(512, 1));
+      }
+      const cachedModels2 = createAnvilModels({ credentials, settings: DEFAULT_SETTINGS });
+      const cachedProviders2 = new AnvilProviders({ models: cachedModels2, credentials });
+      const cachedCatalog2 = await cachedProviders2.listModels({ provider: "mlx-local" });
+      const cachedIds2 = cachedCatalog2.map((m) => m.id);
+      expect(cachedIds2.slice(0, 3)).toEqual([
+        "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+        "Qwen/Qwen3.5-0.8B-Base",
+        "mlx-community/gemma-4-e2b-8bit",
+      ]);
+      expect(
+        cachedCatalog2.find((m) => m.id === "Qwen/Qwen3.5-0.8B-Base")?.localStatus,
+      ).toBe("available");
+      expect(cachedIds2).not.toContain("someorg/unrelated-model");
     } finally {
       if (prevHfHome === undefined) delete process.env.HF_HOME;
       else process.env.HF_HOME = prevHfHome;

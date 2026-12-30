@@ -8,7 +8,6 @@ import {
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import Link from "@tiptap/extension-link";
 import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Check, CornerDownRight, X } from "lucide-react";
@@ -83,6 +82,9 @@ interface RichEditorProps {
   onOutlineChange: (headings: OutlineHeading[]) => void;
   onStatsChange: (stats: { words: number; chars: number }) => void;
   onTabMetrics?: (metrics: TabMetrics) => void;
+  onMlxStarting?: () => void;
+  onTabError?: (message: string) => void;
+  onTabSuccess?: () => void;
   onChatEditResolved?: (chatEditId: string, status: "accepted" | "rejected") => void;
 }
 
@@ -154,6 +156,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onOutlineChange,
       onStatsChange,
       onTabMetrics,
+      onMlxStarting,
+      onTabError,
+      onTabSuccess,
       onChatEditResolved,
     },
     ref,
@@ -178,6 +183,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onOutlineChange,
       onStatsChange,
       onTabMetrics,
+      onMlxStarting,
+      onTabError,
+      onTabSuccess,
       onChatEditResolved,
     });
     latestRef.current = {
@@ -192,6 +200,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       onOutlineChange,
       onStatsChange,
       onTabMetrics,
+      onMlxStarting,
+      onTabError,
+      onTabSuccess,
       onChatEditResolved,
     };
 
@@ -268,9 +279,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       extensions: [
         StarterKit.configure({
           heading: { levels: [1, 2, 3] },
-        }),
-        Link.configure({
-          openOnClick: false,
+          link: { openOnClick: false },
         }),
         Image.configure({
           inline: false,
@@ -314,11 +323,16 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               (partial) => onPartial?.(partial),
               signal,
             );
-            current.onTabMetrics?.({
-              latencyMs: res.latencyMs,
-              cachedInputTokens: res.cachedInputTokens,
-              model: res.model,
-            });
+            if (res.skippedReason === "mlx_starting") {
+              current.onMlxStarting?.();
+            } else if (!res.skippedReason) {
+              current.onTabSuccess?.();
+              current.onTabMetrics?.({
+                latencyMs: res.latencyMs,
+                cachedInputTokens: res.cachedInputTokens,
+                model: res.model,
+              });
+            }
             if (!res.suggestion) return null;
             return {
               suggestion: res.suggestion,
@@ -326,6 +340,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               model: res.model,
               latencyMs: res.latencyMs,
             };
+          },
+          onError: (err) => {
+            latestRef.current.onTabError?.(err.message);
           },
           onOutcome: (
             suggestion: ActiveGhostSuggestion,
@@ -639,7 +656,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         const html = markdownToHtml(markdown);
         editor.commands.clearPendingDiff();
         editor.commands.resetNextEdit();
-        editor.commands.setContent(html, false);
+        editor.commands.setContent(html, { emitUpdate: false });
         if (resetHistory) {
           editor.commands.resetEditHistory();
           historyRef.current = [];
