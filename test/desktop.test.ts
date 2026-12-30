@@ -164,3 +164,74 @@ describe("desktop/daemon", () => {
     await supervisor.quit();
   });
 });
+
+describe("desktop/build icon", () => {
+  it("keeps desktop/build/icon.png at 1024x1024 RGBA with transparent corners", async () => {
+    const zlib = await import("node:zlib");
+    const iconPath = path.resolve(import.meta.dir, "..", "desktop", "build", "icon.png");
+    const buf = fs.readFileSync(iconPath);
+    expect(buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))).toBe(true);
+
+    let pos = 8;
+    let width = 0;
+    let height = 0;
+    let colorType = 0;
+    const idatParts: Buffer[] = [];
+    while (pos < buf.length) {
+      const length = buf.readUInt32BE(pos);
+      const type = buf.subarray(pos + 4, pos + 8).toString("ascii");
+      const data = buf.subarray(pos + 8, pos + 8 + length);
+      if (type === "IHDR") {
+        width = data.readUInt32BE(0);
+        height = data.readUInt32BE(4);
+        colorType = data[9];
+      } else if (type === "IDAT") {
+        idatParts.push(data);
+      }
+      pos += 12 + length;
+    }
+
+    expect(width).toBe(1024);
+    expect(height).toBe(1024);
+    expect(colorType).toBe(6); // RGBA
+
+    const raw = zlib.inflateSync(Buffer.concat(idatParts));
+    const bpp = 4;
+    const stride = width * bpp;
+    const rows: Uint8Array[] = [];
+    const paeth = (a: number, b: number, c: number) => {
+      const p = a + b - c;
+      const pa = Math.abs(p - a);
+      const pb = Math.abs(p - b);
+      const pc = Math.abs(p - c);
+      if (pa <= pb && pa <= pc) return a;
+      if (pb <= pc) return b;
+      return c;
+    };
+    for (let y = 0; y < height; y++) {
+      const filter = raw[y * (stride + 1)];
+      const src = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+      const dst = new Uint8Array(stride);
+      const prev = y > 0 ? rows[y - 1] : null;
+      for (let x = 0; x < stride; x++) {
+        const a = x >= bpp ? dst[x - bpp] : 0;
+        const b = prev ? prev[x] : 0;
+        const c = prev && x >= bpp ? prev[x - bpp] : 0;
+        let val = src[x];
+        if (filter === 1) val += a;
+        else if (filter === 2) val += b;
+        else if (filter === 3) val += Math.floor((a + b) / 2);
+        else if (filter === 4) val += paeth(a, b, c);
+        dst[x] = val & 0xff;
+      }
+      rows.push(dst);
+    }
+
+    const alphaAt = (x: number, y: number) => rows[y][x * 4 + 3];
+    expect(alphaAt(0, 0)).toBe(0);
+    expect(alphaAt(1023, 0)).toBe(0);
+    expect(alphaAt(0, 1023)).toBe(0);
+    expect(alphaAt(1023, 1023)).toBe(0);
+    expect(alphaAt(512, 512)).toBe(255);
+  });
+});
