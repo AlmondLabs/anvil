@@ -125,7 +125,7 @@ export function TopBar({
     <header
       className={cn(
         "anvil-drag flex h-11 shrink-0 items-center justify-between px-3",
-        !leftOpen && macDesktop && "pl-[76px]",
+        !leftOpen && macDesktop && "pl-[88px]",
       )}
     >
       <div className="anvil-no-drag flex min-w-0 items-center gap-1">

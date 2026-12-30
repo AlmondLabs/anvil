@@ -45,6 +45,7 @@ interface LeftBinderProps {
   posts: PostMeta[];
   sidebarMode: SidebarMode;
   activeView: WorkspaceView;
+  activeProjectId?: string;
   headings: OutlineHeading[];
   hasProviderKey: boolean;
   macDesktop: boolean;
@@ -74,12 +75,16 @@ function isDefaultProject(proj: ProjectMeta): boolean {
   return Boolean(proj.isDefault) || proj.id === INBOX_PROJECT_ID;
 }
 
+const SEARCH_BOX_CLASS =
+  "flex h-8 items-center gap-2 rounded-[7px] border border-transparent bg-[rgba(55,53,47,0.045)] px-2 text-[13px] text-ink-secondary transition-colors hover:bg-[rgba(55,53,47,0.065)] focus-within:border-accent/40 focus-within:bg-white";
+
 export function LeftBinder({
   projects,
   projectBundles,
   posts,
   sidebarMode,
   activeView,
+  activeProjectId,
   headings,
   hasProviderKey,
   macDesktop,
@@ -266,8 +271,9 @@ export function LeftBinder({
     const matchProject = (proj: ProjectMeta) => {
       const projPosts = posts.filter((p) => p.projectId === proj.id);
       const projNotes = projectBundles[proj.id]?.researchNotes ?? [];
+      const itemCount = projPosts.length + projNotes.length;
       if (!q) {
-        return { visible: true, postCount: projPosts.length, matchingItems: 0 };
+        return { visible: true, itemCount, matchingItems: 0 };
       }
       const nameMatch = proj.name.toLowerCase().includes(q);
       const matchingPosts = projPosts.filter((p) =>
@@ -279,7 +285,7 @@ export function LeftBinder({
       const matchingItems = matchingPosts + matchingNotes;
       return {
         visible: nameMatch || matchingItems > 0,
-        postCount: projPosts.length,
+        itemCount,
         matchingItems,
       };
     };
@@ -293,11 +299,11 @@ export function LeftBinder({
 
     return (
       <aside className="group/sidebar flex h-screen w-[256px] shrink-0 flex-col border-r border-border bg-surface-sidebar text-ink select-none">
-        {/* Top strip */}
+        {/* Window titlebar strip */}
         <div
           className={cn(
-            "anvil-drag flex h-11 shrink-0 items-center justify-between px-2.5",
-            macDesktop && "pl-[76px]",
+            "anvil-drag flex h-11 shrink-0 items-center justify-between pr-2.5",
+            macDesktop ? "pl-[88px]" : "pl-2.5",
           )}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -308,34 +314,22 @@ export function LeftBinder({
               Anvil
             </span>
           </div>
-          <div className="anvil-no-drag flex items-center gap-0.5">
-            <SimpleTooltip label="New project">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="New project"
-                onClick={() => setShowNewProject((v) => !v)}
-              >
-                <Plus className="h-[15px] w-[15px]" />
-              </Button>
-            </SimpleTooltip>
-            <SimpleTooltip label="Close sidebar" shortcut="⌘\">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Close sidebar"
-                onClick={onCollapse}
-                className="opacity-70 transition-opacity group-hover/sidebar:opacity-100"
-              >
-                <ChevronsLeft className="h-4 w-4" />
-              </Button>
-            </SimpleTooltip>
-          </div>
+          <SimpleTooltip label="Close sidebar" shortcut="⌘\">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close sidebar"
+              onClick={onCollapse}
+              className="anvil-no-drag opacity-70 transition-opacity group-hover/sidebar:opacity-100"
+            >
+              <ChevronsLeft className="h-4 w-4" />
+            </Button>
+          </SimpleTooltip>
         </div>
 
         {/* Search projects, posts, notes */}
-        <div className="px-2 pb-2">
-          <div className="flex h-7 items-center gap-2 rounded-[6px] px-2 text-[13px] text-ink-secondary transition-colors focus-within:bg-hover hover:bg-hover">
+        <div className="px-2.5 pb-2.5 pt-1">
+          <div className={SEARCH_BOX_CLASS}>
             <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
             <input
               type="text"
@@ -357,35 +351,55 @@ export function LeftBinder({
           </div>
         </div>
 
-        <div className="flex-1 space-y-2 overflow-y-auto px-2 pb-6">
+        <div className="flex-1 space-y-2.5 overflow-y-auto px-2.5 pb-6">
           {/* Pinned Inbox project (non-deletable, no rename) */}
           {inboxProject && inboxMatch?.visible && (
             <>
               <button
                 type="button"
                 onClick={() => onEnterProject(inboxProject.id)}
-                className="flex h-8 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left transition-colors hover:bg-[rgba(55,53,47,0.055)]"
+                className={cn(
+                  "group/inbox flex h-8 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left transition-colors",
+                  activeProjectId === inboxProject.id
+                    ? "bg-active font-medium text-ink"
+                    : "hover:bg-[rgba(55,53,47,0.055)]",
+                )}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <Inbox className="h-[15px] w-[15px] shrink-0 text-ink-secondary" />
+                  <Inbox
+                    className={cn(
+                      "h-[15px] w-[15px] shrink-0",
+                      activeProjectId === inboxProject.id
+                        ? "text-ink"
+                        : "text-ink-secondary",
+                    )}
+                  />
                   <span className="truncate text-[13px] font-medium text-ink">
                     {inboxProject.name}
                   </span>
                 </span>
-                <span className="shrink-0 text-[10.5px] tabular-nums text-ink-muted">
-                  {q && inboxMatch.matchingItems > 0
-                    ? `${inboxMatch.matchingItems} match${inboxMatch.matchingItems === 1 ? "" : "es"}`
-                    : inboxMatch.postCount}
+                <span className="flex shrink-0 items-center gap-1">
+                  {q && inboxMatch.matchingItems > 0 ? (
+                    <span className="text-[10.5px] tabular-nums text-ink-muted">
+                      {inboxMatch.matchingItems} match
+                      {inboxMatch.matchingItems === 1 ? "" : "es"}
+                    </span>
+                  ) : inboxMatch.itemCount > 0 ? (
+                    <span className="text-[10.5px] tabular-nums text-ink-muted group-hover/inbox:hidden">
+                      {inboxMatch.itemCount}
+                    </span>
+                  ) : null}
+                  <ChevronRight className="hidden h-3.5 w-3.5 text-ink-muted group-hover/inbox:block" />
                 </span>
               </button>
-              <div className="mx-1 border-t border-[rgba(55,53,47,0.08)]" />
+              <div className="mx-2 border-t border-[rgba(55,53,47,0.08)]" />
             </>
           )}
 
           {/* Projects header */}
           <section className="space-y-0.5">
-            <div className="flex h-6 items-center justify-between px-1.5">
-              <span className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary">
+            <div className="flex h-6 items-center justify-between px-2">
+              <span className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink-secondary">
                 <span>Projects</span>
                 {regularProjects.length > 0 && (
                   <span className="tabular-nums text-ink-muted">
@@ -393,14 +407,16 @@ export function LeftBinder({
                   </span>
                 )}
               </span>
-              <button
-                type="button"
-                onClick={() => setShowNewProject((v) => !v)}
-                title="New project"
-                className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
+              <SimpleTooltip label="New project">
+                <button
+                  type="button"
+                  onClick={() => setShowNewProject((v) => !v)}
+                  aria-label="New project"
+                  className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </SimpleTooltip>
             </div>
 
             {showNewProject && (
@@ -453,15 +469,21 @@ export function LeftBinder({
               </p>
             )}
 
-            {filteredRegular.map(({ proj, postCount, matchingItems }) => {
+            {filteredRegular.map(({ proj, itemCount, matchingItems }) => {
               const isRenaming = renamingProjectId === proj.id;
+              const isCurrent = activeProjectId === proj.id;
               const menuKey = `proj:${proj.id}`;
               const menuOpen = openMenuKey === menuKey;
 
               return (
                 <div
                   key={proj.id}
-                  className="group/proj relative flex h-8 items-center justify-between gap-1 rounded-[6px] px-2 transition-colors hover:bg-[rgba(55,53,47,0.055)]"
+                  className={cn(
+                    "group/proj relative flex h-8 items-center justify-between gap-1 rounded-[6px] px-2 transition-colors",
+                    isCurrent
+                      ? "bg-active font-medium text-ink"
+                      : "hover:bg-[rgba(55,53,47,0.055)]",
+                  )}
                 >
                   {isRenaming ? (
                     <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -490,20 +512,29 @@ export function LeftBinder({
                         onClick={() => onEnterProject(proj.id)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
-                        <Folder className="h-[15px] w-[15px] shrink-0 text-ink-secondary" />
+                        <Folder
+                          className={cn(
+                            "h-[15px] w-[15px] shrink-0",
+                            isCurrent ? "text-ink" : "text-ink-secondary",
+                          )}
+                        />
                         <span className="truncate text-[13px] font-medium text-ink">
                           {proj.name}
                         </span>
                       </button>
 
                       <div className="flex shrink-0 items-center gap-0.5">
-                        {!menuOpen && (
-                          <span className="pr-0.5 text-[10.5px] tabular-nums text-ink-muted group-hover/proj:hidden">
-                            {q && matchingItems > 0
-                              ? `${matchingItems} match${matchingItems === 1 ? "" : "es"}`
-                              : postCount}
-                          </span>
-                        )}
+                        {!menuOpen &&
+                          (q && matchingItems > 0 ? (
+                            <span className="pr-0.5 text-[10.5px] tabular-nums text-ink-muted group-hover/proj:hidden">
+                              {matchingItems} match
+                              {matchingItems === 1 ? "" : "es"}
+                            </span>
+                          ) : itemCount > 0 ? (
+                            <span className="pr-0.5 text-[10.5px] tabular-nums text-ink-muted group-hover/proj:hidden">
+                              {itemCount}
+                            </span>
+                          ) : null)}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -523,6 +554,9 @@ export function LeftBinder({
                         >
                           <MoreHorizontal className="h-3.5 w-3.5" />
                         </button>
+                        {!menuOpen && (
+                          <ChevronRight className="hidden h-3.5 w-3.5 text-ink-muted group-hover/proj:block" />
+                        )}
                       </div>
 
                       {menuOpen && (
@@ -569,7 +603,7 @@ export function LeftBinder({
         </div>
 
         {/* Pinned bottom footer: Settings */}
-        <div className="mt-auto shrink-0 border-t border-[rgba(55,53,47,0.08)] p-2">
+        <div className="mt-auto shrink-0 border-t border-[rgba(55,53,47,0.08)] p-2.5">
           <button
             type="button"
             onClick={() => onOpenSettings("providers")}
@@ -643,22 +677,8 @@ export function LeftBinder({
 
   return (
     <aside className="group/sidebar flex h-screen w-[256px] shrink-0 flex-col border-r border-border bg-surface-sidebar text-ink select-none">
-      {/* Top strip: Back to Projects + Collapse */}
-      <div
-        className={cn(
-          "anvil-drag flex h-11 shrink-0 items-center justify-between px-2",
-          macDesktop && "pl-[76px]",
-        )}
-      >
-        <button
-          type="button"
-          onClick={onBackToProjects}
-          className="anvil-no-drag flex h-7 items-center gap-1 rounded-[6px] px-1.5 text-[12.5px] font-medium text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Projects</span>
-        </button>
-
+      {/* Window titlebar strip — clean drag area clear of macOS traffic lights */}
+      <div className="anvil-drag flex h-11 shrink-0 items-center justify-end pr-2.5">
         <SimpleTooltip label="Close sidebar" shortcut="⌘\">
           <Button
             variant="ghost"
@@ -672,10 +692,10 @@ export function LeftBinder({
         </SimpleTooltip>
       </div>
 
-      {/* Active Project Header */}
-      <div className="relative flex items-center justify-between gap-1 px-3 pb-2">
+      {/* Active Project Header with ← paired cleanly on the left */}
+      <div className="relative flex h-8 items-center justify-between gap-1 px-2.5 pb-1">
         {renamingProjectId === activeProject.id ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-1">
             <Folder className="h-4 w-4 shrink-0 text-ink-secondary" />
             <input
               type="text"
@@ -696,23 +716,35 @@ export function LeftBinder({
           </div>
         ) : (
           <>
-            <div
-              onDoubleClick={() => {
-                if (!isInbox) {
-                  setRenamingProjectId(activeProject.id);
-                  setRenameProjectValue(activeProject.name);
-                }
-              }}
-              className="flex min-w-0 flex-1 items-center gap-2"
-            >
-              {isInbox ? (
-                <Inbox className="h-4 w-4 shrink-0 text-ink-secondary" />
-              ) : (
-                <Folder className="h-4 w-4 shrink-0 text-ink-secondary" />
-              )}
-              <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
-                {activeProject.name}
-              </span>
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <SimpleTooltip label="Back to Projects">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Back to Projects"
+                  onClick={onBackToProjects}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                </Button>
+              </SimpleTooltip>
+              <div
+                onDoubleClick={() => {
+                  if (!isInbox) {
+                    setRenamingProjectId(activeProject.id);
+                    setRenameProjectValue(activeProject.name);
+                  }
+                }}
+                className="flex min-w-0 flex-1 items-center gap-1.5 pl-0.5"
+              >
+                {isInbox ? (
+                  <Inbox className="h-4 w-4 shrink-0 text-ink-secondary" />
+                ) : (
+                  <Folder className="h-4 w-4 shrink-0 text-ink-secondary" />
+                )}
+                <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
+                  {activeProject.name}
+                </span>
+              </div>
             </div>
 
             {!isInbox && (
@@ -737,7 +769,7 @@ export function LeftBinder({
                 {headerMenuOpen && (
                   <div
                     ref={menuRef}
-                    className="notion-popover absolute right-2 top-7 z-40 w-56 rounded-[10px] p-1.5"
+                    className="notion-popover absolute right-2.5 top-8 z-40 w-56 rounded-[10px] p-1.5"
                   >
                     {confirmProjectDeleteId === activeProject.id ? (
                       renderProjectDeleteConfirm(activeProject)
@@ -777,8 +809,8 @@ export function LeftBinder({
       </div>
 
       {/* Scoped search inside active project */}
-      <div className="px-2 pb-2.5">
-        <div className="flex h-7 items-center gap-2 rounded-[6px] px-2 text-[13px] text-ink-secondary transition-colors focus-within:bg-hover hover:bg-hover">
+      <div className="px-2.5 pb-2.5 pt-1">
+        <div className={SEARCH_BOX_CLASS}>
           <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
           <input
             type="text"
@@ -801,14 +833,14 @@ export function LeftBinder({
       </div>
 
       {/* Flat top-level categories (Research, Posts — ready for Chats sibling later) */}
-      <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-6">
+      <div className="flex-1 space-y-4 overflow-y-auto px-2.5 pb-6">
         {/* Research section */}
         <section>
-          <div className="flex h-6 items-center justify-between px-1.5">
+          <div className="flex h-6 items-center justify-between px-2">
             <button
               type="button"
               onClick={() => setResearchOpen((v) => !v)}
-              className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+              className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
             >
               {researchOpen ? (
                 <ChevronDown className="h-3 w-3 text-ink-muted" />
@@ -816,22 +848,26 @@ export function LeftBinder({
                 <ChevronRight className="h-3 w-3 text-ink-muted" />
               )}
               <span>Research</span>
-              <span className="ml-0.5 text-[10.5px] tabular-nums text-ink-muted">
-                {visibleNotes.length}
-              </span>
+              {visibleNotes.length > 0 && (
+                <span className="text-[10.5px] tabular-nums text-ink-muted">
+                  {visibleNotes.length}
+                </span>
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setResearchOpen(true);
-                setShowNewNote((v) => !v);
-                setNewNoteTitle("");
-              }}
-              title="New research note"
-              className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+            <SimpleTooltip label="New research note">
+              <button
+                type="button"
+                onClick={() => {
+                  setResearchOpen(true);
+                  setShowNewNote((v) => !v);
+                  setNewNoteTitle("");
+                }}
+                aria-label="New research note"
+                className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </SimpleTooltip>
           </div>
 
           {researchOpen && (
@@ -864,24 +900,11 @@ export function LeftBinder({
                 </form>
               )}
 
-              {visibleNotes.length === 0 && !showNewNote &&
-                (q ? (
-                  <p className="px-2 py-1 text-[11.5px] text-ink-muted">
-                    No matching notes.
-                  </p>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowNewNote(true);
-                      setNewNoteTitle("");
-                    }}
-                    className="flex h-7 w-full items-center gap-1.5 rounded-[6px] px-2 text-left text-[12px] text-ink-muted hover:bg-[rgba(55,53,47,0.045)] hover:text-ink-secondary"
-                  >
-                    <Plus className="h-3 w-3" />
-                    <span>Add research note…</span>
-                  </button>
-                ))}
+              {visibleNotes.length === 0 && !showNewNote && (
+                <p className="px-2 py-1 text-[11.5px] text-ink-muted">
+                  {q ? "No matching notes." : "No research notes yet."}
+                </p>
+              )}
 
               {visibleNotes.map((note) => {
                 const isActive =
@@ -932,7 +955,7 @@ export function LeftBinder({
                   <div
                     key={note.id}
                     className={cn(
-                      "group/note flex h-7 items-center justify-between gap-1 rounded-[6px] pl-2 pr-1.5 transition-colors",
+                      "group/note flex h-7 items-center justify-between gap-1 rounded-[6px] px-2 transition-colors",
                       isActive
                         ? "bg-active font-medium text-ink"
                         : "text-[#57544d] hover:bg-[rgba(55,53,47,0.055)]",
@@ -1006,11 +1029,11 @@ export function LeftBinder({
 
         {/* Posts section */}
         <section>
-          <div className="flex h-6 items-center justify-between px-1.5">
+          <div className="flex h-6 items-center justify-between px-2">
             <button
               type="button"
               onClick={() => setPostsOpen((v) => !v)}
-              className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+              className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
             >
               {postsOpen ? (
                 <ChevronDown className="h-3 w-3 text-ink-muted" />
@@ -1018,23 +1041,27 @@ export function LeftBinder({
                 <ChevronRight className="h-3 w-3 text-ink-muted" />
               )}
               <span>Posts</span>
-              <span className="ml-0.5 text-[10.5px] tabular-nums text-ink-muted">
-                {visiblePosts.length}
-              </span>
+              {visiblePosts.length > 0 && (
+                <span className="text-[10.5px] tabular-nums text-ink-muted">
+                  {visiblePosts.length}
+                </span>
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPostsOpen(true);
-                setShowNewPost((v) => !v);
-                setNewPostTitle("");
-                setNewPostType("long-form");
-              }}
-              title="New post"
-              className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+            <SimpleTooltip label="New post">
+              <button
+                type="button"
+                onClick={() => {
+                  setPostsOpen(true);
+                  setShowNewPost((v) => !v);
+                  setNewPostTitle("");
+                  setNewPostType("long-form");
+                }}
+                aria-label="New post"
+                className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </SimpleTooltip>
           </div>
 
           {postsOpen && (
@@ -1104,25 +1131,13 @@ export function LeftBinder({
               )}
 
               <div className="space-y-0.5">
-                {visiblePosts.length === 0 && !showNewPost &&
-                  (q || postFilter !== "all" ? (
-                    <p className="px-2 py-1 text-[11.5px] text-ink-muted">
-                      No matching posts.
-                    </p>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowNewPost(true);
-                        setNewPostTitle("");
-                        setNewPostType("long-form");
-                      }}
-                      className="flex h-7 w-full items-center gap-1.5 rounded-[6px] px-2 text-left text-[12px] text-ink-muted hover:bg-[rgba(55,53,47,0.045)] hover:text-ink-secondary"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>New post…</span>
-                    </button>
-                  ))}
+                {visiblePosts.length === 0 && !showNewPost && (
+                  <p className="px-2 py-1 text-[11.5px] text-ink-muted">
+                    {q || postFilter !== "all"
+                      ? "No matching posts."
+                      : "No posts yet."}
+                  </p>
+                )}
 
                 {visiblePosts.map((post) => {
                   const isActive =
@@ -1136,7 +1151,7 @@ export function LeftBinder({
                     <div
                       key={post.id}
                       className={cn(
-                        "group/post relative flex h-7 items-center justify-between gap-1 rounded-[6px] pl-2 pr-1.5 transition-colors",
+                        "group/post relative flex h-7 items-center justify-between gap-1 rounded-[6px] px-2 transition-colors",
                         isActive
                           ? "bg-active font-medium text-ink"
                           : "text-[#57544d] hover:bg-[rgba(55,53,47,0.055)]",
@@ -1307,7 +1322,7 @@ export function LeftBinder({
             <button
               type="button"
               onClick={() => setOutlineOpen((v) => !v)}
-              className="flex h-6 w-full items-center gap-1 px-1.5 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+              className="flex h-6 w-full items-center gap-1.5 px-2 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
             >
               {outlineOpen ? (
                 <ChevronDown className="h-3 w-3 text-ink-muted" />
@@ -1315,7 +1330,7 @@ export function LeftBinder({
                 <ChevronRight className="h-3 w-3 text-ink-muted" />
               )}
               <span>Outline</span>
-              <span className="ml-0.5 text-[10.5px] tabular-nums text-ink-muted">
+              <span className="text-[10.5px] tabular-nums text-ink-muted">
                 {headings.length}
               </span>
             </button>
@@ -1327,7 +1342,7 @@ export function LeftBinder({
                     key={`${h.pos}-${h.text}`}
                     type="button"
                     onClick={() => onJumpToHeading(h.pos)}
-                    style={{ paddingLeft: `${10 + (h.level - 1) * 12}px` }}
+                    style={{ paddingLeft: `${12 + (h.level - 1) * 12}px` }}
                     className="block h-6 w-full truncate rounded-[5px] pr-2 text-left text-[12.5px] text-ink-secondary transition-colors hover:bg-[rgba(55,53,47,0.055)] hover:text-ink"
                   >
                     {h.text}
@@ -1340,7 +1355,7 @@ export function LeftBinder({
       </div>
 
       {/* Pinned bottom footer: Settings */}
-      <div className="mt-auto shrink-0 border-t border-[rgba(55,53,47,0.08)] p-2">
+      <div className="mt-auto shrink-0 border-t border-[rgba(55,53,47,0.08)] p-2.5">
         <button
           type="button"
           onClick={() => onOpenSettings("providers")}
