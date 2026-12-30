@@ -5,15 +5,16 @@ import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 import type {
   ChatMessage,
   EditDiffEntry,
-  PostType,
   TabCompletionRequest,
   WorkspaceSettings,
 } from "../shared/types.ts";
 
+type BenchPostGroup = "long-form" | "short-form";
+
 export interface ExportedPause {
   id: string;
-  group: "long-form" | "short-form";
-  postType: PostType;
+  group: BenchPostGroup;
+  postType: BenchPostGroup;
   label: string;
   system: string;
   user: string;
@@ -31,8 +32,8 @@ export interface BenchmarkPromptSuite {
 
 interface PauseResult {
   id: string;
-  group: "long-form" | "short-form";
-  postType: PostType;
+  group: BenchPostGroup;
+  postType: BenchPostGroup;
   label?: string;
   cold: boolean;
   cache_mode: string;
@@ -193,10 +194,12 @@ const SHORT_FORM_EDITS: EditDiffEntry[] = [
 ];
 
 function buildSuite(): BenchmarkPromptSuite {
-  const settings: WorkspaceSettings = structuredClone(DEFAULT_SETTINGS);
-  settings.voiceProfiles["long-form"].excerpts = LONG_FORM_EXCERPTS;
-  settings.voiceProfiles["short-form"].excerpts =
+  const lfSettings: WorkspaceSettings = structuredClone(DEFAULT_SETTINGS);
+  lfSettings.voiceProfile.excerpts = LONG_FORM_EXCERPTS;
+  const sfSettings: WorkspaceSettings = structuredClone(DEFAULT_SETTINGS);
+  sfSettings.voiceProfile.excerpts =
     "Writers do not run out of words. They run out of momentum halfway through the third rewrite.";
+  sfSettings.voiceProfile.maxCompletionWords = 14;
 
   const pauses: ExportedPause[] = [];
 
@@ -206,7 +209,6 @@ function buildSuite(): BenchmarkPromptSuite {
   const lfDoc1 = `${LONG_FORM_ESSAY_HEAD}${lfBlock1}${LONG_FORM_ESSAY_TAIL}`;
   const lfReq1: TabCompletionRequest = {
     postId: "bench-lf-1",
-    postType: "long-form",
     docMarkdown: lfDoc1,
     prefix: `${LONG_FORM_ESSAY_HEAD}${lfBlock1}`,
     suffix: LONG_FORM_ESSAY_TAIL,
@@ -217,7 +219,7 @@ function buildSuite(): BenchmarkPromptSuite {
     recentEdits: LONG_FORM_EDITS,
     cadence: "standard",
   };
-  const lfBuilt1 = buildTabPrompt(lfReq1, settings);
+  const lfBuilt1 = buildTabPrompt(lfReq1, lfSettings);
 
   // --- Long-form Pause 2 (Warm, same active paragraph, extended by 7 words) ---
   const lfBlock2 =
@@ -231,7 +233,7 @@ function buildSuite(): BenchmarkPromptSuite {
     cursorOffset: lfBlock2.length,
     editableRegionBefore: lfBlock2,
   };
-  const lfBuilt2 = buildTabPrompt(lfReq2, settings);
+  const lfBuilt2 = buildTabPrompt(lfReq2, lfSettings);
 
   // --- Long-form Pause 3 (Warm, mid-sentence cursor with non-empty suffix) ---
   const lfPrefix3 =
@@ -248,7 +250,7 @@ function buildSuite(): BenchmarkPromptSuite {
     cursorOffset: lfPrefix3.length,
     editableRegionBefore: lfBlock3,
   };
-  const lfBuilt3 = buildTabPrompt(lfReq3, settings);
+  const lfBuilt3 = buildTabPrompt(lfReq3, lfSettings);
 
   if (
     lfBuilt1.staticPrefix !== lfBuilt2.staticPrefix ||
@@ -305,7 +307,6 @@ function buildSuite(): BenchmarkPromptSuite {
   const sfDoc1 = `${sfHead}${sfBlock1}`;
   const sfReq1: TabCompletionRequest = {
     postId: "bench-sf-1",
-    postType: "short-form",
     docMarkdown: sfDoc1,
     prefix: sfDoc1,
     suffix: "",
@@ -316,7 +317,7 @@ function buildSuite(): BenchmarkPromptSuite {
     recentEdits: SHORT_FORM_EDITS,
     cadence: "standard",
   };
-  const sfBuilt1 = buildTabPrompt(sfReq1, settings);
+  const sfBuilt1 = buildTabPrompt(sfReq1, sfSettings);
 
   // --- Short-form Pause 2 (Warm) ---
   const sfBlock2 =
@@ -330,7 +331,7 @@ function buildSuite(): BenchmarkPromptSuite {
     cursorOffset: sfBlock2.length,
     editableRegionBefore: sfBlock2,
   };
-  const sfBuilt2 = buildTabPrompt(sfReq2, settings);
+  const sfBuilt2 = buildTabPrompt(sfReq2, sfSettings);
 
   if (
     sfBuilt1.staticPrefix !== sfBuilt2.staticPrefix ||

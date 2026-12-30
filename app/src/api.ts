@@ -15,7 +15,6 @@ import type {
   PinnedSource,
   PostBundle,
   PostMeta,
-  PostType,
   ProjectBundle,
   ProjectMeta,
   ProposedEdit,
@@ -96,7 +95,6 @@ export async function apiListPosts(): Promise<PostMeta[]> {
 
 export async function apiCreatePost(input: {
   title: string;
-  postType: PostType;
   projectId?: string;
 }): Promise<PostBundle> {
   const data = await jsonRequest<{ post: PostBundle }>("/api/posts", {
@@ -115,7 +113,7 @@ export async function apiGetPost(postId: string): Promise<PostBundle> {
 
 export async function apiSaveDraft(
   postId: string,
-  update: { title?: string; postType?: PostType; projectId?: string | null; markdown?: string },
+  update: { title?: string; projectId?: string | null; markdown?: string },
   options?: { keepalive?: boolean },
 ): Promise<PostBundle> {
   const data = await jsonRequest<{ post: PostBundle }>(

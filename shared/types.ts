@@ -1,5 +1,3 @@
-export type PostType = "long-form" | "short-form";
-
 export type CadenceMode = "standard" | "quiet" | "off";
 
 export type TabProviderKind = string;
@@ -148,8 +146,6 @@ export interface ProviderConfig {
 }
 
 export interface VoiceProfile {
-  postType: PostType;
-  label: string;
   styleRules: string;
   excerpts: string;
   maxCompletionWords: number;
@@ -205,7 +201,7 @@ export interface WorkspaceSettings {
   providerConfigs: Record<string, ProviderConfig>;
   customEndpoints?: Record<string, { baseUrl: string; model?: string }>;
   coreTabPrompt: string;
-  voiceProfiles: Record<PostType, VoiceProfile>;
+  voiceProfile: VoiceProfile;
   mcpServers: McpServerConfig[];
 }
 
@@ -313,7 +309,6 @@ export interface PostMeta {
   id: string;
   slug: string;
   title: string;
-  postType: PostType;
   projectId?: string;
   createdAt: string;
   updatedAt: string;
@@ -376,7 +371,6 @@ export interface EditDiffEntry {
 
 export interface TabCompletionRequest {
   postId: string;
-  postType: PostType;
   docMarkdown: string;
   prefix: string;
   suffix: string;
@@ -409,7 +403,6 @@ export interface DocumentBlock {
 
 export interface NextEditRequest {
   postId: string;
-  postType: PostType;
   blocks: Array<{ blockIndex: number; type: string; text: string }>;
   activeBlockIndex: number;
   recentEdits: EditDiffEntry[];
@@ -435,7 +428,6 @@ export interface NextEditResponse {
 
 export interface CmdKRequest {
   postId: string;
-  postType: PostType;
   instruction: string;
   selectedText: string;
   docMarkdown: string;

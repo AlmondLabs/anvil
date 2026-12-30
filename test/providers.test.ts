@@ -752,7 +752,6 @@ describe("Durable SQLite chat, parked approvals, workspace tools & pi-images", (
         settings,
         postId: "post-live",
         postTitle: "Live Approval Essay",
-        postType: "long-form",
         markdown: "Draft paragraph.",
         contextPack: "",
         history: [],
@@ -814,7 +813,6 @@ describe("Durable SQLite chat, parked approvals, workspace tools & pi-images", (
     const res = await runCritiqueChatWithMcp({
       settings: DEFAULT_SETTINGS,
       postTitle: "Long Essay",
-      postType: "long-form",
       markdown: longDraft,
       contextPack: "",
       project: {

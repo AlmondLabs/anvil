@@ -21,7 +21,6 @@ import {
   INBOX_PROJECT_ID,
   type OutlineHeading,
   type PostMeta,
-  type PostType,
   type ProjectBundle,
   type ProjectMeta,
 } from "../../../shared/types.ts";
@@ -48,13 +47,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "./ui/select.tsx";
 import { SimpleTooltip } from "./ui/tooltip.tsx";
 
 export type WorkspaceView =
@@ -80,7 +72,7 @@ interface LeftBinderProps {
   onBackToProjects: () => void;
   onEnterProject: (projectId: string) => void;
   onSelectPost: (postId: string) => void;
-  onCreatePost: (title: string, postType: PostType, projectId: string) => void;
+  onCreatePost: (title: string, projectId: string) => void;
   onDeletePost: (postId: string) => void;
   onMovePostToProject: (postId: string, projectId: string) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
@@ -135,7 +127,6 @@ export function LeftBinder({
   // Separate search strings for Level 1 (Projects) vs Level 2 (Active Project)
   const [projectsSearch, setProjectsSearch] = useState("");
   const [projectSearch, setProjectSearch] = useState("");
-  const [postFilter, setPostFilter] = useState<"all" | PostType>("all");
 
   // Level 1: create project
   const [showNewProject, setShowNewProject] = useState(false);
@@ -144,7 +135,6 @@ export function LeftBinder({
   // Level 2: create post / research note
   const [showNewPost, setShowNewPost] = useState(false);
   const [newPostTitle, setNewPostTitle] = useState("");
-  const [newPostType, setNewPostType] = useState<PostType>("long-form");
 
   const [showNewNote, setShowNewNote] = useState(false);
   const [newNoteTitle, setNewNoteTitle] = useState("");
@@ -177,7 +167,6 @@ export function LeftBinder({
     setShowNewPost(false);
     setShowNewNote(false);
     setProjectSearch("");
-    setPostFilter("all");
     setConfirmInlineDeleteKey(null);
     setRenamingNoteId(null);
     setRenamingProjectId(null);
@@ -671,17 +660,14 @@ export function LeftBinder({
   const visibleNotes = allNotes.filter((n) =>
     q ? n.title.toLowerCase().includes(q) : true,
   );
-  const visiblePosts = allProjectPosts.filter((p) => {
-    if (postFilter !== "all" && p.postType !== postFilter) return false;
-    if (q && !p.title.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const visiblePosts = allProjectPosts.filter((p) =>
+    q ? p.title.toLowerCase().includes(q) : true,
+  );
 
   const handleCreatePostSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onCreatePost(newPostTitle.trim() || "Untitled", newPostType, activeProject.id);
+    onCreatePost(newPostTitle.trim() || "Untitled", activeProject.id);
     setNewPostTitle("");
-    setNewPostType("long-form");
     setShowNewPost(false);
     setPostsOpen(true);
   };
@@ -1054,7 +1040,6 @@ export function LeftBinder({
                     setPostsOpen(true);
                     setShowNewPost((v) => !v);
                     setNewPostTitle("");
-                    setNewPostType("long-form");
                   }}
                   aria-label="New post"
                   className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
@@ -1066,32 +1051,6 @@ export function LeftBinder({
 
             {postsOpen && (
               <div className="mt-1 space-y-1">
-                {allProjectPosts.length > 0 && (
-                  <div className="flex items-center gap-0.5 rounded-[6px] bg-[rgba(55,53,47,0.045)] p-0.5">
-                    {(["all", "long-form", "short-form"] as const).map(
-                      (item) => (
-                        <button
-                          key={item}
-                          type="button"
-                          onClick={() => setPostFilter(item)}
-                          className={cn(
-                            "flex-1 rounded-[4px] py-0.5 text-[11px] font-medium transition-colors",
-                            postFilter === item
-                              ? "bg-white text-ink shadow-[0_1px_1px_rgba(15,15,15,0.06)]"
-                              : "text-ink-secondary hover:text-ink",
-                          )}
-                        >
-                          {item === "all"
-                            ? "All"
-                            : item === "long-form"
-                              ? "Long"
-                              : "Short"}
-                        </button>
-                      ),
-                    )}
-                  </div>
-                )}
-
                 {showNewPost && (
                   <form
                     onSubmit={handleCreatePostSubmit}
@@ -1105,36 +1064,17 @@ export function LeftBinder({
                       autoFocus
                       className="w-full rounded px-1.5 py-1 text-[13px] text-ink placeholder:text-ink-muted outline-none select-text"
                     />
-                    <div className="flex items-center justify-between gap-2">
-                      <Select
-                        value={newPostType}
-                        onValueChange={(v) => setNewPostType(v as PostType)}
+                    <div className="flex justify-end gap-1">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setShowNewPost(false)}
                       >
-                        <SelectTrigger
-                          variant="subtle"
-                          size="xs"
-                          aria-label="Post type"
-                          className="text-[11px]"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="long-form">Long-form</SelectItem>
-                          <SelectItem value="short-form">Short-form</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => setShowNewPost(false)}
-                        >
-                          Cancel
-                        </Button>
-                        <Button type="submit" variant="primary" size="xs">
-                          Create
-                        </Button>
-                      </div>
+                        Cancel
+                      </Button>
+                      <Button type="submit" variant="primary" size="xs">
+                        Create
+                      </Button>
                     </div>
                   </form>
                 )}
@@ -1142,9 +1082,7 @@ export function LeftBinder({
                 <div className="space-y-0.5">
                   {visiblePosts.length === 0 && !showNewPost && (
                     <p className="px-2 py-1 text-[11.5px] text-ink-muted">
-                      {q || postFilter !== "all"
-                        ? "No matching posts."
-                        : "No posts yet."}
+                      {q ? "No matching posts." : "No posts yet."}
                     </p>
                   )}
 
@@ -1180,14 +1118,6 @@ export function LeftBinder({
                         </button>
 
                         <div className="flex shrink-0 items-center gap-0.5">
-                          <span
-                            className={cn(
-                              "rounded px-1 text-[9.5px] text-ink-muted",
-                              hasMenu && "group-hover/post:hidden",
-                            )}
-                          >
-                            {post.postType === "long-form" ? "L" : "S"}
-                          </span>
                           {hasMenu && (
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>

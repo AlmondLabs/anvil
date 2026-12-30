@@ -34,7 +34,6 @@ import type { TabCompletionRequest } from "../shared/types.ts";
 function makeRequest(overrides?: Partial<TabCompletionRequest>): TabCompletionRequest {
   return {
     postId: "post-1",
-    postType: "long-form",
     docMarkdown: "## Thesis\n\nHigh-craft writing stays human.",
     prefix: "High-craft writing stays ",
     suffix: "",
@@ -97,9 +96,19 @@ describe("tab-engine", () => {
     expect(built1.dynamicTail).toContain("Contrast Cursor Tab");
     expect(built1.dynamicTail).toContain("<|cursor|>");
 
-    const shortBuilt = buildTabPrompt(makeRequest({ postType: "short-form" }), DEFAULT_SETTINGS);
-    expect(shortBuilt.staticPrefix).toContain("Short-form");
-    expect(shortBuilt.voiceProfile.maxCompletionWords).toBe(14);
+    const customSettings = {
+      ...DEFAULT_SETTINGS,
+      voiceProfile: {
+        styleRules: "Use crisp concrete nouns.",
+        excerpts: "My real sentence stays direct.",
+        maxCompletionWords: 14,
+      },
+    };
+    const customBuilt = buildTabPrompt(makeRequest(), customSettings);
+    expect(customBuilt.staticPrefix).toContain("## Voice Profile");
+    expect(customBuilt.staticPrefix).toContain("Use crisp concrete nouns.");
+    expect(customBuilt.staticPrefix).toContain("My real sentence stays direct.");
+    expect(customBuilt.voiceProfile.maxCompletionWords).toBe(14);
   });
 
   it("keeps Tier 2 skeleton and Tier 3 localPrefix anchored on block boundaries for long (>15k) documents", () => {
@@ -337,7 +346,6 @@ describe("tab-engine", () => {
     const single = await predictNextEdit(
       {
         postId: "p1",
-        postType: "long-form",
         blocks: [{ blockIndex: 0, type: "paragraph", text: "Only one block." }],
         activeBlockIndex: 0,
         recentEdits: [{ timestamp: "2026-12-27T00:00:00Z", before: "a", after: "b" }],
@@ -351,7 +359,6 @@ describe("tab-engine", () => {
     const noKeyCmdK = await runCmdKEdit(
       {
         postId: "p1",
-        postType: "long-form",
         instruction: "Tighten",
         selectedText: "Some draft sentence.",
         docMarkdown: "Some draft sentence.",
@@ -536,7 +543,6 @@ describe("tab-engine", () => {
     const res = await runCritiqueChatWithMcp({
       settings,
       postTitle: "Test",
-      postType: "long-form",
       markdown: "Body",
       contextPack: "",
       history: [],

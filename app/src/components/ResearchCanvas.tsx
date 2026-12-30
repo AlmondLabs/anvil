@@ -175,7 +175,6 @@ export function ResearchCanvas({
         ref={editorRef}
         mode="research"
         postId={note.id}
-        postType="long-form"
         initialMarkdown={note.markdown}
         contextPack=""
         recentChatTurns={[]}

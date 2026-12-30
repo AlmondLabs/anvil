@@ -1,5 +1,4 @@
 import type {
-  PostType,
   VoiceProfile,
   WorkspaceSettings,
 } from "./types.ts";
@@ -16,28 +15,14 @@ Rules:
 - If the next words are ambiguous or you would only produce generic filler, output an empty string.
 - Avoid cliché transitions ("In today's fast-paced world", "Ultimately", "Moreover", "Delve").`;
 
-export const DEFAULT_VOICE_PROFILES: Record<PostType, VoiceProfile> = {
-  "long-form": {
-    postType: "long-form",
-    label: "Long-form (Substack / Medium / Blog)",
-    styleRules: `- Direct, concrete, first-principles prose with varied sentence length.
+export const DEFAULT_VOICE_PROFILE: VoiceProfile = {
+  styleRules: `- Direct, concrete, first-principles prose with varied sentence length.
 - Prefer plain verbs and specific examples over abstract adjectives.
 - Never use generic AI-isms: "delve", "tapestry", "underscore", "in today's fast-paced world", "it's not just X, it's Y".
 - Use em-dashes sparingly; prefer periods or commas when clearer.
 - Stay grounded in the writer's thesis and voice rather than lecturing the reader.`,
-    excerpts: "",
-    maxCompletionWords: 22,
-  },
-  "short-form": {
-    postType: "short-form",
-    label: "Short-form (LinkedIn / X)",
-    styleRules: `- Tight, punchy, scannable lines with clear concrete stakes.
-- Zero engagement-bait fluff, fake enthusiasm, or hashtag soup.
-- Favor crisp statements over multi-clause throat-clearing.
-- Avoid "Let that sink in", "Here's the thing", "Game-changer", or broetry clichés.`,
-    excerpts: "",
-    maxCompletionWords: 14,
-  },
+  excerpts: "",
+  maxCompletionWords: 20,
 };
 
 export const DEFAULT_SETTINGS: WorkspaceSettings = {
@@ -75,6 +60,6 @@ export const DEFAULT_SETTINGS: WorkspaceSettings = {
     },
   },
   coreTabPrompt: DEFAULT_CORE_TAB_PROMPT,
-  voiceProfiles: DEFAULT_VOICE_PROFILES,
+  voiceProfile: DEFAULT_VOICE_PROFILE,
   mcpServers: [],
 };

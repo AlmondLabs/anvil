@@ -3,8 +3,7 @@ import type { MenuItemConstructorOptions } from "electron";
 export type AnvilMenuAction =
   | "open-settings"
   | "reveal-data-dir"
-  | "new-long-form"
-  | "new-short-form"
+  | "new-post"
   | "save-snapshot"
   | "export-markdown"
   | "toggle-left"
@@ -41,14 +40,9 @@ export function buildMacMenuTemplate(
       label: "File",
       submenu: [
         {
-          label: "New Long-form Post",
+          label: "New Post",
           accelerator: "CommandOrControl+N",
-          click: () => emit("new-long-form"),
-        },
-        {
-          label: "New Short-form Post",
-          accelerator: "CommandOrControl+Shift+N",
-          click: () => emit("new-short-form"),
+          click: () => emit("new-post"),
         },
         { type: "separator" },
         {

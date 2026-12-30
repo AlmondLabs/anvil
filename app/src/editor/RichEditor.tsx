@@ -26,7 +26,6 @@ import type {
   ChatMessage,
   EditDiffEntry,
   OutlineHeading,
-  PostType,
   ProposedEdit,
 } from "../../../shared/types.ts";
 import { CmdKBar } from "../components/CmdKBar.tsx";
@@ -82,7 +81,6 @@ export type PageFontMode = "default" | "serif" | "mono";
 interface RichEditorProps {
   mode?: "post" | "research";
   postId: string;
-  postType: PostType;
   initialMarkdown: string;
   projectName?: string;
   projectContextPack?: string;
@@ -159,7 +157,6 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     {
       mode = "post",
       postId,
-      postType,
       initialMarkdown,
       projectName,
       projectContextPack,
@@ -194,7 +191,6 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     const latestRef = useRef({
       isResearch,
       postId,
-      postType,
       projectName,
       projectContextPack,
       contextPack,
@@ -213,7 +209,6 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     latestRef.current = {
       isResearch,
       postId,
-      postType,
       projectName,
       projectContextPack,
       contextPack,
@@ -376,7 +371,6 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
             const res = await apiStreamTabCompletion(
               {
                 postId: current.postId,
-                postType: current.postType,
                 docMarkdown,
                 prefix: ctx.prefix,
                 suffix: ctx.suffix,
@@ -500,7 +494,6 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
             return apiPredictNextEdit(
               {
                 postId: current.postId,
-                postType: current.postType,
                 blocks: ctx.blocks.map((b) => ({
                   blockIndex: b.blockIndex,
                   type: b.type,
@@ -672,7 +665,6 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         const docMarkdown = turndown.turndown(editor.getHTML());
         const res = await apiRunCmdK({
           postId: current.postId,
-          postType: current.postType,
           instruction,
           selectedText: cmdKTarget.selectedText,
           docMarkdown,
