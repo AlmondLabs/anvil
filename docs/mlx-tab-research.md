@@ -2,7 +2,7 @@
 
 *Benchmarked on Apple M4 (24 GB unified memory, ~120 GB/s bandwidth) for Anvil's **Fast Inline** Tab autocomplete slot.*
 
-**Date:** 2026-12-27 (consolidated 2026-12-28; updated 2026-12-29 with LFM3-1.7B & sub-1B rounds; updated 2026-12-30 with ColineApp/hence-mini-4b)
+**Date:** 2026-12-27 (consolidated 2026-12-28; updated 2026-12-29 with LFM3-1.7B & sub-1B rounds; updated 2026-12-30 with ColineApp/hence-mini-4b, Qwen2.5-Coder FIM, & FIM token audit)
 **Stack:** `mlx 0.33.0` · `mlx-lm 0.32.2` (`0.32.3.dev31+gbd0c171d5` for `LFM3-1.7B`) · `Device(gpu, 0)` · `temperature: 0.2`
 **Harnesses:** [`scripts/bench-mlx-prompts.ts`](../scripts/bench-mlx-prompts.ts), [`scripts/bench_mlx_tab.py`](../scripts/bench_mlx_tab.py), [`scripts/bench_mlx_longctx.py`](../scripts/bench_mlx_longctx.py)
 
@@ -52,7 +52,7 @@
 
 ---
 
-## Section 1 — Short/Medium Draft Benchmark (Rounds 1–6, 20 Configs)
+## Section 1 — Short/Medium Draft Benchmark (Rounds 1–7, 24 Configs)
 
 *Rounds 4–5 (`LFM3-1.7B`, `Qwen3.5-0.8B`, `Qwen3-0.6B`) ran Base-mode configs with trailing spaces stripped prior to tokenization to match Anvil's production `buildBaseTabPrompt()` fix.*
 
@@ -78,6 +78,10 @@
 | `qwen3.5-4b` | `instruct` | `pinned_clone` | 6,430 | 979 | 1,402 | 2,804 | 154 | 770 | 26.5 | 4.94 | 3.27 | Slow prefill; copied next section verbatim on LF |
 | `qwen3-4b-2507` | `instruct` | `trimmed` | 6,664 | 1,027 | 1,343 | 2,236 | 134 | 457 | 35.3 | 3.18 | 2.27 | Slow prefill; echoed prefix/suffix tails on LF |
 | `qwen3-4b-2507-spec-0.6b` | `instruct` | `trimmed` | 7,625 | 1,262 | 1,502 | 2,742 | 123 | 401 | 29.6 | 3.76 | 2.60 | Speculative draft **hurt** on base M4 (+209 ms TTFT) |
+| `qwen2.5-coder-0.5b-8bit` *(FIM PSM)* | `fim-psm` | `trimmed` | 584 | 68 | 131 | 145 | 64 | 117 | 162.3 | 1.24 | 0.53 | Fast, weak zero-shot prose; `fim_spm` returned instant EOT 5/5 |
+| `qwen2.5-coder-0.5b-8bit` *(Base LTR)* | `base` | `trimmed` | 474 | **18** | **53** | 440 | **18** | **58** | 151.7 | **1.17** | 0.53 | Fastest warm TTFT, but looped on 3/3 LF pauses |
+| `qwen2.5-coder-1.5b-8bit` *(FIM PSM)* | `fim-psm` | `trimmed` | 1,650 | 301 | 560 | 815 | 53 | 184 | 53.9 | 2.30 | 1.64 | Ignored suffix + looped on `lf_warm_suffix`; `fim_spm` empty EOT 3/3 LF |
+| `qwen2.5-coder-1.5b-8bit` *(Base LTR)* | `base` | `trimmed` | 1,502 | 80 | 345 | 891 | 50 | 180 | 52.9 | 2.21 | 1.64 | Copied Context Pack on `lf_cold`, looped on warm LF pauses |
 
 *\*Excludes 1-token `\n` stops on `sf_cold` for Base models (e.g., `qwen3.5-0.8b-base-bf16` averages `55.1–63.3 tok/s` excluding `sf_cold`).*
 *†`lf_warm_suffix` steady-state TTFT after a one-time Metal spike on `lf_warm_continue` (`96 ms` on `qwen3.5-0.8b-base-bf16`, `228 ms` on `lfm3-1.7b-it-8bit-raw`).*
@@ -99,6 +103,11 @@
   - 5-signal chosen-token logprob confidence gate (`gate.json` / `Q4_K_M.gate.json`) hid both noisy post-sentence continuation (`0.016`) and off-voice `sf_warm` (`0.060`), while `silence_after_complete_para` emitted empty 1-token EOT natively; shipped docs thresholds (`0.15`) are conservative on Anvil's essays (hiding valid cold completions like `lf_cold` at `0.020`) and would need recalibration for prose Tab.
   - **Standout Next-Edit (`SEARCH/REPLACE`):** Cleanly propagated `generic AI slop` → `synthetic cadence` (`289` tok cold → `730 ms` TTFT, `2,510 ms` total, `34.6 tok/s`, `3.01 GB` peak, gate `0.462` > `0.25`), making it a strong local Next-Edit option where Base models cannot operate.
   - **Caveats:** Requires Coline's exact `<CURSOR>` / `SEARCH/REPLACE` prompt formats (not drop-in with Base prompting), `mlx-lm 0.32.2` drops its MTP head, and because it shares `Qwen3.5-4B`'s architecture/KV geometry (`33.4 MB/1k tok`), 50k–100k scaling inherits `Qwen3.5-4B`'s prefill/decode wall (still 3–5× slower than `gemma-4-e2b-8bit` and `Qwen3.5-0.8B-Base`).
+- **`Qwen2.5-Coder` (`0.5B` & `1.5B`, lossless `8-bit`, Round 7) — native code FIM ≠ zero-shot prose FIM:**
+  - Tested `fim_psm` (`<|fim_prefix|>…<|fim_suffix|>…<|fim_middle|>`), `fim_spm`, and trailing-space-stripped `base_ltr` (`temp=0.2`, `seed=42`, exact sentinel IDs `151659/151660/151661`, trimmable `KVCache`, `12 MB/1k` KV on `0.5B` / `28 MB/1k` on `1.5B`, `32k` max context).
+  - `0.5B-8bit` achieved the fastest warm TTFT tested (`18 ms` `base_ltr`, `68 ms` `fim_psm`, `152–162 tok/s`, `1.2 GB` peak), but failed zero-shot prose (`fim_psm` emitted `"you can't."` / off-topic clauses; `base_ltr` looped 3/3 LF).
+  - `1.5B-8bit` still ignored the mid-sentence suffix in `fim_psm` (emitted full sentences + loop before `", which is why..."`), copied Context Pack bullets in `base_ltr`, and trailed `Qwen/Qwen3.5-0.8B-Base` on cold prefill (`1,502–1,650 ms` vs. `633 ms`) and decode (`53–54` vs. `55.8 tok/s`).
+  - `fim_spm` collapsed on both sizes (instant `<|endoftext|>` on 3/3 LF and `\n` / `\n###` on 2/2 SF) and invalidated the entire 1,730-token KV cache whenever the suffix changed (`lf_warm_suffix`).
 
 > **Note on disk load time:** Uncached runs include Hugging Face download latency. Cached warm disk load times measured on re-runs: **`0.74–0.88s`** (`Qwen3-0.6B`), **`0.75–0.83s`** (`hence-mini-4b-mlx-4bit`), **`0.97–1.61s`** (`LFM3-1.7B`), **`1.19–1.26s`** (`Qwen3.5-0.8B`), **`1.8–3.1s`** (`gemma-4-e2b`), and **`0.6–1.1s`** (`LFM2.5-1.2B-Base-bf16`).
 
@@ -190,3 +199,19 @@ These map directly onto Anvil's current local MLX supervisor ([`daemon/mlx-manag
    - **Stop sliding `localPrefix` on every keystroke:** `req.prefix.slice(-1200)` shifts its start character forward while typing and invalidates ~325 tokens of Tier 3 KV cache on every pause (observed costing `~120 ms` on Gemma 4 E2B and `~900 ms` on Qwen3-4B at 2.5k). Anchor `localPrefix` to a paragraph/block boundary so typing appends cleanly.
    - **Normalize `buildDocumentSkeleton()`:** Trim/normalize whitespace around the `[ACTIVE BLOCK]` marker consistently (so ending a block with a trailing space vs. punctuation does not shift the skeleton) and slice relative to block boundaries instead of a raw `12,000`-char cap.
    - **Base-mode trailing-space fix:** Strip trailing spaces from the prompt before tokenization (`rstrip(" ")`) and restore the leading space on the returned completion if the model omits it.
+
+---
+
+## Section 4 — Native FIM Vocabulary & Fine-Tuning Targets
+
+*Verified directly from cached Hugging Face `tokenizer_config.json` / `tokenizer.json` files.*
+
+| Family (Tested Checkpoints) | Dedicated FIM Tokens (IDs) | FIM Pre-trained? | License / Context / KV | Fine-Tuning Verdict for Prose FIM |
+| --- | --- | :---: | --- | --- |
+| **`Qwen3.5`** (`0.8B-Base`, `4B`, `hence-mini-4b`) | `248060: <\|fim_prefix\|>`, `248061: <\|fim_middle\|>`, `248062: <\|fim_suffix\|>`, `248063: <\|fim_pad\|>` | Unverified on `0.8B` (in vocab) | Apache-2.0 · `262k` hybrid · `12.6 MB/1k` (`0.8B`) | **Primary prose-FIM target.** `0.8B-Base` is unquantized BF16 (`1.51 GB`), fits full FT or LoRA+embeddings locally on 24 GB M4, and hit 9/9 recall to 150k. |
+| **`Qwen2.5-Coder`** (`0.5B`, `1.5B` Base) | `151659: <\|fim_prefix\|>`, `151660: <\|fim_middle\|>`, `151661: <\|fim_suffix\|>`, `151662: <\|fim_pad\|>` | **Yes** (code FIM) | Apache-2.0 · `32k` dense · `12 / 28 MB/1k` | Easiest **LoRA-only** FIM target (`0.5B` @ `162 tok/s`) because sentinel embeddings already know FIM, but capped at `32k` and code-skewed. |
+| **`Qwen3`** (`0.6B-Base`, `1.7B`, `4B`) | `151659: <\|fim_prefix\|>`, `151660: <\|fim_middle\|>`, `151661: <\|fim_suffix\|>`, `151662: <\|fim_pad\|>` | General (in vocab) | Apache-2.0 · `40k–262k` dense · `117–148 MB/1k` | Poor long-context scaling (`3.68 GB` KV at just 32k on `0.6B`). |
+| **`LFM3` / `LFM2.5`** (`LFM3-1.7B`, `LFM2.5-1.2B-Base`, `8B-A1B`) | `124896: <\|fim_pre\|>`, `124897: <\|fim_mid\|>`, `124898: <\|fim_suf\|>` *(`3/4/5` on `LFM2.5-1.2B-Base`)* | General (in vocab) | `256k` (`LFM3`) / `128k` · `12.6–13.5 MB/1k` | Tiny KV footprint, but `LFM3` requires `mlx-lm` `main` (and `LFM2.5-1.2B-Base` failed 50k+ recall). |
+| **`Gemma 4`** (`E2B`, `E4B`) | **None** — only `4: <mask>` and `6+: <unused0>…<unused6000+>` | No | Gemma Terms of Use · `128k` · `6.5 MB/1k` | Must repurpose `<unused*>` tokens (and unfreeze embeddings, not LoRA-only) or use plain-text markers like `<CURSOR>`. |
+
+*Practical takeaway:* Only **`Qwen2.5-Coder`** is known to be actively FIM-pretrained out of the box, while **`Qwen3.5`**, **`Qwen3`**, and **`LFM3`/`LFM2.5`** already reserve clean FIM sentinel IDs in their tokenizers (`Gemma 4` does not). For Anvil's deferred prose-FIM fine-tune, **`Qwen/Qwen3.5-0.8B-Base`** is the strongest overall base (Apache-2.0, unquantized BF16, 262k hybrid KV, 9/9 recall to 150k); unfreeze embeddings (or run full FT) if training its reserved FIM tokens from scratch.
