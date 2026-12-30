@@ -433,6 +433,50 @@ function buildSystemBlocks(
   return blocks;
 }
 
+export type WarmPrefixPayload =
+  | {
+      mode: "base";
+      baseUrl: string;
+      prompt: string;
+    }
+  | {
+      mode: "instruct";
+      baseUrl: string;
+      messages: Array<{ role: string; content: string }>;
+      chatTemplateKwargs?: Record<string, unknown>;
+    };
+
+export function buildWarmPrefixPayload(
+  req: TabCompletionRequest,
+  settings: WorkspaceSettings,
+): WarmPrefixPayload | null {
+  const cfg = resolveModelSlot(settings, "inline");
+  if (cfg.provider !== "mlx-local") return null;
+
+  if (isMlxBaseModel(cfg.model)) {
+    const built = buildBaseTabPrompt(req, settings);
+    return {
+      mode: "base",
+      baseUrl: cfg.baseUrl,
+      prompt: built.pinnedPrefix,
+    };
+  }
+
+  const { staticPrefix, documentSkeleton } = buildTabPrompt(req, settings);
+  const systemText = [staticPrefix, documentSkeleton].filter(Boolean).join("\n\n");
+  return {
+    mode: "instruct",
+    baseUrl: cfg.baseUrl,
+    messages: [
+      ...(systemText ? [{ role: "system", content: systemText }] : []),
+      { role: "user", content: "" },
+    ],
+    ...(!cfg.thinkingLevel || cfg.thinkingLevel === "off"
+      ? { chatTemplateKwargs: { enable_thinking: false } }
+      : {}),
+  };
+}
+
 export async function completeTab(
   req: TabCompletionRequest,
   settings: WorkspaceSettings,

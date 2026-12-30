@@ -11,6 +11,7 @@ import {
   anchorLocalPrefix,
   buildBaseTabPrompt,
   buildTabPrompt,
+  buildWarmPrefixPayload,
   cleanBaseCompletion,
   cleanCompletion,
   completeTab,
@@ -260,6 +261,56 @@ describe("tab-engine", () => {
     const res = await completeTab(makeRequest(), DEFAULT_SETTINGS);
     expect(res.suggestion).toBe("");
     expect(res.skippedReason).toBe("no_api_key");
+  });
+
+  it("builds warm-prefix payloads matching Base and Instruct Tab prefixes", () => {
+    const req = makeRequest({
+      docMarkdown: "## Intro\n\nParagraph one.\n\nActive paragraph growing",
+      prefix: "## Intro\n\nParagraph one.\n\nActive paragraph growing",
+      editableRegionBefore: "Active paragraph growing",
+      suffix: "\n\n## Ending\n\nFinal thoughts.",
+    });
+
+    // Non-mlx-local returns null
+    expect(buildWarmPrefixPayload(req, DEFAULT_SETTINGS)).toBeNull();
+
+    // MLX Base matches buildBaseTabPrompt().pinnedPrefix byte-for-byte
+    const baseSettings = {
+      ...DEFAULT_SETTINGS,
+      inlineModel: {
+        provider: "mlx-local" as const,
+        model: "Qwen/Qwen3.5-0.8B-Base",
+        thinkingLevel: "off" as const,
+      },
+    };
+    const baseWarm = buildWarmPrefixPayload(req, baseSettings);
+    const builtBase = buildBaseTabPrompt(req, baseSettings);
+    expect(baseWarm?.mode).toBe("base");
+    if (baseWarm?.mode === "base") {
+      expect(baseWarm.prompt).toBe(builtBase.pinnedPrefix);
+    }
+
+    // MLX Instruct returns system message matching [staticPrefix, documentSkeleton]
+    const instSettings = {
+      ...DEFAULT_SETTINGS,
+      inlineModel: {
+        provider: "mlx-local" as const,
+        model: "mlx-community/gemma-4-e2b-it-OptiQ-4bit",
+        thinkingLevel: "off" as const,
+      },
+    };
+    const instWarm = buildWarmPrefixPayload(req, instSettings);
+    const builtInst = buildTabPrompt(req, instSettings);
+    expect(instWarm?.mode).toBe("instruct");
+    if (instWarm?.mode === "instruct") {
+      expect(instWarm.messages[0]?.role).toBe("system");
+      expect(instWarm.messages[0]?.content).toBe(
+        [builtInst.staticPrefix, builtInst.documentSkeleton]
+          .filter(Boolean)
+          .join("\n\n"),
+      );
+      expect(instWarm.chatTemplateKwargs).toEqual({ enable_thinking: false });
+    }
   });
 
   it("parses anvil-edit blocks from critique chat without leaking raw JSON", () => {

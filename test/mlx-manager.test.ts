@@ -14,6 +14,15 @@ import {
 } from "../daemon/mlx-manager.ts";
 import { createMemorySecrets } from "../daemon/secrets.ts";
 import { createAnvilServer } from "../daemon/server.ts";
+import {
+  createPost,
+  createProject,
+  saveContextPack,
+  savePostDraft,
+  saveProjectContextPack,
+  saveSettings,
+} from "../daemon/storage.ts";
+import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 
 class FakeChild extends EventEmitter {
   pid: number;
@@ -801,6 +810,107 @@ describe("MlxManager", () => {
       }).then((r) => r.json() as Promise<{ ok: boolean; error?: string }>);
       expect(warm.ok).toBe(false);
       expect(warm.error).toBe("not_running");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
+
+  it("supports post-aware POST /api/mlx/warm and skips non-mlx-local inline models", async () => {
+    const seenWarm: Array<{ prompt?: string; messages?: Array<{ role: string; content: string }> }> = [];
+    const fakeMgr = {
+      currentStatus: () => ({
+        state: "running" as const,
+        managed: true,
+        baseUrl: DEFAULT_MLX_BASE_URL,
+        port: 42425,
+        model: "Qwen/Qwen3.5-0.8B-Base",
+        loadedModels: ["Qwen/Qwen3.5-0.8B-Base"],
+        pid: 1234,
+        runtime: "fake",
+        logFile: path.join(tempDir, "logs", "mlx.log"),
+        error: null,
+      }),
+      warmPrefix: async (opts: {
+        prompt?: string;
+        messages?: Array<{ role: string; content: string }>;
+      }) => {
+        seenWarm.push(opts);
+        return { ok: true, tokens: 2048, source: "prefilled", prefillMs: 12.5 };
+      },
+      stop: async () => fakeMgr.currentStatus(),
+    } as unknown as MlxManager;
+
+    const project = createProject(tempDir, { name: "Perf" });
+    saveProjectContextPack(tempDir, project.meta.id, "Project fact from disk.");
+    const post = createPost(tempDir, {
+      title: "Warm test",
+      postType: "long-form",
+      projectId: project.meta.id,
+    });
+    savePostDraft(tempDir, post.meta.id, {
+      markdown: "## Intro\n\nStable paragraph.\n\nActive typing",
+    });
+    saveContextPack(tempDir, post.meta.id, "Draft fact from disk.");
+
+    const server = createAnvilServer({
+      dataDir: tempDir,
+      secrets: createMemorySecrets(),
+      mlxManager: fakeMgr,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Non-mlx-local inline slot skips warming cleanly
+      const skipped = await fetch(`${base}/api/mlx/warm`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ postId: post.meta.id }),
+      }).then((r) => r.json() as Promise<{ ok: boolean; skipped?: string }>);
+      expect(skipped.ok).toBe(false);
+      expect(skipped.skipped).toBe("not_mlx_local");
+      expect(seenWarm).toHaveLength(0);
+
+      // Switch inline slot to mlx-local Base and pass unsaved contextPack overrides
+      saveSettings(tempDir, {
+        ...DEFAULT_SETTINGS,
+        inlineModel: {
+          provider: "mlx-local",
+          model: "Qwen/Qwen3.5-0.8B-Base",
+          thinkingLevel: "off",
+        },
+      });
+      const warmed = await fetch(`${base}/api/mlx/warm`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          postId: post.meta.id,
+          contextPack: "Unsaved draft fact.",
+          projectContextPack: "Unsaved project fact.",
+        }),
+      }).then(
+        (r) =>
+          r.json() as Promise<{
+            ok: boolean;
+            tokens?: number;
+            source?: string;
+            prefillMs?: number;
+          }>,
+      );
+      expect(warmed).toEqual({
+        ok: true,
+        tokens: 2048,
+        source: "prefilled",
+        prefillMs: 12.5,
+      });
+      expect(seenWarm).toHaveLength(1);
+      expect(seenWarm[0]?.prompt).toContain("Unsaved draft fact.");
+      expect(seenWarm[0]?.prompt).toContain("Unsaved project fact.");
+      expect(seenWarm[0]?.prompt).toContain("Stable paragraph.");
+      expect(seenWarm[0]?.prompt).not.toContain("Active typing");
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve())),

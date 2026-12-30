@@ -43,6 +43,7 @@ import {
   apiUpdateChatProposalStatus,
   apiUpdateProject,
   apiVerifyProvider,
+  apiWarmMlxPrefix,
 } from "../api.ts";
 import type { WorkspaceView } from "../components/LeftBinder.tsx";
 import { EntitySaveQueue } from "../saveQueue.ts";
@@ -109,6 +110,7 @@ export function useWorkspace() {
   const [catalogModels, setCatalogModels] = useState<CatalogModelInfo[]>([]);
   const [mlxStatus, setMlxStatus] = useState<MlxServerStatus | null>(null);
   const prevMlxStateRef = useRef<MlxServerStatus["state"] | null>(null);
+  const lastWarmedKeyRef = useRef<string | null>(null);
   const [chatUsage, setChatUsage] = useState<ChatUsageInfo | null>(null);
   const [mcpStatuses, setMcpStatuses] = useState<McpServerStatus[]>([]);
   const [staleStatus, setStaleStatus] = useState<ContextPackStaleStatus | null>(null);
@@ -247,6 +249,73 @@ export function useWorkspace() {
       void refreshProviderCatalog();
     }
   }, [mlxStatus?.state, refreshProviderCatalog, showToast]);
+
+  // Background-warm the active draft's pinned prefix + Metal kernels on MLX sidecar
+  // when switching drafts, models, voice excerpts, or Context Packs (never on typing).
+  const activePostId = activePost?.meta.id ?? "";
+  const activePostType = activePost?.meta.postType ?? "long-form";
+  const activePostProjectId = activePost?.meta.projectId ?? "";
+  const activePostContextPack = activePost?.contextPack ?? "";
+  const activeProjectContextPack = activePostProjectId
+    ? (projectBundles[activePostProjectId]?.contextPack ?? "")
+    : "";
+  const activeVoiceExcerpts =
+    settings.voiceProfiles[activePostType]?.excerpts ?? "";
+  const inlineProvider = settings.inlineModel.provider;
+  const inlineModel = settings.inlineModel.model;
+
+  useEffect(() => {
+    if (
+      inlineProvider !== "mlx-local" ||
+      mlxStatus?.state !== "running" ||
+      !activePostId
+    ) {
+      lastWarmedKeyRef.current = null;
+      return;
+    }
+
+    const warmKey = [
+      activePostId,
+      activePostType,
+      activePostProjectId,
+      inlineModel,
+      activePostContextPack,
+      activeProjectContextPack,
+      activeVoiceExcerpts,
+    ].join("\u0000");
+
+    if (warmKey === lastWarmedKeyRef.current) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      lastWarmedKeyRef.current = warmKey;
+      void apiWarmMlxPrefix(
+        {
+          postId: activePostId,
+          contextPack: activePostContextPack,
+          ...(activePostProjectId
+            ? { projectContextPack: activeProjectContextPack }
+            : {}),
+        },
+        controller.signal,
+      ).catch(() => {});
+    }, 800);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    inlineProvider,
+    inlineModel,
+    mlxStatus?.state,
+    activePostId,
+    activePostType,
+    activePostProjectId,
+    activePostContextPack,
+    activeProjectContextPack,
+    activeVoiceExcerpts,
+  ]);
 
   const handleStartMlx = useCallback(
     async (opts?: { model?: string; baseUrl?: string }) => {
