@@ -29,6 +29,7 @@ import {
   getProjectChatThread,
   getResearchNote,
   getTrajectoryStats,
+  hasProjectOrPostAssets,
   listPosts,
   listProjectChatThreads,
   listProjects,
@@ -1122,6 +1123,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             harnessManager,
             storageFile,
             readDraftAssetPath: activeBundle.readDraftAssetPath,
+            hasAvailableAssets: hasProjectOrPostAssets(
+              dataDir,
+              projectId,
+              activeBundle.activePostId,
+            ),
             readAttachmentPath: (name) =>
               readChatAttachmentPath(dataDir, projectId, threadId, name),
             readAttachmentText: (name) =>
@@ -1271,6 +1277,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             harnessManager,
             storageFile,
             readDraftAssetPath: activeBundle.readDraftAssetPath,
+            hasAvailableAssets: hasProjectOrPostAssets(
+              dataDir,
+              projectId,
+              activeBundle.activePostId,
+            ),
             readAttachmentPath: (name) =>
               readChatAttachmentPath(dataDir, projectId, threadId, name),
             readAttachmentText: (name) =>
@@ -1999,6 +2010,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             harnessManager,
             storageFile,
             readDraftAssetPath: (filename) => readAssetPath(dataDir, postId, filename),
+            hasAvailableAssets: hasProjectOrPostAssets(
+              dataDir,
+              post.meta.projectId ?? INBOX_PROJECT_ID,
+              postId,
+            ),
             readSiblingDraft: (draftId) => {
               const sib = getPost(dataDir, draftId);
               return sib ? { title: sib.meta.title, markdown: sib.markdown } : null;
@@ -2178,6 +2194,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             models: rt.models,
             storageDir,
             readDraftAssetPath: (filename) => readAssetPath(dataDir, postId, filename),
+            hasAvailableAssets: hasProjectOrPostAssets(
+              dataDir,
+              post.meta.projectId ?? INBOX_PROJECT_ID,
+              postId,
+            ),
             readSiblingDraft: (draftId) => {
               const sib = getPost(dataDir, draftId);
               return sib ? { title: sib.meta.title, markdown: sib.markdown } : null;

@@ -32,6 +32,7 @@ import {
   getProject,
   getProjectChatThread,
   getResearchNote,
+  hasProjectOrPostAssets,
   listProjectChatThreads,
   listResearchNotes,
   migrateProjectWorkspace,
@@ -445,7 +446,7 @@ describe("project-scoped chat HTTP API", () => {
 });
 
 describe("chat engine project sandbox & multimodal attachments", () => {
-  it("refuses cross-project propose_edit, read_project_post, and write_research_note (AE2)", async () => {
+  it("refuses cross-project propose_edit, read_document, and write_document (AE2) and blocks non-create post writes", async () => {
     const projA = createProject(tempDir, { name: "Project A" });
     const projB = createProject(tempDir, { name: "Project B" });
     const postA = createPost(tempDir, {
@@ -491,17 +492,39 @@ describe("chat engine project sandbox & multimodal attachments", () => {
             },
             { id: "tc-edit" },
           ),
-          fauxToolCall("read_project_post", { postId: postB.meta.id }, { id: "tc-read" }),
           fauxToolCall(
-            "write_research_note",
+            "read_document",
+            { kind: "post", id: postB.meta.id },
+            { id: "tc-read-post" },
+          ),
+          fauxToolCall(
+            "read_document",
+            { kind: "research", id: noteB.id },
+            { id: "tc-read-note" },
+          ),
+          fauxToolCall(
+            "write_document",
             {
-              action: "append_note",
-              noteId: noteB.id,
+              kind: "research",
+              action: "append",
+              id: noteB.id,
               title: "Beta Note",
               content: "Tampered note",
               rationale: "Cross-project write test",
             },
-            { id: "tc-write" },
+            { id: "tc-write-research" },
+          ),
+          fauxToolCall(
+            "write_document",
+            {
+              kind: "post",
+              action: "replace",
+              id: postA.meta.id,
+              title: "Alpha Post",
+              content: "Direct overwrite attempt",
+              rationale: "Should require propose_edit",
+            },
+            { id: "tc-write-post" },
           ),
         ],
         { stopReason: "toolUse" },
@@ -549,7 +572,7 @@ describe("chat engine project sandbox & multimodal attachments", () => {
     expect(directWriteCalls).toBe(0);
     expect(res.proposedEdits).toHaveLength(0);
     expect(res.appliedResearchWrites).toHaveLength(0);
-    expect(res.toolTraces).toHaveLength(3);
+    expect(res.toolTraces).toHaveLength(5);
     expect(res.toolTraces.every((t) => t.status === "error")).toBe(true);
     expect(getResearchNote(tempDir, projB.meta.id, noteB.id)?.markdown).toBe(
       "Secret Beta research.",
@@ -561,7 +584,131 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       .flatMap((m) => m.content)
       .filter((b): b is { type: "text"; text: string } => b.type === "text")
       .map((b) => b.text);
-    expect(toolResultTexts.filter((t) => t.includes("Access denied"))).toHaveLength(3);
+    expect(toolResultTexts.filter((t) => t.includes("Access denied"))).toHaveLength(4);
+    expect(toolResultTexts.some((t) => t.includes("propose_edit"))).toBe(true);
+  });
+
+  it("exposes slim 5-tool set, searches posts + research, and conditionally registers read_image", async () => {
+    const projA = createProject(tempDir, { name: "Search A" });
+    const projB = createProject(tempDir, { name: "Search B" });
+    const postA1 = createPost(tempDir, {
+      title: "Alpha One",
+      projectId: projA.meta.id,
+      markdown: "Local keyword zebra inside active post.",
+    });
+    const postA2 = createPost(tempDir, {
+      title: "Alpha Two",
+      projectId: projA.meta.id,
+      markdown: "Sibling post also mentions zebra.",
+    });
+    const postB = createPost(tempDir, {
+      title: "Beta Secret",
+      projectId: projB.meta.id,
+      markdown: "Foreign project zebra must not leak.",
+    });
+    const noteA = createResearchNote(tempDir, projA.meta.id, {
+      title: "Zebra Research",
+      markdown: "Research note evidence for zebra.",
+    });
+
+    const getToolNames = async (hasAvailableAssets: boolean) => {
+      const seenContexts: PiContext[] = [];
+      const faux = fauxProvider({
+        provider: "faux-slim",
+        models: [{ id: "faux-vision", input: ["text", "image"] }],
+      });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("search_project", { query: "zebra" }, { id: "s1" })], {
+          stopReason: "toolUse",
+        }),
+        (ctx: PiContext): AssistantMessage => {
+          seenContexts.push(ctx);
+          return fauxAssistantMessage([fauxText("Done searching.")]);
+        },
+      ]);
+
+      await runCritiqueChatWithMcp({
+        settings: DEFAULT_SETTINGS,
+        postId: postA1.meta.id,
+        postTitle: postA1.meta.title,
+        markdown: postA1.markdown,
+        contextPack: "",
+        project: {
+          id: projA.meta.id,
+          name: projA.meta.name,
+          contextPack: "",
+          researchNotes: [noteA],
+          siblingDrafts: [{ id: postA2.meta.id, title: postA2.meta.title }],
+          posts: [
+            { id: postA1.meta.id, title: postA1.meta.title },
+            { id: postA2.meta.id, title: postA2.meta.title },
+          ],
+        },
+        history: [],
+        userContent: "Search for zebra",
+        mcpManager: null,
+        mcpServers: [],
+        modelsOverride: {
+          models,
+          modelRef: { provider: "faux-slim", modelId: "faux-vision" },
+        },
+        readDraftAssetPath: () => null,
+        hasAvailableAssets,
+        readSiblingDraft: (id) => {
+          const p = getPost(tempDir, id);
+          return p ? { title: p.meta.title, markdown: p.markdown } : null;
+        },
+      });
+
+      const lastCtx = seenContexts[seenContexts.length - 1];
+      const activeToolSet = new Set<string>();
+      for (const t of lastCtx?.tools ?? []) activeToolSet.add(t.name);
+      for (const m of lastCtx?.messages ?? []) {
+        if (m.role === "system") {
+          for (const t of m.toolsAdded ?? []) activeToolSet.add(t.name);
+          for (const t of m.toolsRemoved ?? []) activeToolSet.delete(t.name);
+        }
+      }
+      const toolNames = Array.from(activeToolSet).sort();
+      const searchResults = (lastCtx?.messages ?? [])
+        .filter((m) => m.role === "toolResult")
+        .flatMap((m) => m.content)
+        .filter((b): b is { type: "text"; text: string } => b.type === "text")
+        .map((b) => b.text)
+        .join("\n");
+      return { toolNames, searchResults };
+    };
+
+    const withoutAssets = await getToolNames(false);
+    expect(withoutAssets.toolNames).toEqual([
+      "propose_edit",
+      "read_document",
+      "search_project",
+      "write_document",
+    ]);
+    expect(withoutAssets.searchResults).toContain(postA1.meta.id);
+    expect(withoutAssets.searchResults).toContain(postA2.meta.id);
+    expect(withoutAssets.searchResults).toContain(noteA.id);
+    expect(withoutAssets.searchResults).not.toContain(postB.meta.id);
+
+    const withAssets = await getToolNames(true);
+    expect(withAssets.toolNames).toEqual([
+      "propose_edit",
+      "read_document",
+      "read_image",
+      "search_project",
+      "write_document",
+    ]);
+
+    // Verify storage helper reflects actual non-hidden asset files
+    expect(hasProjectOrPostAssets(tempDir, projA.meta.id, postA1.meta.id)).toBe(false);
+    fs.writeFileSync(
+      path.join(tempDir, "posts", postA1.meta.id, "assets", "chart.png"),
+      "img",
+    );
+    expect(hasProjectOrPostAssets(tempDir, projA.meta.id, postA1.meta.id)).toBe(true);
   });
 
   it("sends ImageContent to vision models and degrades cleanly to a text note on non-vision models", async () => {

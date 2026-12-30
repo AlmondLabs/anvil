@@ -501,9 +501,10 @@ describe("tab-engine", () => {
             { id: "tc3" },
           ),
           fauxToolCall(
-            "propose_research_update",
+            "write_document",
             {
-              action: "create_note",
+              kind: "research",
+              action: "create",
               title: "Key Finding",
               content: "- Saved fact",
               rationale: "Keep for companion post",
