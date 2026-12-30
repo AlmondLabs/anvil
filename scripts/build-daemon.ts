@@ -33,6 +33,12 @@ function copyPiImagesWasm(): void {
   cpSync(src, join(DAEMON_OUT, "pi-images.wasm"));
 }
 
+function copyMlxSidecar(): void {
+  const src = join(root, "daemon", "mlx_sidecar.py");
+  if (!existsSync(src)) return;
+  cpSync(src, join(DAEMON_OUT, "mlx_sidecar.py"));
+}
+
 export async function buildDaemon(): Promise<void> {
   rmSync(DAEMON_OUT, { recursive: true, force: true });
   mkdirSync(DAEMON_OUT, { recursive: true });
@@ -54,6 +60,7 @@ export async function buildDaemon(): Promise<void> {
 
   copyKeyringNative();
   copyPiImagesWasm();
+  copyMlxSidecar();
 }
 
 if (import.meta.main) {

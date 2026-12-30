@@ -1750,6 +1750,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         return;
       }
 
+      if (pathname === "/api/mlx/warm" && method === "POST") {
+        const body = await readJsonBody<{
+          baseUrl?: string;
+          prompt?: string;
+          messages?: Array<{ role: string; content: string }>;
+          chatTemplateKwargs?: Record<string, unknown>;
+        }>(req).catch(() => ({}));
+        const result = await mlxManager.warmPrefix(body);
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (pathname === "/api/tab/complete/stream" && method === "POST") {
         const body = await readJsonBody<
           TabCompletionRequest & { overrideSettings?: Partial<WorkspaceSettings> }
