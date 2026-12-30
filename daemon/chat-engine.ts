@@ -26,7 +26,6 @@ import type {
   ChatToolTrace,
   ChatUsageInfo,
   McpServerConfig,
-  PostType,
   ProposedEdit,
   ProposedResearchUpdate,
   ProposedToolCall,
@@ -56,7 +55,7 @@ export interface ChatProjectContext {
   name: string;
   contextPack: string;
   researchNotes: ResearchNote[];
-  siblingDrafts: Array<{ id: string; title: string; postType: PostType }>;
+  siblingDrafts: Array<{ id: string; title: string }>;
 }
 
 export type ChatStreamEvent =
@@ -245,7 +244,7 @@ function formatProjectContextSection(
     parts.push(
       `Other drafts in this project: ${project.siblingDrafts
         .slice(0, 12)
-        .map((d) => `${d.title} (${d.postType}, draftId=${d.id})`)
+        .map((d) => `${d.title} (draftId=${d.id})`)
         .join(", ")}`,
     );
   }
@@ -286,10 +285,9 @@ const DRAFT_PREVIEW_CAP = 12_000;
 
 function formatActiveDraftSection(
   postTitle: string,
-  postType: PostType,
   markdown: string,
 ): string {
-  const header = `Active draft title: ${postTitle} (${postType})`;
+  const header = `Active draft title: ${postTitle}`;
   if (!markdown.trim()) return header;
   if (markdown.length <= DRAFT_PREVIEW_CAP) {
     return `${header}\n\n${markdown}`;
@@ -307,7 +305,6 @@ export async function runCritiqueChatWithMcp(input: {
   settings: WorkspaceSettings;
   postId?: string;
   postTitle: string;
-  postType: PostType;
   markdown: string;
   contextPack: string;
   project?: ChatProjectContext;
@@ -830,7 +827,7 @@ export async function runCritiqueChatWithMcp(input: {
         input.contextPack.trim() ? input.contextPack.slice(0, 4000) : undefined,
       ),
       section("active_draft", () =>
-        formatActiveDraftSection(input.postTitle, input.postType, input.markdown),
+        formatActiveDraftSection(input.postTitle, input.markdown),
       ),
     ],
     tools: [

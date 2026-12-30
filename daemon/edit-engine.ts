@@ -72,13 +72,13 @@ export async function predictNextEdit(
     };
   }
 
-  const voice = settings.voiceProfiles[req.postType];
+  const voice = settings.voiceProfile;
   const system = [
     "You are Anvil Next-Edit, an editor watching a writer revise a multi-section draft.",
     "Given the writer's recent edits, check if ONE OTHER block (different from activeBlockIndex) now needs a small, high-signal follow-up edit for consistency, terminology, thesis alignment, or transition.",
     'Stay silent when no clear follow-up edit is warranted—most turns should return {"none": true}.',
     "",
-    `## Voice Profile (${voice.label})`,
+    "## Voice Profile",
     voice.styleRules.trim(),
     req.projectContextPack?.trim()
       ? `\n## Project Context Pack (${req.projectName?.trim() || "Project"})\n${req.projectContextPack.trim().slice(0, 4000)}`
@@ -214,13 +214,13 @@ export async function runCmdKEdit(
     };
   }
 
-  const voice = settings.voiceProfiles[req.postType];
+  const voice = settings.voiceProfile;
   const system = [
     "You are Anvil ⌘K, a surgical inline rewrite assistant.",
     "Rewrite ONLY the provided selected text according to the writer's instruction.",
     "Preserve the writer's voice, factual accuracy, and plain human phrasing. Keep unaffected words intact so diffs stay minimal and clean.",
     "",
-    `## Voice Profile (${voice.label})`,
+    "## Voice Profile",
     voice.styleRules.trim(),
     voice.excerpts.trim() ? `\n### Reference Excerpts\n${voice.excerpts.trim()}` : "",
     req.projectContextPack?.trim()

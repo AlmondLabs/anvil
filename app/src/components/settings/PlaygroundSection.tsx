@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Play } from "lucide-react";
 import type {
-  PostType,
   TabCompletionResponse,
   TabTelemetryStats,
   WorkspaceSettings,
@@ -9,14 +8,12 @@ import type {
 import { apiGetTrajectoryStats, apiStreamTabCompletion } from "../../api.ts";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
-import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 
 interface PlaygroundSectionProps {
   draft: WorkspaceSettings;
 }
 
 export function PlaygroundSection({ draft }: PlaygroundSectionProps) {
-  const [postType, setPostType] = useState<PostType>("long-form");
   const [stats, setStats] = useState<TabTelemetryStats | null>(null);
   const [testPrefix, setTestPrefix] = useState(
     "Most AI writing tools optimize for generating a whole draft, which pulls writers out of ",
@@ -42,7 +39,6 @@ export function PlaygroundSection({ draft }: PlaygroundSectionProps) {
       const res = await apiStreamTabCompletion(
         {
           postId: "__playground__",
-          postType,
           docMarkdown: testPrefix,
           prefix: testPrefix,
           suffix: "",
@@ -96,26 +92,11 @@ export function PlaygroundSection({ draft }: PlaygroundSectionProps) {
       )}
 
       <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-[12px] font-medium text-ink">
-            Test Tab Completion{" "}
-            <span className="font-normal text-ink-muted">
-              (uses current unsaved draft without saving)
-            </span>
-          </div>
-          <Tabs
-            value={postType}
-            onValueChange={(v) => setPostType(v as PostType)}
-          >
-            <TabsList>
-              <TabsTrigger value="long-form" className="py-0.5 text-[11.5px]">
-                Long-form
-              </TabsTrigger>
-              <TabsTrigger value="short-form" className="py-0.5 text-[11.5px]">
-                Short-form
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+        <div className="text-[12px] font-medium text-ink">
+          Test Tab Completion{" "}
+          <span className="font-normal text-ink-muted">
+            (uses current unsaved draft without saving)
+          </span>
         </div>
 
         <div className="flex gap-2">

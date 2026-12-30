@@ -56,7 +56,6 @@ describe("projects & research storage", () => {
 
     const post = createPost(tempDir, {
       title: "Essay Part 1",
-      postType: "long-form",
       projectId: proj.meta.id,
       markdown: "Draft body.",
     });
@@ -223,7 +222,6 @@ describe("projects & research storage", () => {
     const longDraftPrompt = buildTabPrompt(
       {
         postId: "long-1",
-        postType: "long-form",
         docMarkdown: "Long essay body.",
         prefix: "Long essay ",
         suffix: "",
@@ -240,7 +238,6 @@ describe("projects & research storage", () => {
     const secondLongDraftPrompt = buildTabPrompt(
       {
         postId: "long-2",
-        postType: "long-form",
         docMarkdown: "Another essay body.",
         prefix: "Another essay ",
         suffix: "",
@@ -362,7 +359,6 @@ describe("projects & research storage", () => {
       // Assign a draft and verify project listing keeps Inbox first
       const draft = createPost(tempDir, {
         title: "Companion post",
-        postType: "short-form",
         projectId: pid,
       });
       savePostDraft(tempDir, draft.meta.id, { markdown: "Hello world." });

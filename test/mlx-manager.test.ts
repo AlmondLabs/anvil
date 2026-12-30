@@ -846,7 +846,6 @@ describe("MlxManager", () => {
     saveProjectContextPack(tempDir, project.meta.id, "Project fact from disk.");
     const post = createPost(tempDir, {
       title: "Warm test",
-      postType: "long-form",
       projectId: project.meta.id,
     });
     savePostDraft(tempDir, post.meta.id, {

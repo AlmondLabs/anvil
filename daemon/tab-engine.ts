@@ -183,12 +183,12 @@ export function buildTabPrompt(
   req: TabCompletionRequest,
   settings: WorkspaceSettings,
 ): BuiltTabPrompt {
-  const voiceProfile = settings.voiceProfiles[req.postType];
+  const voiceProfile = settings.voiceProfile;
   // Tier 1 (strictly cache-stable across keystrokes inside a post)
   const staticParts: string[] = [
     settings.coreTabPrompt.trim(),
     "",
-    `## Voice Profile (${voiceProfile.label})`,
+    "## Voice Profile",
     `Target max continuation length: ${voiceProfile.maxCompletionWords} words.`,
     voiceProfile.styleRules.trim(),
   ];
@@ -295,7 +295,7 @@ export function buildBaseTabPrompt(
   req: TabCompletionRequest,
   settings: WorkspaceSettings,
 ): BuiltBaseTabPrompt {
-  const voiceProfile = settings.voiceProfiles[req.postType];
+  const voiceProfile = settings.voiceProfile;
   const sepIdx = req.suffix.indexOf("\n\n");
   const sameLineSuffix = sepIdx === -1 ? req.suffix : req.suffix.slice(0, sepIdx);
   const laterSections =

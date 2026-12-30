@@ -1,6 +1,5 @@
-import type { PostType, VoiceProfile } from "../../../../shared/types.ts";
+import type { VoiceProfile } from "../../../../shared/types.ts";
 import { Input, Textarea } from "../ui/input.tsx";
-import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 
 interface PromptsSectionProps {
   coreTabPrompt: string;
@@ -28,40 +27,20 @@ export function PromptsSection({
 }
 
 interface VoiceSectionProps {
-  voiceTab: PostType;
   profile: VoiceProfile;
-  onSelectVoiceTab: (postType: PostType) => void;
-  onUpdateProfile: (
-    patch: Partial<{
-      styleRules: string;
-      excerpts: string;
-      maxCompletionWords: number;
-    }>,
-  ) => void;
+  onUpdateProfile: (patch: Partial<VoiceProfile>) => void;
 }
 
 export function VoiceSection({
-  voiceTab,
   profile,
-  onSelectVoiceTab,
   onUpdateProfile,
 }: VoiceSectionProps) {
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-[13px] text-ink-secondary">
-          Auto-selected by each draft’s Post Type.
-        </p>
-        <Tabs
-          value={voiceTab}
-          onValueChange={(v) => onSelectVoiceTab(v as PostType)}
-        >
-          <TabsList>
-            <TabsTrigger value="long-form">Long-form</TabsTrigger>
-            <TabsTrigger value="short-form">Short-form</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
+      <p className="text-[13px] text-ink-secondary">
+        Applied to Tab completions, Next-Edit suggestions, and ⌘K rewrites
+        across your posts.
+      </p>
 
       <label className="block space-y-1.5">
         <span className="text-[12px] font-medium text-ink">

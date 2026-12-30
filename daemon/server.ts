@@ -85,7 +85,6 @@ import {
   type NextEditRequest,
   type PinnedSource,
   type PostMeta,
-  type PostType,
   type ResearchUpdateAction,
   type TabCompletionRequest,
   type TrajectoryEventInput,
@@ -525,15 +524,9 @@ function mergeOverrideSettings(
       typeof override.coreTabPrompt === "string"
         ? override.coreTabPrompt
         : resolved.coreTabPrompt,
-    voiceProfiles: {
-      "long-form": {
-        ...resolved.voiceProfiles["long-form"],
-        ...override.voiceProfiles?.["long-form"],
-      },
-      "short-form": {
-        ...resolved.voiceProfiles["short-form"],
-        ...override.voiceProfiles?.["short-form"],
-      },
+    voiceProfile: {
+      ...resolved.voiceProfile,
+      ...override.voiceProfile,
     },
   };
 }
@@ -725,14 +718,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (pathname === "/api/posts" && method === "POST") {
         const body = await readJsonBody<{
           title?: string;
-          postType?: PostType;
           projectId?: string;
           markdown?: string;
           contextPack?: string;
         }>(req);
         const created = createPost(dataDir, {
           title: body.title ?? "Untitled post",
-          postType: body.postType === "short-form" ? "short-form" : "long-form",
           projectId: body.projectId,
           markdown: body.markdown,
           contextPack: body.contextPack,
@@ -1020,7 +1011,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const postId = decodeURIComponent(draftMatch[1]);
         const body = await readJsonBody<{
           title?: string;
-          postType?: PostType;
           projectId?: string | null;
           markdown?: string;
           pinnedSources?: PostMeta["pinnedSources"];
@@ -1164,7 +1154,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
               name: string;
               contextPack: string;
               researchNotes: ReturnType<typeof listResearchNotesFull>;
-              siblingDrafts: Array<{ id: string; title: string; postType: PostType }>;
+              siblingDrafts: Array<{ id: string; title: string }>;
             }
           | undefined;
         if (post.meta.projectId) {
@@ -1172,7 +1162,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           if (project) {
             const siblingDrafts = listPosts(dataDir)
               .filter((p) => p.projectId === project.meta.id && p.id !== post.meta.id)
-              .map((p) => ({ id: p.id, title: p.title, postType: p.postType }));
+              .map((p) => ({ id: p.id, title: p.title }));
             projectContext = {
               id: project.meta.id,
               name: project.meta.name,
@@ -1205,7 +1195,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             settings: resolved,
             postId,
             postTitle: post.meta.title,
-            postType: post.meta.postType,
             markdown: post.markdown,
             contextPack: post.contextPack,
             project: projectContext,
@@ -1348,7 +1337,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
               name: string;
               contextPack: string;
               researchNotes: ReturnType<typeof listResearchNotesFull>;
-              siblingDrafts: Array<{ id: string; title: string; postType: PostType }>;
+              siblingDrafts: Array<{ id: string; title: string }>;
             }
           | undefined;
         if (post.meta.projectId) {
@@ -1356,7 +1345,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           if (project) {
             const siblingDrafts = listPosts(dataDir)
               .filter((p) => p.projectId === project.meta.id && p.id !== post.meta.id)
-              .map((p) => ({ id: p.id, title: p.title, postType: p.postType }));
+              .map((p) => ({ id: p.id, title: p.title }));
             projectContext = {
               id: project.meta.id,
               name: project.meta.name,
@@ -1386,7 +1375,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             settings: resolved,
             postId,
             postTitle: post.meta.title,
-            postType: post.meta.postType,
             markdown: post.markdown,
             contextPack: post.contextPack,
             project: projectContext,
@@ -1910,7 +1898,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             : null;
           const warmReq: TabCompletionRequest = {
             postId: post.meta.id,
-            postType: post.meta.postType,
             docMarkdown: post.markdown,
             prefix: body.prefix ?? post.markdown,
             suffix: body.suffix ?? "",

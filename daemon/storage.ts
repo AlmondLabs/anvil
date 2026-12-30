@@ -17,7 +17,6 @@ import {
   type PinnedSource,
   type PostBundle,
   type PostMeta,
-  type PostType,
   type ProjectBundle,
   type ProjectMeta,
   type ProposedEdit,
@@ -32,6 +31,7 @@ import {
   type TrajectoryLogEntry,
   type TrajectorySettleEntry,
   type TrajectorySettleInput,
+  type VoiceProfile,
   type WorkspaceSettings,
 } from "../shared/types.ts";
 
@@ -187,7 +187,6 @@ function serializeDraft(meta: PostMeta, markdown: string): string {
     id: meta.id,
     slug: meta.slug,
     title: meta.title,
-    postType: meta.postType,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
     pinnedSources: meta.pinnedSources,
@@ -250,7 +249,6 @@ export function listPosts(dataDir: string): PostMeta[] {
       id: meta.id || entry.name,
       slug: meta.slug || entry.name,
       title: meta.title || entry.name,
-      postType: meta.postType === "short-form" ? "short-form" : "long-form",
       ...(typeof meta.projectId === "string" && meta.projectId.trim()
         ? { projectId: meta.projectId.trim() }
         : {}),
@@ -267,7 +265,6 @@ export function createPost(
   dataDir: string,
   input: {
     title: string;
-    postType: PostType;
     projectId?: string;
     markdown?: string;
     contextPack?: string;
@@ -291,7 +288,6 @@ export function createPost(
     id: slug,
     slug,
     title: input.title.trim() || "Untitled post",
-    postType: input.postType,
     projectId,
     createdAt: now,
     updatedAt: now,
@@ -324,7 +320,6 @@ export function getPost(dataDir: string, postId: string): PostBundle | null {
     id: meta.id || path.basename(postDir),
     slug: meta.slug || path.basename(postDir),
     title: meta.title || path.basename(postDir),
-    postType: meta.postType === "short-form" ? "short-form" : "long-form",
     ...(typeof meta.projectId === "string" && meta.projectId.trim()
       ? { projectId: meta.projectId.trim() }
       : {}),
@@ -352,7 +347,6 @@ export function savePostDraft(
   postId: string,
   update: {
     title?: string;
-    postType?: PostType;
     projectId?: string | null;
     markdown?: string;
     pinnedSources?: PostMeta["pinnedSources"];
@@ -372,7 +366,6 @@ export function savePostDraft(
   const nextMeta: PostMeta = {
     ...existing.meta,
     title: update.title !== undefined ? update.title : existing.meta.title,
-    postType: update.postType !== undefined ? update.postType : existing.meta.postType,
     ...(nextProjectId ? { projectId: nextProjectId } : {}),
     pinnedSources:
       update.pinnedSources !== undefined
@@ -910,7 +903,6 @@ export function restoreSnapshot(
   return savePostDraft(dataDir, postId, {
     markdown: body,
     title: meta.title,
-    postType: meta.postType,
   });
 }
 
@@ -1160,16 +1152,30 @@ function mergeSettings(raw: Partial<WorkspaceSettings>): WorkspaceSettings {
       typeof raw.coreTabPrompt === "string"
         ? raw.coreTabPrompt
         : DEFAULT_SETTINGS.coreTabPrompt,
-    voiceProfiles: {
-      "long-form": {
-        ...DEFAULT_SETTINGS.voiceProfiles["long-form"],
-        ...raw.voiceProfiles?.["long-form"],
-      },
-      "short-form": {
-        ...DEFAULT_SETTINGS.voiceProfiles["short-form"],
-        ...raw.voiceProfiles?.["short-form"],
-      },
-    },
+    voiceProfile: (() => {
+      const legacyProfiles = (
+        raw as { voiceProfiles?: Record<string, Partial<VoiceProfile>> }
+      ).voiceProfiles;
+      const rawVoice =
+        raw.voiceProfile ??
+        legacyProfiles?.["long-form"] ??
+        legacyProfiles?.["short-form"];
+      return {
+        styleRules:
+          typeof rawVoice?.styleRules === "string"
+            ? rawVoice.styleRules
+            : DEFAULT_SETTINGS.voiceProfile.styleRules,
+        excerpts:
+          typeof rawVoice?.excerpts === "string"
+            ? rawVoice.excerpts
+            : DEFAULT_SETTINGS.voiceProfile.excerpts,
+        maxCompletionWords:
+          typeof rawVoice?.maxCompletionWords === "number" &&
+          Number.isFinite(rawVoice.maxCompletionWords)
+            ? rawVoice.maxCompletionWords
+            : DEFAULT_SETTINGS.voiceProfile.maxCompletionWords,
+      };
+    })(),
     mcpServers: Array.isArray(raw.mcpServers)
       ? raw.mcpServers.filter(
           (s): s is WorkspaceSettings["mcpServers"][number] =>
@@ -1260,15 +1266,9 @@ export function saveSettings(
     editorialModel,
     providerConfigs,
     ...(customEndpoints ? { customEndpoints } : {}),
-    voiceProfiles: {
-      "long-form": {
-        ...current.voiceProfiles["long-form"],
-        ...next.voiceProfiles?.["long-form"],
-      },
-      "short-form": {
-        ...current.voiceProfiles["short-form"],
-        ...next.voiceProfiles?.["short-form"],
-      },
+    voiceProfile: {
+      ...current.voiceProfile,
+      ...next.voiceProfile,
     },
   });
   const filePath = settingsPath(dataDir);
@@ -1388,7 +1388,6 @@ export function ensureStarterPost(dataDir: string): void {
   if (listPosts(dataDir).length > 0) return;
   createPost(dataDir, {
     title: "Writing in the driver's seat",
-    postType: "long-form",
     projectId: INBOX_PROJECT_ID,
     markdown: `## Why high-craft writing needs momentum, not autopilot
 
@@ -1398,7 +1397,7 @@ With **Anvil**, Tab autocomplete stays quiet while you are mid-word and surfaces
 
 ## How to test your workflow right now
 
-- Open **Settings** to pick a provider (Anthropic, OpenAI-compatible, Gemini, or local MLX HTTP) and tune your core Tab prompt plus \`Long-form\` / \`Short-form\` Voice Profiles.
+- Open **Settings** to pick a provider (Anthropic, OpenAI-compatible, Gemini, or local MLX HTTP) and tune your core Tab prompt and Voice Profile.
 - Add **Research** notes inside a project — Anvil automatically digests them in the background to ground Tab autocomplete and Editorial Chat.
 - Save a **Snapshot** before making big structural rewrites so you can roll back cleanly at any point.
 `,

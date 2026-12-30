@@ -49,7 +49,6 @@ import {
   type ModelSlotRole,
   type PostBundle,
   type PostMeta,
-  type PostType,
   type ProjectBundle,
   type ProjectMeta,
   type ProposedResearchUpdate,
@@ -206,14 +205,12 @@ export function useWorkspace() {
   // Background-warm the active draft's pinned prefix + Metal kernels on MLX sidecar
   // when switching drafts, models, voice excerpts, or Context Packs (never on typing).
   const activePostId = activePost?.meta.id ?? "";
-  const activePostType = activePost?.meta.postType ?? "long-form";
   const activePostProjectId = activePost?.meta.projectId ?? "";
   const activePostContextPack = activePost?.contextPack ?? "";
   const activeProjectContextPack = activePostProjectId
     ? (projectBundles[activePostProjectId]?.contextPack ?? "")
     : "";
-  const activeVoiceExcerpts =
-    settings.voiceProfiles[activePostType]?.excerpts ?? "";
+  const activeVoiceExcerpts = settings.voiceProfile.excerpts ?? "";
   const inlineProvider = settings.inlineModel.provider;
   const inlineModel = settings.inlineModel.model;
 
@@ -229,7 +226,6 @@ export function useWorkspace() {
 
     const warmKey = [
       activePostId,
-      activePostType,
       activePostProjectId,
       inlineModel,
       activePostContextPack,
@@ -263,7 +259,6 @@ export function useWorkspace() {
     inlineModel,
     mlxStatus?.state,
     activePostId,
-    activePostType,
     activePostProjectId,
     activePostContextPack,
     activeProjectContextPack,
@@ -363,7 +358,6 @@ export function useWorkspace() {
       } else {
         const created = await apiCreatePost({
           title: "Untitled",
-          postType: "long-form",
           projectId: INBOX_PROJECT_ID,
         });
         setPosts([created.meta]);
@@ -430,12 +424,11 @@ export function useWorkspace() {
 
   const handleCreatePost = async (
     title: string,
-    postType: PostType,
     projectId: string = INBOX_PROJECT_ID,
   ) => {
     try {
       await flushAllSaves();
-      const created = await apiCreatePost({ title, postType, projectId });
+      const created = await apiCreatePost({ title, projectId });
       const updatedList = await apiListPosts();
       setPosts(updatedList);
       setActivePost(created);
@@ -673,7 +666,6 @@ export function useWorkspace() {
     postId: string,
     update: {
       title?: string;
-      postType?: PostType;
       projectId?: string | null;
       markdown?: string;
     },
@@ -697,14 +689,6 @@ export function useWorkspace() {
       prev ? { ...prev, meta: { ...prev.meta, title } } : prev,
     );
     scheduleDraftSave(activePost.meta.id, { title });
-  };
-
-  const handlePostTypeChange = (postType: PostType) => {
-    if (!activePost) return;
-    setActivePost((prev) =>
-      prev ? { ...prev, meta: { ...prev.meta, postType } } : prev,
-    );
-    scheduleDraftSave(activePost.meta.id, { postType });
   };
 
   const handleMovePostToProject = async (
@@ -1165,7 +1149,6 @@ export function useWorkspace() {
     handleRenameResearchNote,
     handleDeleteResearchNote,
     handleTitleChange,
-    handlePostTypeChange,
     handleMovePostToProject,
     handleMarkdownChange,
     handleCreateSnapshot,

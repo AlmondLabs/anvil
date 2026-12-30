@@ -38,15 +38,12 @@ describe("storage", () => {
   it("creates, lists, updates, and deletes per-post Markdown bundles", () => {
     const created = createPost(tempDir, {
       title: "My First Essay",
-      postType: "long-form",
       markdown: "Hello world.",
     });
     expect(created.meta.slug).toBe("my-first-essay");
-    expect(created.meta.postType).toBe("long-form");
 
     const second = createPost(tempDir, {
       title: "My First Essay",
-      postType: "short-form",
     });
     expect(second.meta.slug).toBe("my-first-essay-2");
 
@@ -84,7 +81,6 @@ describe("storage", () => {
   it("saves and restores named rewrite snapshots", () => {
     const created = createPost(tempDir, {
       title: "Rewrite test",
-      postType: "long-form",
       markdown: "Version one.",
     });
     const snap = createSnapshot(tempDir, created.meta.id, "Before restructure");
@@ -95,23 +91,24 @@ describe("storage", () => {
     expect(restored.markdown).toBe("Version one.");
   });
 
-  it("persists workspace settings and voice profiles locally", () => {
+  it("persists workspace settings and voice profile locally", () => {
     const initial = getSettings(tempDir);
     expect(initial.activeProvider).toBe("anthropic");
 
     const updated = saveSettings(tempDir, {
       activeProvider: "mlx-local",
-      voiceProfiles: {
-        ...initial.voiceProfiles,
-        "short-form": {
-          ...initial.voiceProfiles["short-form"],
-          maxCompletionWords: 10,
-        },
+      voiceProfile: {
+        ...initial.voiceProfile,
+        styleRules: "Write crisp concrete prose.",
+        excerpts: "Sample line from my draft.",
+        maxCompletionWords: 12,
       },
     });
     expect(updated.activeProvider).toBe("mlx-local");
     expect(updated.inlineModel.provider).toBe("mlx-local");
-    expect(updated.voiceProfiles["short-form"].maxCompletionWords).toBe(10);
+    expect(updated.voiceProfile.maxCompletionWords).toBe(12);
+    expect(updated.voiceProfile.styleRules).toBe("Write crisp concrete prose.");
+    expect(updated.voiceProfile.excerpts).toBe("Sample line from my draft.");
     expect(getSettings(tempDir).activeProvider).toBe("mlx-local");
     expect(getSettings(tempDir).inlineModel.provider).toBe("mlx-local");
 
@@ -124,6 +121,50 @@ describe("storage", () => {
     const migrated = getSettings(tempDir);
     expect(migrated.inlineModel.provider).toBe("gemini");
     expect(migrated.editorialModel.provider).toBe("gemini");
+  });
+
+  it("migrates legacy voiceProfiles settings and ignores legacy draft postType", () => {
+    fs.writeFileSync(
+      path.join(tempDir, "settings.json"),
+      JSON.stringify({
+        voiceProfiles: {
+          "long-form": {
+            styleRules: "Legacy long-form rules.",
+            excerpts: "Legacy excerpt.",
+            maxCompletionWords: 16,
+          },
+          "short-form": {
+            styleRules: "Legacy short-form rules.",
+            excerpts: "Other excerpt.",
+            maxCompletionWords: 10,
+          },
+        },
+      }),
+      "utf8",
+    );
+    const migrated = getSettings(tempDir);
+    expect(migrated.voiceProfile).toEqual({
+      styleRules: "Legacy long-form rules.",
+      excerpts: "Legacy excerpt.",
+      maxCompletionWords: 16,
+    });
+
+    const postDir = path.join(tempDir, "posts", "legacy-post");
+    fs.mkdirSync(postDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(postDir, "draft.md"),
+      `---\nid: legacy-post\nslug: legacy-post\ntitle: Legacy Post\npostType: short-form\ncreatedAt: 2025-01-01T00:00:00.000Z\nupdatedAt: 2025-01-01T00:00:00.000Z\npinnedSources: []\n---\n\nLegacy body.\n`,
+      "utf8",
+    );
+    const loaded = getPost(tempDir, "legacy-post");
+    expect(loaded?.meta.title).toBe("Legacy Post");
+    expect("postType" in (loaded?.meta ?? {})).toBe(false);
+    expect(listPosts(tempDir).some((p) => p.id === "legacy-post")).toBe(true);
+
+    savePostDraft(tempDir, "legacy-post", { markdown: "Updated legacy body." });
+    const rawDraft = fs.readFileSync(path.join(postDir, "draft.md"), "utf8");
+    expect(rawDraft).not.toContain("postType:");
+    expect(rawDraft).toContain("Updated legacy body.");
   });
 
   it("deduplicates context snapshots, appends trajectories, and summarizes telemetry stats", () => {
@@ -192,7 +233,6 @@ describe("storage", () => {
   it("persists chat proposal and tool call status updates across reloads", () => {
     const post = createPost(tempDir, {
       title: "Proposal status test",
-      postType: "long-form",
     });
     appendChatMessage(tempDir, post.meta.id, {
       role: "assistant",
@@ -332,7 +372,7 @@ describe("daemon HTTP API", () => {
       const createRes = await fetch(`${base}/api/posts`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: "API Essay", postType: "short-form", markdown: "Draft 1" }),
+        body: JSON.stringify({ title: "API Essay", markdown: "Draft 1" }),
       });
       expect(createRes.status).toBe(201);
       const { post } = (await createRes.json()) as { post: { meta: { id: string } } };
@@ -363,7 +403,6 @@ describe("daemon HTTP API", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           postId: post.meta.id,
-          postType: "short-form",
           docMarkdown: "Draft 1",
           prefix: "Draft 1 ",
           suffix: "",
@@ -384,7 +423,6 @@ describe("daemon HTTP API", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           postId: post.meta.id,
-          postType: "short-form",
           docMarkdown: "Draft 1",
           prefix: "Draft 1 ",
           suffix: "",
@@ -419,7 +457,6 @@ describe("daemon HTTP API", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           postId: post.meta.id,
-          postType: "short-form",
           blocks: [{ blockIndex: 0, type: "paragraph", text: "Only one." }],
           activeBlockIndex: 0,
           recentEdits: [],
@@ -434,7 +471,6 @@ describe("daemon HTTP API", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           postId: post.meta.id,
-          postType: "short-form",
           instruction: "Tighten",
           selectedText: "Draft 1",
           docMarkdown: "Draft 1",

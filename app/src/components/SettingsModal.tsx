@@ -22,7 +22,6 @@ import type {
   MlxServerStatus,
   ModelSlot,
   ModelSlotRole,
-  PostType,
   SecretStatus,
   WorkspaceSettings,
 } from "../../../shared/types.ts";
@@ -75,7 +74,7 @@ interface SettingsModalProps {
 const SECTION_TITLES: Record<SettingsSection, string> = {
   providers: "Providers",
   prompts: "Tab Prompts",
-  voice: "Voice Profiles",
+  voice: "Voice Profile",
   mcp: "MCP Servers",
   playground: "Playground & Telemetry",
 };
@@ -101,7 +100,6 @@ export function SettingsModal({
   const [draft, setDraft] = useState<WorkspaceSettings>(
     structuredClone(initialSettings),
   );
-  const [voiceTab, setVoiceTab] = useState<PostType>("long-form");
   const [saving, setSaving] = useState(false);
   const [clearMcpIds, setClearMcpIds] = useState<Set<string>>(() => new Set());
   const [serverForm, setServerForm] = useState<ServerDraft | null>(null);
@@ -118,8 +116,8 @@ export function SettingsModal({
   const hasUnsavedNonProviderChanges =
     clearMcpIds.size > 0 ||
     draft.coreTabPrompt !== initialSettings.coreTabPrompt ||
-    JSON.stringify(draft.voiceProfiles) !==
-      JSON.stringify(initialSettings.voiceProfiles) ||
+    JSON.stringify(draft.voiceProfile) !==
+      JSON.stringify(initialSettings.voiceProfile) ||
     JSON.stringify(draft.mcpServers) !==
       JSON.stringify(initialSettings.mcpServers);
 
@@ -193,7 +191,7 @@ export function SettingsModal({
                 className={navItemClass("voice")}
               >
                 <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
-                Voice Profiles
+                Voice Profile
               </button>
             </div>
 
@@ -242,7 +240,7 @@ export function SettingsModal({
           <div className="flex h-12 shrink-0 items-center justify-between border-b border-[rgba(55,53,47,0.08)] px-7">
             <DialogTitle>{SECTION_TITLES[section]}</DialogTitle>
             <DialogDescription className="sr-only">
-              Configure AI providers, prompts, voice profiles, MCP servers, and
+              Configure AI providers, prompts, voice profile, MCP servers, and
               telemetry.
             </DialogDescription>
             <Button
@@ -305,18 +303,13 @@ export function SettingsModal({
 
             {section === "voice" && (
               <VoiceSection
-                voiceTab={voiceTab}
-                profile={draft.voiceProfiles[voiceTab]}
-                onSelectVoiceTab={setVoiceTab}
+                profile={draft.voiceProfile}
                 onUpdateProfile={(patch) =>
                   setDraft((prev) => ({
                     ...prev,
-                    voiceProfiles: {
-                      ...prev.voiceProfiles,
-                      [voiceTab]: {
-                        ...prev.voiceProfiles[voiceTab],
-                        ...patch,
-                      },
+                    voiceProfile: {
+                      ...prev.voiceProfile,
+                      ...patch,
                     },
                   }))
                 }

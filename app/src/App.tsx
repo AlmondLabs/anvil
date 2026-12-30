@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BookOpen, FileText, Folder, Inbox, Plus } from "lucide-react";
+import { BookOpen, Folder, Inbox, Plus } from "lucide-react";
 import { LeftBinder, type SidebarMode } from "./components/LeftBinder.tsx";
 import { ResearchCanvas } from "./components/ResearchCanvas.tsx";
 import { RightChat } from "./components/RightChat.tsx";
@@ -37,7 +37,6 @@ import {
   INBOX_PROJECT_ID,
   type CadenceMode,
   type OutlineHeading,
-  type PostType,
   type ProposedEdit,
 } from "../../shared/types.ts";
 
@@ -266,10 +265,7 @@ export function App() {
   const menuActionsRef = useRef({
     openSettings: () => openSettings("providers"),
     revealDataDir: () => void invokeDesktop("reveal_data_dir"),
-    newLongForm: () =>
-      void ws.handleCreatePost("Untitled essay", "long-form", activeProjectId),
-    newShortForm: () =>
-      void ws.handleCreatePost("Untitled post", "short-form", activeProjectId),
+    newPost: () => void ws.handleCreatePost("Untitled", activeProjectId),
     saveSnapshot: () => {
       if (!ws.activePost) return;
       const md = editorRef.current?.getMarkdown() ?? ws.activePost.markdown;
@@ -287,10 +283,7 @@ export function App() {
   menuActionsRef.current = {
     openSettings: () => openSettings("providers"),
     revealDataDir: () => void invokeDesktop("reveal_data_dir"),
-    newLongForm: () =>
-      void ws.handleCreatePost("Untitled essay", "long-form", activeProjectId),
-    newShortForm: () =>
-      void ws.handleCreatePost("Untitled post", "short-form", activeProjectId),
+    newPost: () => void ws.handleCreatePost("Untitled", activeProjectId),
     saveSnapshot: () => {
       if (!ws.activePost) return;
       const md = editorRef.current?.getMarkdown() ?? ws.activePost.markdown;
@@ -313,8 +306,7 @@ export function App() {
       const actions = menuActionsRef.current;
       if (action === "open-settings") actions.openSettings();
       else if (action === "reveal-data-dir") actions.revealDataDir();
-      else if (action === "new-long-form") actions.newLongForm();
-      else if (action === "new-short-form") actions.newShortForm();
+      else if (action === "new-post") actions.newPost();
       else if (action === "save-snapshot") actions.saveSnapshot();
       else if (action === "export-markdown") actions.exportMarkdown();
       else if (action === "toggle-left") actions.toggleLeft();
@@ -445,9 +437,9 @@ export function App() {
             onBackToProjects={() => setSidebarMode({ kind: "projects" })}
             onEnterProject={handleEnterProject}
             onSelectPost={(id) => void ws.handleSelectPost(id)}
-            onCreatePost={(title, type, projId) => {
+            onCreatePost={(title, projId) => {
               setSidebarMode({ kind: "project", projectId: projId });
-              void ws.handleCreatePost(title, type, projId);
+              void ws.handleCreatePost(title, projId);
             }}
             onDeletePost={(id) => void ws.handleDeletePost(id)}
             onMovePostToProject={handleMovePost}
@@ -557,11 +549,7 @@ export function App() {
                           variant="primary"
                           size="md"
                           onClick={() =>
-                            void ws.handleCreatePost(
-                              "Untitled",
-                              "long-form",
-                              proj.meta.id,
-                            )
+                            void ws.handleCreatePost("Untitled", proj.meta.id)
                           }
                         >
                           <Plus className="h-3.5 w-3.5" />
@@ -638,33 +626,6 @@ export function App() {
                   )}
                 >
                   <div className="mb-3 flex flex-wrap items-center gap-2 text-[11.5px]">
-                    <SimpleTooltip label="Post Type auto-selects its matching Voice Profile">
-                      <div>
-                        <Select
-                          value={activePost.meta.postType}
-                          onValueChange={(v) =>
-                            ws.handlePostTypeChange(v as PostType)
-                          }
-                        >
-                          <SelectTrigger
-                            variant="subtle"
-                            size="xs"
-                            aria-label="Post type"
-                            icon={<FileText className="h-3 w-3" />}
-                            className="text-[11.5px]"
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="long-form">Long-form</SelectItem>
-                            <SelectItem value="short-form">
-                              Short-form
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </SimpleTooltip>
-
                     <SimpleTooltip label="Move post to another project">
                       <div>
                         <Select
@@ -732,7 +693,6 @@ export function App() {
                     key={activePost.meta.id}
                     ref={editorRef}
                     postId={activePost.meta.id}
-                    postType={activePost.meta.postType}
                     initialMarkdown={activePost.markdown}
                     projectName={activeProject?.meta.name}
                     projectContextPack={activeProject?.contextPack}
