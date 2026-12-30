@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Cpu,
   FlaskConical,
@@ -8,6 +8,13 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { Button } from "./ui/button.tsx";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "./ui/dialog.tsx";
 import type {
   CatalogModelInfo,
   ClearSecretsInput,
@@ -100,22 +107,6 @@ export function SettingsModal({
   const [serverForm, setServerForm] = useState<ServerDraft | null>(null);
   const [importOpen, setImportOpen] = useState(false);
 
-  // Escape closes nested MCP sub-forms before dismissing the modal.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (serverForm) {
-        setServerForm(null);
-      } else if (importOpen) {
-        setImportOpen(false);
-      } else {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, serverForm, importOpen]);
-
   const buildClearSecrets = (): ClearSecretsInput | undefined => {
     const clearSecrets: ClearSecretsInput = {};
     if (clearMcpIds.size > 0) {
@@ -152,14 +143,25 @@ export function SettingsModal({
     }`;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(15,15,15,0.4)] p-6"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+    <Dialog
+      open={true}
+      onOpenChange={(open) => {
+        if (!open) onClose();
       }}
     >
-      <div className="notion-dialog flex h-[min(82vh,700px)] w-full max-w-4xl overflow-hidden rounded-[12px]">
-        <nav className="flex w-52 shrink-0 flex-col border-r border-[rgba(55,53,47,0.09)] bg-[#f8f8f7] p-3">
+      <DialogContent
+        onEscapeKeyDown={(e) => {
+          if (serverForm) {
+            e.preventDefault();
+            setServerForm(null);
+          } else if (importOpen) {
+            e.preventDefault();
+            setImportOpen(false);
+          }
+        }}
+        className="flex h-[min(82vh,700px)] max-w-4xl"
+      >
+        <nav className="flex w-52 shrink-0 flex-col border-r border-border bg-surface-sidebar p-3">
           <div className="mb-3 px-2 text-[12px] font-semibold text-[#37352f]">
             Settings
           </div>
@@ -238,16 +240,20 @@ export function SettingsModal({
 
         <div className="flex min-w-0 flex-1 flex-col bg-white">
           <div className="flex h-12 shrink-0 items-center justify-between border-b border-[rgba(55,53,47,0.08)] px-7">
-            <h2 className="text-[15px] font-semibold text-[#37352f]">
-              {SECTION_TITLES[section]}
-            </h2>
-            <button
-              type="button"
+            <DialogTitle>{SECTION_TITLES[section]}</DialogTitle>
+            <DialogDescription className="sr-only">
+              Configure AI providers, prompts, voice profiles, MCP servers, and
+              telemetry.
+            </DialogDescription>
+            <Button
+              variant="ghost"
+              size="icon"
               onClick={onClose}
-              className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[#9b9a97] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
+              aria-label="Close settings"
+              className="text-ink-muted hover:text-ink"
             >
               <X className="h-4 w-4" />
-            </button>
+            </Button>
           </div>
 
           <div className="flex-1 overflow-y-auto px-7 py-5">
@@ -352,42 +358,34 @@ export function SettingsModal({
           <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[rgba(55,53,47,0.08)] px-7 py-3">
             {section === "providers" && !hasUnsavedNonProviderChanges ? (
               <>
-                <span className="text-[11.5px] text-[#9b9a97]">
+                <span className="text-[11.5px] text-ink-muted">
                   Provider &amp; model changes apply immediately
                 </span>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-[6px] bg-[#2383e2] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#1b6ec2]"
-                >
+                <Button variant="primary" size="md" onClick={onClose}>
                   Done
-                </button>
+                </Button>
               </>
             ) : (
               <>
                 <span />
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
-                  >
+                  <Button variant="ghost" size="md" onClick={onClose}>
                     Cancel
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="md"
                     disabled={saving}
                     onClick={() => void handleSave()}
-                    className="rounded-[6px] bg-[#2383e2] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#1b6ec2] disabled:opacity-50"
                   >
                     {saving ? "Saving…" : "Save Changes"}
-                  </button>
+                  </Button>
                 </div>
               </>
             )}
           </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

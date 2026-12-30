@@ -5,6 +5,22 @@ import type {
   McpTransportKind,
   SecretStatus,
 } from "../../../../shared/types.ts";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../ui/alert-dialog.tsx";
+import { Badge } from "../ui/badge.tsx";
+import { Button } from "../ui/button.tsx";
+import { Checkbox } from "../ui/checkbox.tsx";
+import { Input, Textarea } from "../ui/input.tsx";
+import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
+import { SimpleTooltip } from "../ui/tooltip.tsx";
 
 function slugifyId(name: string): string {
   return (
@@ -115,6 +131,9 @@ export function McpServersSection({
 }: McpServersSectionProps) {
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<McpServerConfig | null>(
+    null,
+  );
 
   const commitServerForm = () => {
     if (!serverForm) return;
@@ -259,42 +278,42 @@ export function McpServersSection({
   return (
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-4">
-        <p className="text-[13px] text-[#6f6e69]">
+        <p className="text-[13px] text-ink-secondary">
           Connect any Streamable HTTP or local stdio MCP server for Context
           Packs and Editorial Chat tools. Tools not marked read-only require
           approval in chat.
         </p>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => {
               onChangeImportOpen(!importOpen);
               onChangeServerForm(null);
             }}
-            className="flex items-center gap-1 rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#37352f] hover:bg-[#f7f6f3]"
           >
             <Upload className="h-3.5 w-3.5" />
             Import JSON
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             onClick={() => {
               onChangeServerForm(emptyServerDraft());
               onChangeImportOpen(false);
             }}
-            className="flex items-center gap-1 rounded-[6px] bg-[#2383e2] px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#1b6ec2]"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Server
-          </button>
+          </Button>
         </div>
       </div>
 
       {mcpServers.length === 0 && !serverForm && !importOpen && (
-        <div className="rounded-[8px] border border-dashed border-[rgba(55,53,47,0.16)] px-4 py-6 text-center text-[13px] text-[#6f6e69]">
+        <div className="rounded-[8px] border border-dashed border-border-strong px-4 py-6 text-center text-[13px] text-ink-secondary">
           No MCP servers configured yet. Click <strong>Add Server</strong> or
           import any standard{" "}
-          <code className="rounded bg-[#f7f6f3] px-1.5 py-0.5 font-mono text-[11px] text-[#eb5757]">
+          <code className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] text-[#eb5757]">
             mcpServers
           </code>{" "}
           JSON block.
@@ -312,14 +331,14 @@ export function McpServersSection({
                 className="flex items-center justify-between gap-3 px-3.5 py-2.5"
               >
                 <div className="flex min-w-0 flex-1 items-center gap-3">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={server.enabled}
-                    onChange={(e) =>
+                    aria-label={`Enable ${server.name}`}
+                    onCheckedChange={(checked) =>
                       onChangeServers(
                         mcpServers.map((s) =>
                           s.id === server.id
-                            ? { ...s, enabled: e.target.checked }
+                            ? { ...s, enabled: Boolean(checked) }
                             : s,
                         ),
                       )
@@ -327,19 +346,23 @@ export function McpServersSection({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-medium text-[#37352f]">
+                      <span className="truncate text-[13px] font-medium text-ink">
                         {server.name}
                       </span>
-                      <span className="rounded bg-[#f7f6f3] px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-[#6f6e69]">
+                      <Badge
+                        tone="neutral"
+                        shape="tag"
+                        className="font-mono text-[9.5px] uppercase"
+                      >
                         {server.transport}
-                      </span>
+                      </Badge>
                       {hasToken && (
-                        <span className="rounded bg-[#edf3ec] px-1.5 py-0.5 text-[9.5px] font-medium text-[#2f6b4a]">
+                        <Badge tone="success" shape="tag" className="text-[9.5px]">
                           token saved
-                        </span>
+                        </Badge>
                       )}
                     </div>
-                    <div className="truncate font-mono text-[11px] text-[#9b9a97]">
+                    <div className="truncate font-mono text-[11px] text-ink-muted">
                       {server.transport === "http"
                         ? server.url
                         : [server.command, ...(server.args ?? [])].join(" ")}
@@ -347,27 +370,30 @@ export function McpServersSection({
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onChangeServerForm(toServerDraft(server));
-                      onChangeImportOpen(false);
-                    }}
-                    title="Edit"
-                    className="rounded-[5px] p-1.5 text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeServers(mcpServers.filter((s) => s.id !== server.id))
-                    }
-                    title="Remove"
-                    className="rounded-[5px] p-1.5 text-[#9b9a97] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#d44c47]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <SimpleTooltip label="Edit server">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Edit ${server.name}`}
+                      onClick={() => {
+                        onChangeServerForm(toServerDraft(server));
+                        onChangeImportOpen(false);
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                  </SimpleTooltip>
+                  <SimpleTooltip label="Remove server">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Remove ${server.name}`}
+                      onClick={() => setPendingRemove(server)}
+                      className="text-ink-muted hover:text-danger-solid"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </SimpleTooltip>
                 </div>
               </div>
             );
@@ -376,103 +402,99 @@ export function McpServersSection({
       )}
 
       {importOpen && (
-        <div className="space-y-2.5 rounded-[8px] border border-[rgba(55,53,47,0.14)] bg-[#f8f8f7] p-3.5">
-          <div className="text-[12px] font-medium text-[#37352f]">
+        <div className="space-y-2.5 rounded-[8px] border border-[rgba(55,53,47,0.14)] bg-surface-sidebar p-3.5">
+          <div className="text-[12px] font-medium text-ink">
             Paste standard{" "}
             <code className="rounded bg-white px-1 font-mono text-[11px] text-[#eb5757]">
               {'{"mcpServers": { ... }}'}
             </code>{" "}
             JSON
           </div>
-          <textarea
+          <Textarea
+            variant="default"
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
             rows={6}
             placeholder={
               '{\n  "mcpServers": {\n    "my-server": {\n      "url": "http://127.0.0.1:41414/mcp",\n      "headers": { "Authorization": "Bearer ..." }\n    }\n  }\n}'
             }
-            className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white p-2.5 font-mono text-[11.5px] text-[#37352f] outline-none focus:border-[#2383e2]"
+            className="font-mono text-[11.5px]"
           />
           {importError && (
-            <p className="text-[11.5px] text-[#d44c47]">{importError}</p>
+            <p className="text-[11.5px] text-danger-solid">{importError}</p>
           )}
           <div className="flex justify-end gap-1.5">
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => onChangeImportOpen(false)}
-              className="rounded-[6px] px-2.5 py-1 text-[12px] text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)]"
             >
               Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleImportJson}
-              className="rounded-[6px] bg-[#2383e2] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#1b6ec2]"
-            >
+            </Button>
+            <Button variant="primary" size="sm" onClick={handleImportJson}>
               Import
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
       {serverForm && (
-        <div className="space-y-3 rounded-[8px] border border-[rgba(55,53,47,0.14)] bg-[#f8f8f7] p-4">
+        <div className="space-y-3 rounded-[8px] border border-[rgba(55,53,47,0.14)] bg-surface-sidebar p-4">
           <div className="flex items-center justify-between">
-            <span className="text-[13px] font-semibold text-[#37352f]">
+            <span className="text-[13px] font-semibold text-ink">
               {serverForm.isNew ? "Add MCP Server" : `Edit ${serverForm.name}`}
             </span>
-            <div className="inline-flex rounded-[6px] bg-[rgba(55,53,47,0.08)] p-0.5">
-              {(["http", "stdio"] as const).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() =>
-                    onChangeServerForm({ ...serverForm, transport: t })
-                  }
-                  className={`rounded-[4px] px-2.5 py-0.5 text-[10.5px] font-medium uppercase ${
-                    serverForm.transport === t
-                      ? "bg-white text-[#37352f] shadow-[0_1px_2px_rgba(15,15,15,0.08)]"
-                      : "text-[#6f6e69]"
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
+            <Tabs
+              value={serverForm.transport}
+              onValueChange={(v) =>
+                onChangeServerForm({
+                  ...serverForm,
+                  transport: v as McpTransportKind,
+                })
+              }
+            >
+              <TabsList className="bg-active">
+                <TabsTrigger value="http" className="py-0.5 text-[10.5px] uppercase">
+                  http
+                </TabsTrigger>
+                <TabsTrigger value="stdio" className="py-0.5 text-[10.5px] uppercase">
+                  stdio
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
           </div>
 
           <label className="block space-y-1">
-            <span className="text-[11.5px] font-medium text-[#6f6e69]">Name</span>
-            <input
-              type="text"
+            <span className="text-[11.5px] font-medium text-ink-secondary">
+              Name
+            </span>
+            <Input
               value={serverForm.name}
               onChange={(e) =>
                 onChangeServerForm({ ...serverForm, name: e.target.value })
               }
               placeholder="My Research Server"
-              className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[#2383e2]"
             />
           </label>
 
           {serverForm.transport === "http" ? (
             <div className="space-y-2.5">
               <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium text-[#6f6e69]">
+                <span className="text-[11.5px] font-medium text-ink-secondary">
                   Streamable HTTP URL
                 </span>
-                <input
-                  type="text"
+                <Input
                   value={serverForm.url}
                   onChange={(e) =>
                     onChangeServerForm({ ...serverForm, url: e.target.value })
                   }
                   placeholder="http://127.0.0.1:41414/mcp"
-                  className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white px-2.5 py-1.5 font-mono text-[12px] outline-none focus:border-[#2383e2]"
+                  className="font-mono text-[12px]"
                 />
               </label>
               <label className="block space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11.5px] font-medium text-[#6f6e69]">
+                  <span className="text-[11.5px] font-medium text-ink-secondary">
                     Bearer Token (optional, Keychain)
                   </span>
                   {!serverForm.isNew &&
@@ -481,13 +503,13 @@ export function McpServersSection({
                       <button
                         type="button"
                         onClick={() => onMarkClearMcpId(serverForm.id)}
-                        className="text-[10.5px] font-medium text-[#d44c47] hover:underline"
+                        className="text-[10.5px] font-medium text-danger-solid hover:underline"
                       >
                         Clear saved
                       </button>
                     )}
                 </div>
-                <input
+                <Input
                   type="password"
                   value={serverForm.bearerToken}
                   onChange={(e) =>
@@ -503,14 +525,15 @@ export function McpServersSection({
                       ? "Saved in Keychain — enter to replace"
                       : "Optional Bearer token"
                   }
-                  className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white px-2.5 py-1.5 font-mono text-[12px] outline-none focus:border-[#2383e2]"
+                  className="font-mono text-[12px]"
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium text-[#6f6e69]">
+                <span className="text-[11.5px] font-medium text-ink-secondary">
                   Extra Headers (one `Key: Value` per line)
                 </span>
-                <textarea
+                <Textarea
+                  variant="default"
                   value={serverForm.headersText}
                   onChange={(e) =>
                     onChangeServerForm({
@@ -519,18 +542,17 @@ export function McpServersSection({
                     })
                   }
                   rows={2}
-                  className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white p-2 font-mono text-[11.5px] outline-none focus:border-[#2383e2]"
+                  className="font-mono text-[11.5px]"
                 />
               </label>
             </div>
           ) : (
             <div className="space-y-2.5">
               <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium text-[#6f6e69]">
+                <span className="text-[11.5px] font-medium text-ink-secondary">
                   Command
                 </span>
-                <input
-                  type="text"
+                <Input
                   value={serverForm.command}
                   onChange={(e) =>
                     onChangeServerForm({
@@ -539,14 +561,15 @@ export function McpServersSection({
                     })
                   }
                   placeholder="npx"
-                  className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white px-2.5 py-1.5 font-mono text-[12px] outline-none focus:border-[#2383e2]"
+                  className="font-mono text-[12px]"
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium text-[#6f6e69]">
+                <span className="text-[11.5px] font-medium text-ink-secondary">
                   Args (one per line)
                 </span>
-                <textarea
+                <Textarea
+                  variant="default"
                   value={serverForm.argsText}
                   onChange={(e) =>
                     onChangeServerForm({
@@ -555,14 +578,15 @@ export function McpServersSection({
                     })
                   }
                   rows={2}
-                  className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white p-2 font-mono text-[11.5px] outline-none focus:border-[#2383e2]"
+                  className="font-mono text-[11.5px]"
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium text-[#6f6e69]">
+                <span className="text-[11.5px] font-medium text-ink-secondary">
                   Env (one `KEY=VALUE` per line)
                 </span>
-                <textarea
+                <Textarea
+                  variant="default"
                   value={serverForm.envText}
                   onChange={(e) =>
                     onChangeServerForm({
@@ -571,44 +595,78 @@ export function McpServersSection({
                     })
                   }
                   rows={2}
-                  className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white p-2 font-mono text-[11.5px] outline-none focus:border-[#2383e2]"
+                  className="font-mono text-[11.5px]"
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium text-[#6f6e69]">
+                <span className="text-[11.5px] font-medium text-ink-secondary">
                   Working Directory (optional)
                 </span>
-                <input
-                  type="text"
+                <Input
                   value={serverForm.cwd}
                   onChange={(e) =>
                     onChangeServerForm({ ...serverForm, cwd: e.target.value })
                   }
-                  className="w-full rounded-[6px] border border-[rgba(55,53,47,0.14)] bg-white px-2.5 py-1.5 font-mono text-[12px] outline-none focus:border-[#2383e2]"
+                  className="font-mono text-[12px]"
                 />
               </label>
             </div>
           )}
 
           <div className="flex justify-end gap-1.5 pt-1">
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => onChangeServerForm(null)}
-              className="rounded-[6px] px-2.5 py-1 text-[12px] text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)]"
             >
               Cancel
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
               disabled={!serverForm.name.trim()}
               onClick={commitServerForm}
-              className="rounded-[6px] bg-[#2383e2] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#1b6ec2] disabled:opacity-40"
             >
               {serverForm.isNew ? "Add" : "Update"}
-            </button>
+            </Button>
           </div>
         </div>
       )}
+
+      <AlertDialog
+        open={pendingRemove !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemove(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Remove MCP server “{pendingRemove?.name ?? ""}”?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This server will be removed when you save changes. Existing pinned
+              snippets stay in your Context Packs.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="danger"
+              onClick={() => {
+                if (pendingRemove) {
+                  onChangeServers(
+                    mcpServers.filter((s) => s.id !== pendingRemove.id),
+                  );
+                }
+                setPendingRemove(null);
+              }}
+            >
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
