@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDesktop, DESKTOP_OUT } from "./build-desktop.ts";
+import { ensureMacDevAppBundle } from "./dev-app-bundle.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const hot = process.argv.includes("--hot");
@@ -86,7 +87,7 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 }
 
 if (checkOnly) {
-  const electron = electronBinary();
+  const electron = ensureMacDevAppBundle(root, electronBinary());
   const vite = await viteStatus(devUrl);
   const daemonUp = await answering(daemonHealth);
   console.log(`bun: ${Bun.version} at ${process.execPath}`);
@@ -170,7 +171,11 @@ if (!hot) {
 }
 
 await desktopBuild;
-const shell = run(electron, [join(root, DESKTOP_OUT, "main.cjs")], env);
+const shell = run(
+  ensureMacDevAppBundle(root, electron),
+  [join(root, DESKTOP_OUT, "main.cjs")],
+  env,
+);
 shell.on("exit", (code) => {
   stopAll();
   process.exit(code ?? 0);

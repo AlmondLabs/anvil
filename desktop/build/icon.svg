@@ -1,19 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="#1c1917" />
-  <rect x="96" y="96" width="832" height="832" rx="172" fill="#faf9f6" />
-  <!-- Minimalist blacksmith's anvil silhouette -->
-  <path
-    d="M362 362 H772 C788 362 798 374 794 390 L784 432 C780 448 766 458 750 458 H668 C640 458 622 478 622 508 C622 558 652 598 708 626 C720 632 728 644 728 658 V684 C728 698 716 710 702 710 H322 C308 710 296 698 296 684 V658 C296 644 304 632 316 626 C372 598 402 558 402 508 C402 478 386 458 358 458 H326 C272 458 228 432 214 402 C209 392 216 380 227 378 L362 362 Z"
-    fill="#1c1917"
-  />
-  <!-- Subtle working-face highlight & hardy-hole mark -->
-  <rect x="380" y="390" width="290" height="22" rx="11" fill="#faf9f6" opacity="0.16" />
-  <rect x="698" y="388" width="38" height="28" rx="7" fill="#faf9f6" />
-  <!-- Subtle arch recess along the base for balanced weight -->
-  <path
-    d="M446 710 C458 666 566 666 578 710 Z"
-    fill="#faf9f6"
-  />
-  <!-- Warm stone studio rule -->
-  <rect x="296" y="758" width="432" height="28" rx="14" fill="#d6d3cb" />
+  <g transform="translate(512 512) scale(0.92) translate(-512 -512)">
+    <rect x="64" y="64" width="896" height="896" rx="200" fill="#1c1917" />
+    <rect x="96" y="96" width="832" height="832" rx="172" fill="#faf9f6" />
+    <!-- Minimalist blacksmith's anvil silhouette -->
+    <path
+      d="M362 362 H772 C788 362 798 374 794 390 L784 432 C780 448 766 458 750 458 H668 C640 458 622 478 622 508 C622 558 652 598 708 626 C720 632 728 644 728 658 V684 C728 698 716 710 702 710 H322 C308 710 296 698 296 684 V658 C296 644 304 632 316 626 C372 598 402 558 402 508 C402 478 386 458 358 458 H326 C272 458 228 432 214 402 C209 392 216 380 227 378 L362 362 Z"
+      fill="#1c1917"
+    />
+    <!-- Subtle working-face highlight & hardy-hole mark -->
+    <rect x="380" y="390" width="290" height="22" rx="11" fill="#faf9f6" opacity="0.16" />
+    <rect x="698" y="388" width="38" height="28" rx="7" fill="#faf9f6" />
+    <!-- Subtle arch recess along the base for balanced weight -->
+    <path
+      d="M446 710 C458 666 566 666 578 710 Z"
+      fill="#faf9f6"
+    />
+    <!-- Warm stone studio rule -->
+    <rect x="296" y="758" width="432" height="28" rx="14" fill="#d6d3cb" />
+  </g>
 </svg>

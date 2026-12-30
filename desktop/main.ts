@@ -34,6 +34,7 @@ import {
 } from "./windows.ts";
 
 const log = (line: string) => console.error(`anvil: ${line}`);
+app.setName("Anvil");
 const runtimeDir = app.getAppPath();
 const checkout = process.env.ANVIL_CHECKOUT_DIR || join(runtimeDir, "..", "..");
 const devUrl = process.env.ANVIL_DEV_URL || null;
