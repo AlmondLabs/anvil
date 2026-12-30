@@ -437,6 +437,7 @@ export function App() {
             posts={ws.posts}
             sidebarMode={sidebarMode}
             activeView={ws.activeView}
+            activeProjectId={activeProjectId}
             headings={headings}
             hasProviderKey={hasProviderKey}
             macDesktop={macDesktop}
