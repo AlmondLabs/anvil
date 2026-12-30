@@ -1,4 +1,6 @@
 import type { PostType, VoiceProfile } from "../../../../shared/types.ts";
+import { Input, Textarea } from "../ui/input.tsx";
+import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 
 interface PromptsSectionProps {
   coreTabPrompt: string;
@@ -11,15 +13,15 @@ export function PromptsSection({
 }: PromptsSectionProps) {
   return (
     <div className="space-y-3">
-      <p className="text-[13px] text-[#6f6e69]">
+      <p className="text-[13px] text-ink-secondary">
         Core mechanics prompt sent in the cache-stable system prefix for every
         Tab completion. Changes apply immediately on save.
       </p>
-      <textarea
+      <Textarea
         value={coreTabPrompt}
         onChange={(e) => onChangePrompt(e.target.value)}
         rows={14}
-        className="w-full rounded-[8px] border border-[rgba(55,53,47,0.14)] bg-[#f8f8f7] p-3 font-mono text-[12px] leading-relaxed text-[#37352f] outline-none focus:border-[#2383e2] focus:bg-white"
+        className="rounded-[8px] p-3 font-mono text-[12px]"
       />
     </div>
   );
@@ -47,57 +49,50 @@ export function VoiceSection({
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[13px] text-[#6f6e69]">
+        <p className="text-[13px] text-ink-secondary">
           Auto-selected by each draft’s Post Type.
         </p>
-        <div className="inline-flex rounded-[7px] bg-[#f7f6f3] p-0.5">
-          {(["long-form", "short-form"] as const).map((type) => (
-            <button
-              key={type}
-              type="button"
-              onClick={() => onSelectVoiceTab(type)}
-              className={`rounded-[5px] px-3 py-1 text-[12px] font-medium transition-colors ${
-                voiceTab === type
-                  ? "bg-white text-[#37352f] shadow-[0_1px_2px_rgba(15,15,15,0.08)]"
-                  : "text-[#6f6e69] hover:text-[#37352f]"
-              }`}
-            >
-              {type === "long-form" ? "Long-form" : "Short-form"}
-            </button>
-          ))}
-        </div>
+        <Tabs
+          value={voiceTab}
+          onValueChange={(v) => onSelectVoiceTab(v as PostType)}
+        >
+          <TabsList>
+            <TabsTrigger value="long-form">Long-form</TabsTrigger>
+            <TabsTrigger value="short-form">Short-form</TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
       <label className="block space-y-1.5">
-        <span className="text-[12px] font-medium text-[#37352f]">
+        <span className="text-[12px] font-medium text-ink">
           Style &amp; Anti-Slop Rules
         </span>
-        <textarea
+        <Textarea
           value={profile.styleRules}
           onChange={(e) => onUpdateProfile({ styleRules: e.target.value })}
           rows={6}
-          className="w-full rounded-[8px] border border-[rgba(55,53,47,0.14)] bg-[#f8f8f7] p-3 font-mono text-[12px] leading-relaxed text-[#37352f] outline-none focus:border-[#2383e2] focus:bg-white"
+          className="rounded-[8px] p-3 font-mono text-[12px]"
         />
       </label>
 
       <label className="block space-y-1.5">
-        <span className="text-[12px] font-medium text-[#37352f]">
+        <span className="text-[12px] font-medium text-ink">
           Sample Excerpts (your real writing)
         </span>
-        <textarea
+        <Textarea
           value={profile.excerpts}
           onChange={(e) => onUpdateProfile({ excerpts: e.target.value })}
           rows={5}
           placeholder="Paste 1–3 short paragraphs of your own writing to anchor voice…"
-          className="w-full rounded-[8px] border border-[rgba(55,53,47,0.14)] bg-[#f8f8f7] p-3 font-mono text-[12px] leading-relaxed text-[#37352f] outline-none focus:border-[#2383e2] focus:bg-white"
+          className="rounded-[8px] p-3 font-mono text-[12px]"
         />
       </label>
 
       <label className="flex items-center gap-3">
-        <span className="text-[12px] font-medium text-[#37352f]">
+        <span className="text-[12px] font-medium text-ink">
           Max completion words
         </span>
-        <input
+        <Input
           type="number"
           min={4}
           max={60}
@@ -110,7 +105,7 @@ export function VoiceSection({
               ),
             })
           }
-          className="w-20 rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1 text-[13px] tabular-nums text-[#37352f] outline-none focus:border-[#2383e2]"
+          className="w-20 tabular-nums"
         />
       </label>
     </div>

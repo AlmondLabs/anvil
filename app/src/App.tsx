@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, FileText, Folder, Layers } from "lucide-react";
+import { FileText, Folder, Layers } from "lucide-react";
 import { ContextPanel } from "./components/ContextPanel.tsx";
 import { LeftBinder } from "./components/LeftBinder.tsx";
 import { ResearchCanvas } from "./components/ResearchCanvas.tsx";
@@ -9,6 +9,16 @@ import {
   type SettingsSection,
 } from "./components/SettingsModal.tsx";
 import { TopBar } from "./components/TopBar.tsx";
+import { Button } from "./components/ui/button.tsx";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./components/ui/select.tsx";
+import { Toaster } from "./components/ui/sonner.tsx";
+import { SimpleTooltip, TooltipProvider } from "./components/ui/tooltip.tsx";
 import {
   RichEditor,
   type PageFontMode,
@@ -296,16 +306,16 @@ export function App() {
   if (ws.error || !ws.activePost) {
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-3 bg-white p-6 text-center">
-        <p className="text-[13.5px] font-medium text-[#37352f]">
+        <p className="text-[13.5px] font-medium text-ink">
           {ws.error ?? "No post loaded."}
         </p>
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="md"
           onClick={() => void ws.loadWorkspace()}
-          className="rounded-[6px] bg-[#2383e2] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#1b6ec2]"
         >
           Retry
-        </button>
+        </Button>
       </div>
     );
   }
@@ -355,7 +365,8 @@ export function App() {
     (ws.projectStaleStatus?.staleIds.length ?? 0);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-white text-[#37352f]">
+    <TooltipProvider delayDuration={350} skipDelayDuration={150}>
+      <div className="flex h-screen overflow-hidden bg-white text-ink">
       {leftOpen && (
         <LeftBinder
           projects={ws.projects}
@@ -428,15 +439,16 @@ export function App() {
         />
 
         {daemonStatus?.state === "error" && (
-          <div className="flex items-center justify-between gap-3 border-b border-[rgba(212,76,71,0.2)] bg-[#fdebeb] px-4 py-1.5 text-[12px] text-[#c2413c]">
+          <div className="flex items-center justify-between gap-3 border-b border-[rgba(212,76,71,0.2)] bg-danger-bg px-4 py-1.5 text-[12px] text-danger">
             <span className="truncate">{daemonStatus.error}</span>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
               onClick={() => void invokeDesktop("retry_daemon")}
-              className="shrink-0 rounded-[5px] border border-[rgba(212,76,71,0.35)] bg-white px-2 py-0.5 text-[11px] font-medium text-[#c2413c] hover:bg-[#fff5f5]"
+              className="border-[rgba(212,76,71,0.35)] text-danger hover:bg-[#fff5f5]"
             >
               Retry
-            </button>
+            </Button>
           </div>
         )}
 
@@ -525,76 +537,92 @@ export function App() {
                 }`}
               >
                 <div className="mb-3 flex flex-wrap items-center gap-2 text-[11.5px]">
-                  <label
-                    title="Post Type auto-selects its matching Voice Profile"
-                    className="relative inline-flex cursor-pointer items-center rounded-[5px] bg-[#f7f6f3] text-[#6f6e69] transition-colors hover:bg-[rgba(55,53,47,0.08)] hover:text-[#37352f]"
-                  >
-                    <FileText className="pointer-events-none ml-2 h-3 w-3 shrink-0 text-[#9b9a97]" />
-                    <select
-                      value={activePost.meta.postType}
-                      onChange={(e) =>
-                        ws.handlePostTypeChange(e.target.value as PostType)
-                      }
-                      className="cursor-pointer appearance-none bg-transparent py-0.5 pl-1.5 pr-6 text-[11.5px] font-medium outline-none"
-                    >
-                      <option value="long-form">Long-form</option>
-                      <option value="short-form">Short-form</option>
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-1.5 h-3 w-3 text-[#9b9a97]" />
-                  </label>
+                  <SimpleTooltip label="Post Type auto-selects its matching Voice Profile">
+                    <div>
+                      <Select
+                        value={activePost.meta.postType}
+                        onValueChange={(v) =>
+                          ws.handlePostTypeChange(v as PostType)
+                        }
+                      >
+                        <SelectTrigger
+                          variant="subtle"
+                          size="xs"
+                          aria-label="Post type"
+                          icon={<FileText className="h-3 w-3" />}
+                          className="text-[11.5px]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="long-form">Long-form</SelectItem>
+                          <SelectItem value="short-form">Short-form</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </SimpleTooltip>
 
-                  <label
-                    title="Assign draft to a Project to inherit its research & Context Pack"
-                    className="relative inline-flex cursor-pointer items-center rounded-[5px] bg-[#f7f6f3] text-[#6f6e69] transition-colors hover:bg-[rgba(55,53,47,0.08)] hover:text-[#37352f]"
-                  >
-                    <Folder className="pointer-events-none ml-2 h-3 w-3 shrink-0 text-[#9b9a97]" />
-                    <select
-                      value={activePost.meta.projectId ?? ""}
-                      onChange={(e) =>
-                        void ws.handleMovePostToProject(e.target.value)
-                      }
-                      className="cursor-pointer appearance-none bg-transparent py-0.5 pl-1.5 pr-6 text-[11.5px] font-medium outline-none"
-                    >
-                      <option value="">No project</option>
-                      {ws.projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-1.5 h-3 w-3 text-[#9b9a97]" />
-                  </label>
+                  <SimpleTooltip label="Assign draft to a Project to inherit its research & Context Pack">
+                    <div>
+                      <Select
+                        value={activePost.meta.projectId ?? "__none__"}
+                        onValueChange={(v) =>
+                          void ws.handleMovePostToProject(v === "__none__" ? "" : v)
+                        }
+                      >
+                        <SelectTrigger
+                          variant="subtle"
+                          size="xs"
+                          aria-label="Project"
+                          icon={<Folder className="h-3 w-3" />}
+                          className="text-[11.5px]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">No project</SelectItem>
+                          {ws.projects.map((p) => (
+                            <SelectItem key={p.id} value={p.id}>
+                              {p.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </SimpleTooltip>
 
                   {activeProject && activeProject.contextPack.trim().length > 0 && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ai"
+                      size="xs"
                       onClick={() =>
                         void ws.handleSelectProjectContext(activeProject.meta.id)
                       }
-                      className="inline-flex items-center gap-1 rounded-[5px] bg-[rgba(110,86,207,0.08)] px-2 py-0.5 text-[11px] font-medium text-[#6e56cf] hover:bg-[rgba(110,86,207,0.14)]"
+                      className="text-[11px]"
                     >
                       <Layers className="h-3 w-3" />
                       Project context active
-                    </button>
+                    </Button>
                   )}
 
                   {activePost.meta.pinnedSources.length > 0 && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="subtle"
+                      size="xs"
                       onClick={() => {
                         setContextPreferredScope("draft");
                         setRightPanel("context");
                       }}
-                      className="inline-flex items-center gap-1 rounded-[5px] bg-[#f7f6f3] px-2 py-0.5 text-[11.5px] text-[#6f6e69] hover:bg-[rgba(55,53,47,0.08)] hover:text-[#37352f]"
+                      className="text-[11.5px] font-normal"
                     >
                       {activePost.meta.pinnedSources.length} pinned
                       {staleCount > 0 && (
                         <span
-                          title={`${staleCount} source(s) changed`}
-                          className="h-1.5 w-1.5 rounded-full bg-[#cb912f]"
+                          aria-label={`${staleCount} source(s) changed`}
+                          className="h-1.5 w-1.5 rounded-full bg-warning-dot"
                         />
                       )}
-                    </button>
+                    </Button>
                   )}
                 </div>
 
@@ -768,20 +796,8 @@ export function App() {
         />
       )}
 
-      {ws.toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`notion-popover pointer-events-none fixed bottom-5 right-5 z-50 flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12px] font-medium ${
-            ws.toast.isError ? "text-[#c2413c]" : "text-[#37352f]"
-          }`}
-        >
-          {!ws.toast.isError && (
-            <Check className="h-3.5 w-3.5 text-[#448361]" />
-          )}
-          <span>{ws.toast.message}</span>
-        </div>
-      )}
+      <Toaster />
     </div>
+    </TooltipProvider>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Brain,
   Check,
@@ -7,7 +7,6 @@ import {
   HardDrive,
   Image as ImageIcon,
   Loader2,
-  Search,
   Sparkles,
 } from "lucide-react";
 import type {
@@ -17,49 +16,52 @@ import type {
   ModelSlot,
   ReasoningEffort,
 } from "../../../shared/types.ts";
+import { cn } from "../lib/utils.ts";
+import { Badge } from "./ui/badge.tsx";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "./ui/command.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 
 function renderLocalBadge(status?: LocalModelStatus) {
   if (!status) return null;
   if (status === "available") {
     return (
-      <span
-        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#edf3ec] px-1.5 py-0.5 text-[10px] font-medium text-[#2f6b4a]"
-        title="Downloaded locally on this device"
-      >
+      <Badge tone="success" title="Downloaded locally on this device">
         <HardDrive className="h-2.5 w-2.5" />
         Local
-      </span>
+      </Badge>
     );
   }
   if (status === "downloading") {
     return (
-      <span
-        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f1fb] px-1.5 py-0.5 text-[10px] font-medium text-[#1b6ec2]"
-        title="Currently downloading"
-      >
+      <Badge tone="accent" title="Currently downloading">
         <Loader2 className="h-2.5 w-2.5 animate-spin" />
         Downloading
-      </span>
+      </Badge>
     );
   }
   if (status === "partial") {
     return (
-      <span
-        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#fbf3db] px-1.5 py-0.5 text-[10px] font-medium text-[#8f6216]"
-        title="Partially downloaded; resumes on use"
-      >
+      <Badge tone="warning" title="Partially downloaded; resumes on use">
         Partial
-      </span>
+      </Badge>
     );
   }
   return (
-    <span
-      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#f4f3f0] px-1.5 py-0.5 text-[10px] font-medium text-[#6f6e69]"
+    <Badge
+      tone="neutral"
+      className="bg-[#f4f3f0]"
       title="Not downloaded yet; downloads on first use"
     >
       <Download className="h-2.5 w-2.5" />
       Download
-    </span>
+    </Badge>
   );
 }
 
@@ -110,8 +112,6 @@ export function ModelPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [showAllProviders, setShowAllProviders] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const searchRef = useRef<HTMLInputElement | null>(null);
 
   const connectedSet = useMemo(() => {
     const set = new Set<string>();
@@ -137,31 +137,6 @@ export function ModelPicker({
     connectedSet.has(value.provider) ||
     connectedSet.has(normalizedCurrentProvider);
 
-  useEffect(() => {
-    if (!open) return;
-    setTimeout(() => searchRef.current?.focus(), 20);
-    const onMouseDown = (e: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = models.filter((m) => {
@@ -178,7 +153,12 @@ export function ModelPicker({
 
     const groups = new Map<
       string,
-      { providerId: string; providerName: string; connected: boolean; models: CatalogModelInfo[] }
+      {
+        providerId: string;
+        providerName: string;
+        connected: boolean;
+        models: CatalogModelInfo[];
+      }
     >();
     for (const m of filtered) {
       let g = groups.get(m.provider);
@@ -213,62 +193,79 @@ export function ModelPicker({
 
   const trimmedQuery = query.trim();
 
-  return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className={
-          compact
-            ? "anvil-no-drag flex h-6 max-w-[190px] items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-[#6f6e69] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
-            : "flex w-full items-center justify-between gap-2 rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 text-left text-[12.5px] text-[#37352f] transition-colors hover:border-[rgba(55,53,47,0.28)]"
-        }
-        title={`${shortProvider} · ${value.model}`}
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          {!compact && (
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                currentProviderConnected ? "bg-[#448361]" : "bg-[#cb912f]"
-              }`}
-            />
-          )}
-          <span className="truncate font-medium">{displayName}</span>
-          {compact && hasMultipleEfforts && activeEffort !== "off" && (
-            <span className="shrink-0 rounded bg-[#f4f3f0] px-1 text-[9.5px] text-[#6f6e69]">
-              {effortLabel(activeEffort)}
-            </span>
-          )}
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5">
-          {!compact && renderLocalBadge(currentModel?.localStatus)}
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
-        </span>
-      </button>
+  const selectModel = (m: CatalogModelInfo) => {
+    const nextEffort =
+      value.thinkingLevel &&
+      m.supportedThinkingLevels.includes(value.thinkingLevel)
+        ? value.thinkingLevel
+        : showEffort && m.reasoning
+          ? m.supportedThinkingLevels.includes("medium")
+            ? "medium"
+            : m.supportedThinkingLevels[0]
+          : "off";
+    onChange({
+      provider: m.provider,
+      model: m.id,
+      thinkingLevel: nextEffort,
+    });
+    setOpen(false);
+  };
 
-      {open && (
-        <div
-          className={`notion-popover absolute z-50 mt-1.5 flex flex-col overflow-hidden rounded-[10px] ${
+  return (
+    <Popover modal={false} open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent/30",
             compact
-              ? `w-[320px] max-w-[90vw] ${align === "right" ? "right-0" : "left-0"}`
-              : "inset-x-0 w-full"
-          }`}
+              ? "anvil-no-drag flex h-6 max-w-[190px] items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-ink-secondary hover:bg-hover hover:text-ink"
+              : "flex w-full items-center justify-between gap-2 rounded-[6px] border border-border-strong bg-white px-2.5 py-1.5 text-left text-[12.5px] text-ink hover:border-[rgba(55,53,47,0.28)]",
+          )}
+          title={`${shortProvider} · ${value.model}`}
         >
-          <div className="flex items-center gap-1.5 border-b border-[rgba(55,53,47,0.08)] px-2.5 py-2">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
-            <input
-              ref={searchRef}
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search models or type custom ID…"
-              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[#37352f] placeholder:text-[#9b9a97] outline-none"
-            />
-          </div>
+          <span className="flex min-w-0 items-center gap-1.5">
+            {!compact && (
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  currentProviderConnected ? "bg-success-dot" : "bg-warning-dot",
+                )}
+              />
+            )}
+            <span className="truncate font-medium">{displayName}</span>
+            {compact && hasMultipleEfforts && activeEffort !== "off" && (
+              <span className="shrink-0 rounded bg-[#f4f3f0] px-1 text-[9.5px] text-ink-secondary">
+                {effortLabel(activeEffort)}
+              </span>
+            )}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {!compact && renderLocalBadge(currentModel?.localStatus)}
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+          </span>
+        </button>
+      </PopoverTrigger>
+
+      <PopoverContent
+        align={align === "right" ? "end" : "start"}
+        className={cn(
+          "overflow-hidden p-0",
+          compact
+            ? "w-[320px] max-w-[90vw]"
+            : "w-[var(--radix-popover-trigger-width)]",
+        )}
+      >
+        <Command shouldFilter={false}>
+          <CommandInput
+            value={query}
+            onValueChange={setQuery}
+            placeholder="Search models or type custom ID…"
+          />
 
           {hasMultipleEfforts && (
-            <div className="flex flex-wrap items-center gap-1 border-b border-[rgba(55,53,47,0.08)] bg-[#f8f8f7] px-2.5 py-1.5">
-              <span className="mr-1 text-[10px] font-medium text-[#6f6e69]">
+            <div className="flex flex-wrap items-center gap-1 border-b border-[rgba(55,53,47,0.08)] bg-surface-sidebar px-2.5 py-1.5">
+              <span className="mr-1 text-[10px] font-medium text-ink-secondary">
                 Effort
               </span>
               {supportedEfforts.map((lvl) => {
@@ -278,11 +275,12 @@ export function ModelPicker({
                     key={lvl}
                     type="button"
                     onClick={() => onChange({ ...value, thinkingLevel: lvl })}
-                    className={`rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium transition-colors ${
+                    className={cn(
+                      "rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
                       active
-                        ? "bg-[#2383e2] text-white"
-                        : "bg-white text-[#6f6e69] ring-1 ring-[rgba(55,53,47,0.12)] hover:text-[#37352f]"
-                    }`}
+                        ? "bg-accent text-white"
+                        : "bg-white text-ink-secondary ring-1 ring-[rgba(55,53,47,0.12)] hover:text-ink",
+                    )}
                   >
                     {effortLabel(lvl)}
                   </button>
@@ -291,23 +289,25 @@ export function ModelPicker({
             </div>
           )}
 
-          <div className="max-h-72 overflow-y-auto p-1.5">
+          <CommandList onWheel={(e) => e.stopPropagation()}>
             {grouped.length === 0 && !trimmedQuery && (
-              <div className="px-2 py-4 text-center text-[12px] text-[#6f6e69]">
-                No connected provider models yet.
-              </div>
+              <CommandEmpty>No connected provider models yet.</CommandEmpty>
             )}
 
             {grouped.map((group) => (
-              <div key={group.providerId} className="mb-1.5 last:mb-0">
-                <div className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#9b9a97]">
-                  <span>{group.providerName}</span>
-                  {!group.connected && (
-                    <span className="font-normal normal-case text-[#8f6216]">
-                      Not connected
-                    </span>
-                  )}
-                </div>
+              <CommandGroup
+                key={group.providerId}
+                heading={
+                  <span className="flex items-center justify-between">
+                    <span>{group.providerName}</span>
+                    {!group.connected && (
+                      <span className="font-normal normal-case text-warning">
+                        Not connected
+                      </span>
+                    )}
+                  </span>
+                }
+              >
                 {group.models.map((m) => {
                   const selected =
                     normalizeProvider(m.provider) === normalizedCurrentProvider &&
@@ -315,32 +315,15 @@ export function ModelPicker({
                   const price = formatPrice(m.cost);
                   const ctx = formatContextWindow(m.contextWindow);
                   return (
-                    <button
+                    <CommandItem
                       key={`${m.provider}:${m.id}`}
-                      type="button"
+                      value={`${m.provider}:${m.id}`}
                       title={m.name === m.id ? m.id : `${m.name} (${m.id})`}
-                      onClick={() => {
-                        const nextEffort =
-                          value.thinkingLevel &&
-                          m.supportedThinkingLevels.includes(value.thinkingLevel)
-                            ? value.thinkingLevel
-                            : showEffort && m.reasoning
-                              ? m.supportedThinkingLevels.includes("medium")
-                                ? "medium"
-                                : m.supportedThinkingLevels[0]
-                              : "off";
-                        onChange({
-                          provider: m.provider,
-                          model: m.id,
-                          thinkingLevel: nextEffort,
-                        });
-                        setOpen(false);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left transition-colors ${
-                        selected
-                          ? "bg-[rgba(35,131,226,0.09)] text-[#37352f]"
-                          : "text-[#37352f] hover:bg-[rgba(55,53,47,0.055)]"
-                      }`}
+                      onSelect={() => selectModel(m)}
+                      className={cn(
+                        selected &&
+                          "bg-[rgba(35,131,226,0.09)] data-[selected=true]:bg-[rgba(35,131,226,0.13)]",
+                      )}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
@@ -348,13 +331,13 @@ export function ModelPicker({
                             {m.name}
                           </span>
                           {m.reasoning && (
-                            <Brain className="h-3 w-3 shrink-0 text-[#6e56cf]" />
+                            <Brain className="h-3 w-3 shrink-0 text-ai" />
                           )}
                           {m.supportsImages && (
-                            <ImageIcon className="h-3 w-3 shrink-0 text-[#9b9a97]" />
+                            <ImageIcon className="h-3 w-3 shrink-0 text-ink-muted" />
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5 font-mono text-[10px] text-[#9b9a97]">
+                        <div className="flex items-center gap-1.5 font-mono text-[10px] text-ink-muted">
                           {ctx && <span>{ctx}</span>}
                           {price && <span>· {price}/1M</span>}
                           {m.supportsCache && <span>· cache</span>}
@@ -363,19 +346,19 @@ export function ModelPicker({
                       <div className="flex shrink-0 items-center gap-1.5">
                         {renderLocalBadge(m.localStatus)}
                         {selected && (
-                          <Check className="h-3.5 w-3.5 shrink-0 text-[#2383e2]" />
+                          <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
                         )}
                       </div>
-                    </button>
+                    </CommandItem>
                   );
                 })}
-              </div>
+              </CommandGroup>
             ))}
 
             {trimmedQuery && (
-              <button
-                type="button"
-                onClick={() => {
+              <CommandItem
+                value={`__custom__:${trimmedQuery}`}
+                onSelect={() => {
                   onChange({
                     provider: value.provider,
                     model: trimmedQuery,
@@ -383,28 +366,32 @@ export function ModelPicker({
                   });
                   setOpen(false);
                 }}
-                className="mt-1 flex w-full items-center gap-1.5 rounded-[6px] border border-dashed border-[rgba(55,53,47,0.16)] px-2 py-1.5 text-left text-[11.5px] text-[#6f6e69] hover:bg-[rgba(55,53,47,0.04)] hover:text-[#37352f]"
+                className="mt-1 border border-dashed border-border-strong text-[11.5px] text-ink-secondary"
               >
-                <Sparkles className="h-3 w-3 shrink-0" />
-                <span className="truncate">
-                  Use custom ID <span className="font-mono text-[#37352f]">{trimmedQuery}</span> on {shortProvider}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    Use custom ID{" "}
+                    <span className="font-mono text-ink">{trimmedQuery}</span> on{" "}
+                    {shortProvider}
+                  </span>
                 </span>
-              </button>
+              </CommandItem>
             )}
-          </div>
+          </CommandList>
 
-          <div className="flex items-center justify-between border-t border-[rgba(55,53,47,0.08)] bg-[#f8f8f7] px-2.5 py-1.5 text-[10.5px] text-[#6f6e69]">
+          <div className="flex items-center justify-between border-t border-[rgba(55,53,47,0.08)] bg-surface-sidebar px-2.5 py-1.5 text-[10.5px] text-ink-secondary">
             <button
               type="button"
               onClick={() => setShowAllProviders((v) => !v)}
-              className="font-medium text-[#2383e2] hover:underline"
+              className="font-medium text-accent hover:underline"
             >
               {showAllProviders ? "Connected only" : "Show all providers"}
             </button>
             <span>{models.length} models</span>
           </div>
-        </div>
-      )}
-    </div>
+        </Command>
+      </PopoverContent>
+    </Popover>
   );
 }

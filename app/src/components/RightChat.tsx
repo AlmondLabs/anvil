@@ -30,7 +30,16 @@ import type {
   ResearchUpdateAction,
 } from "../../../shared/types.ts";
 import { invokeDesktop, isDesktop } from "../desktop.ts";
+import { cn } from "../lib/utils.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
+import { Badge } from "./ui/badge.tsx";
+import { Button } from "./ui/button.tsx";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "./ui/collapsible.tsx";
+import { SimpleTooltip } from "./ui/tooltip.tsx";
 
 function SafeChatLink({
   href,
@@ -75,28 +84,26 @@ function ThinkingBlock({
   const [open, setOpen] = useState(false);
   if (!thinking.trim()) return null;
   return (
-    <div className="ml-5 rounded-[7px] border border-[rgba(55,53,47,0.08)] bg-[#f8f8f7]">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1 text-left text-[11px] font-medium text-[#6f6e69] hover:text-[#37352f]"
-      >
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="ml-5 rounded-[7px] border border-[rgba(55,53,47,0.08)] bg-surface-sidebar"
+    >
+      <CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-left text-[11px] font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30">
         {open ? (
           <ChevronDown className="h-3 w-3 shrink-0" />
         ) : (
           <ChevronRight className="h-3 w-3 shrink-0" />
         )}
         <Brain
-          className={`h-3 w-3 shrink-0 text-[#6e56cf] ${streaming ? "animate-pulse" : ""}`}
+          className={cn("h-3 w-3 shrink-0 text-ai", streaming && "animate-pulse")}
         />
         <span>{streaming ? "Thinking…" : "Thought process"}</span>
-      </button>
-      {open && (
-        <div className="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-[rgba(55,53,47,0.06)] px-2.5 py-1.5 font-mono text-[10.5px] leading-relaxed text-[#6f6e69]">
-          {thinking}
-        </div>
-      )}
-    </div>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-[rgba(55,53,47,0.06)] px-2.5 py-1.5 font-mono text-[10.5px] leading-relaxed text-ink-secondary">
+        {thinking}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -226,47 +233,56 @@ export function RightChat({
     <aside className="flex h-full w-[336px] shrink-0 flex-col border-l border-[rgba(55,53,47,0.09)] bg-white">
       <div className="anvil-drag flex h-11 shrink-0 items-center justify-between gap-1 px-3">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Sparkles className="h-4 w-4 shrink-0 text-[#6e56cf]" />
-          <h2 className="truncate text-[13px] font-semibold text-[#37352f]">
+          <Sparkles className="h-4 w-4 shrink-0 text-ai" />
+          <h2 className="truncate text-[13px] font-semibold text-ink">
             Editorial
           </h2>
           {projectName && (
-            <span className="truncate rounded-full bg-[#f7f6f3] px-1.5 py-0.5 text-[10px] font-medium text-[#6f6e69]">
+            <Badge tone="neutral" className="max-w-[120px] truncate px-1.5">
               {projectName}
-            </span>
+            </Badge>
           )}
         </div>
         <div className="anvil-no-drag flex shrink-0 items-center gap-0.5">
           {onCompactChat && (
-            <button
-              type="button"
-              disabled={sending || messages.length === 0}
-              onClick={onCompactChat}
-              title="Compact thread context"
-              className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[#9b9a97] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f] disabled:opacity-40"
-            >
-              <Minimize2 className="h-3.5 w-3.5" />
-            </button>
+            <SimpleTooltip label="Compact thread context">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Compact thread context"
+                disabled={sending || messages.length === 0}
+                onClick={onCompactChat}
+                className="text-ink-muted hover:text-ink"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+              </Button>
+            </SimpleTooltip>
           )}
           {onResetChat && (
-            <button
-              type="button"
-              disabled={sending || messages.length === 0}
-              onClick={onResetChat}
-              title="Reset model context"
-              className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[#9b9a97] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f] disabled:opacity-40"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </button>
+            <SimpleTooltip label="Reset model context">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Reset model context"
+                disabled={sending || messages.length === 0}
+                onClick={onResetChat}
+                className="text-ink-muted hover:text-ink"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </Button>
+            </SimpleTooltip>
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            title="Close panel (⌘⇧\)"
-            className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[#9b9a97] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <SimpleTooltip label="Close panel" shortcut="⌘⇧\">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close panel"
+              onClick={onClose}
+              className="text-ink-muted hover:text-ink"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </SimpleTooltip>
         </div>
       </div>
 

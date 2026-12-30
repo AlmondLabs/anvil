@@ -1,4 +1,11 @@
 import { useEffect, useState } from "react";
+import {
+  autoUpdate,
+  flip,
+  offset,
+  shift,
+  useFloating,
+} from "@floating-ui/react";
 import type { Editor } from "@tiptap/react";
 import {
   Bold,
@@ -11,6 +18,8 @@ import {
   Quote,
   Sparkles,
 } from "lucide-react";
+import { cn } from "../lib/utils.ts";
+import { Button } from "./ui/button.tsx";
 
 interface SelectionToolbarProps {
   editor: Editor;
@@ -29,6 +38,19 @@ export function SelectionToolbar({
 }: SelectionToolbarProps) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
+
+  const { refs, floatingStyles } = useFloating({
+    placement: "top-start",
+    strategy: "fixed",
+    middleware: [offset(8), flip({ padding: 12 }), shift({ padding: 12 })],
+    whileElementsMounted: autoUpdate,
+  });
+
+  useEffect(() => {
+    refs.setPositionReference({
+      getBoundingClientRect: () => DOMRect.fromRect({ x: left, y: top, width: 0, height: 0 }),
+    });
+  }, [refs, left, top]);
 
   useEffect(() => {
     onLinkEditingChange?.(linkOpen);
@@ -55,29 +77,22 @@ export function SelectionToolbar({
     setLinkOpen(false);
   };
 
-  const clampedTop = Math.max(52, top - 44);
-  const clampedLeft = Math.max(16, Math.min(left, window.innerWidth - 360));
-
   const btnClass = (active: boolean) =>
-    `flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors ${
-      active
-        ? "bg-[rgba(35,131,226,0.12)] text-[#2383e2]"
-        : "text-[#37352f] hover:bg-[rgba(55,53,47,0.06)]"
-    }`;
+    cn(
+      "flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+      active ? "bg-accent-soft text-accent" : "text-ink hover:bg-hover",
+    );
 
   return (
     <div
+      ref={refs.setFloating}
       onMouseDown={(e) => {
         // Keep TipTap text selection intact when clicking formatting buttons
         if ((e.target as HTMLElement).tagName !== "INPUT") {
           e.preventDefault();
         }
       }}
-      style={{
-        position: "fixed",
-        top: clampedTop,
-        left: clampedLeft,
-      }}
+      style={floatingStyles}
       className="notion-popover z-40 flex items-center gap-0.5 rounded-[8px] px-1 py-1"
     >
       {!linkOpen ? (
@@ -85,11 +100,11 @@ export function SelectionToolbar({
           <button
             type="button"
             onClick={onAskAi}
-            className="flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium text-[#6e56cf] transition-colors hover:bg-[rgba(110,86,207,0.09)]"
+            className="flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium text-ai transition-colors hover:bg-ai-soft"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>Ask AI</span>
-            <span className="font-mono text-[10px] text-[#9b9a97]">⌘K</span>
+            <span className="font-mono text-[10px] text-ink-muted">⌘K</span>
           </button>
 
           <span className="mx-1 h-4 w-px bg-[rgba(55,53,47,0.1)]" />
@@ -161,7 +176,9 @@ export function SelectionToolbar({
             type="button"
             title="Link"
             onClick={() => {
-              const prev = editor.getAttributes("link").href as string | undefined;
+              const prev = editor.getAttributes("link").href as
+                | string
+                | undefined;
               setLinkUrl(prev ?? "");
               setLinkOpen(true);
             }}
@@ -185,14 +202,11 @@ export function SelectionToolbar({
                 editor.commands.focus();
               }
             }}
-            className="h-7 w-52 rounded-[5px] border border-[rgba(55,53,47,0.16)] bg-[#f8f8f7] px-2 text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
+            className="h-7 w-52 rounded-[5px] border border-border-strong bg-surface-sidebar px-2 text-[12px] text-ink outline-none focus:border-accent"
           />
-          <button
-            type="submit"
-            className="h-7 rounded-[5px] bg-[#2383e2] px-2.5 text-[11.5px] font-medium text-white hover:bg-[#1b6ec2]"
-          >
+          <Button type="submit" variant="primary" size="sm">
             Apply
-          </button>
+          </Button>
         </form>
       )}
     </div>
