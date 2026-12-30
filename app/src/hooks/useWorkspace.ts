@@ -34,6 +34,7 @@ import {
   apiWarmMlxPrefix,
 } from "../api.ts";
 import type { WorkspaceView } from "../components/LeftBinder.tsx";
+import { toast } from "../components/ui/sonner.tsx";
 import { EntitySaveQueue } from "../saveQueue.ts";
 import { DEFAULT_SETTINGS } from "../../../shared/defaults.ts";
 import {
@@ -95,17 +96,17 @@ export function useWorkspace() {
     toolTraces: ChatToolTrace[];
     proposedToolCalls: ProposedToolCall[];
   } | null>(null);
-  const [toast, setToast] = useState<{ message: string; isError?: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
 
   const showToast = useCallback((message: string, isError = false) => {
-    setToast({ message, isError });
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), isError ? 3600 : 2200);
+    if (isError) {
+      toast.error(message, { duration: 3600 });
+    } else {
+      toast.success(message, { duration: 2200 });
+    }
   }, []);
 
   const reportError = useCallback(
@@ -138,7 +139,6 @@ export function useWorkspace() {
     return () => {
       window.removeEventListener("beforeunload", flushBestEffort);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
 
@@ -1136,7 +1136,6 @@ export function useWorkspace() {
     chatUsage,
     sendingChat,
     streamingReply,
-    toast,
     showToast,
     loading,
     error,

@@ -1,5 +1,32 @@
 @import "tailwindcss";
 
+@theme {
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f7f6f3;
+  --color-surface-sidebar: #f8f8f7;
+  --color-ink: #37352f;
+  --color-ink-secondary: #6f6e69;
+  --color-ink-muted: #9b9a97;
+  --color-border: rgba(55, 53, 47, 0.09);
+  --color-border-strong: rgba(55, 53, 47, 0.16);
+  --color-hover: rgba(55, 53, 47, 0.06);
+  --color-active: rgba(55, 53, 47, 0.08);
+  --color-accent: #2383e2;
+  --color-accent-hover: #1b6ec2;
+  --color-accent-soft: rgba(35, 131, 226, 0.12);
+  --color-ai: #6e56cf;
+  --color-ai-soft: rgba(110, 86, 207, 0.09);
+  --color-success: #2f6b4a;
+  --color-success-bg: #edf3ec;
+  --color-success-dot: #448361;
+  --color-warning: #8f6216;
+  --color-warning-bg: #fbf3db;
+  --color-warning-dot: #cb912f;
+  --color-danger: #c2413c;
+  --color-danger-solid: #d44c47;
+  --color-danger-bg: #fdebeb;
+}
+
 :root {
   color-scheme: light;
   --notion-bg: #ffffff;

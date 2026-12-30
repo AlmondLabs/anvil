@@ -12,6 +12,9 @@ import {
   type PageFontMode,
   type RichEditorHandle,
 } from "../editor/RichEditor.tsx";
+import { cn } from "../lib/utils.ts";
+import { Button } from "./ui/button.tsx";
+import { SimpleTooltip } from "./ui/tooltip.tsx";
 
 interface ResearchCanvasProps {
   project: ProjectBundle;
@@ -53,50 +56,52 @@ export function ResearchCanvas({
     el.style.height = `${el.scrollHeight}px`;
   }, [note.id, note.title, fullWidth, pageFont]);
 
-  const isInbox = Boolean(project.meta.isDefault) || project.meta.id === INBOX_PROJECT_ID;
+  const isInbox =
+    Boolean(project.meta.isDefault) || project.meta.id === INBOX_PROJECT_ID;
   const words = note.markdown.trim()
     ? note.markdown.trim().split(/\s+/).length
     : 0;
 
   return (
     <div
-      className={`mx-auto px-12 pb-40 pt-14 transition-[max-width] duration-150 ${
-        fullWidth ? "max-w-[980px]" : "max-w-[740px]"
-      }`}
+      className={cn(
+        "mx-auto px-12 pb-40 pt-14 transition-[max-width] duration-150",
+        fullWidth ? "max-w-[980px]" : "max-w-[740px]",
+      )}
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#f7f6f3] px-2 py-0.5 font-medium text-[#6f6e69]">
-            <BookOpen className="h-3 w-3 text-[#9b9a97]" />
+          <span className="inline-flex items-center gap-1 rounded-[5px] bg-surface-subtle px-2 py-0.5 font-medium text-ink-secondary">
+            <BookOpen className="h-3 w-3 text-ink-muted" />
             Research
           </span>
           {onOpenProjectInSidebar ? (
             <button
               type="button"
               onClick={onOpenProjectInSidebar}
-              className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[#6f6e69] transition-colors hover:bg-[#f7f6f3] hover:text-[#37352f]"
+              className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-ink-secondary transition-colors hover:bg-surface-subtle hover:text-ink"
             >
               {isInbox ? (
-                <Inbox className="h-3 w-3 text-[#9b9a97]" />
+                <Inbox className="h-3 w-3 text-ink-muted" />
               ) : (
-                <Folder className="h-3 w-3 text-[#9b9a97]" />
+                <Folder className="h-3 w-3 text-ink-muted" />
               )}
               <span>{project.meta.name}</span>
             </button>
           ) : (
-            <span className="text-[#9b9a97]">{project.meta.name}</span>
+            <span className="text-ink-muted">{project.meta.name}</span>
           )}
           {note.source === "chat" && (
-            <span className="rounded-[4px] bg-[rgba(110,86,207,0.09)] px-1.5 py-0.5 text-[10.5px] font-medium text-[#6e56cf]">
+            <span className="rounded-[4px] bg-ai-soft px-1.5 py-0.5 text-[10.5px] font-medium text-ai">
               From Chat
             </span>
           )}
           {note.source === "legacy-context-pack" && (
-            <span className="rounded-[4px] bg-[#f7f6f3] px-1.5 py-0.5 text-[10.5px] font-medium text-[#6f6e69]">
+            <span className="rounded-[4px] bg-surface-subtle px-1.5 py-0.5 text-[10.5px] font-medium text-ink-secondary">
               Imported
             </span>
           )}
-          <span className="tabular-nums text-[#9b9a97]">
+          <span className="tabular-nums text-ink-muted">
             {words} word{words === 1 ? "" : "s"}
           </span>
         </div>
@@ -104,33 +109,36 @@ export function ResearchCanvas({
         <div className="flex items-center gap-1.5">
           {confirmDeleteNote ? (
             <div className="flex items-center gap-1">
-              <button
-                type="button"
+              <Button
+                variant="danger"
+                size="xs"
                 onClick={() => {
                   setConfirmDeleteNote(false);
                   onDeleteNote();
                 }}
-                className="rounded-[5px] bg-[#d44c47] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#b83b37]"
               >
                 Confirm delete
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
                 onClick={() => setConfirmDeleteNote(false)}
-                className="rounded-[5px] px-2 py-1 text-[11px] text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)]"
               >
                 Cancel
-              </button>
+              </Button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmDeleteNote(true)}
-              title="Delete research note"
-              className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[#9b9a97] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#d44c47]"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
+            <SimpleTooltip label="Delete research note">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Delete research note"
+                onClick={() => setConfirmDeleteNote(true)}
+                className="text-ink-muted hover:text-danger-solid"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </SimpleTooltip>
           )}
         </div>
       </div>
@@ -155,13 +163,11 @@ export function ResearchCanvas({
         }}
         placeholder="Untitled note"
         aria-label="Research note title"
-        className={`mb-4 w-full resize-none overflow-hidden bg-transparent text-[40px] font-bold leading-[1.18] tracking-[-0.025em] text-[#37352f] placeholder:text-[rgba(55,53,47,0.2)] outline-none ${
-          pageFont === "serif"
-            ? "font-serif"
-            : pageFont === "mono"
-              ? "font-mono text-[32px]"
-              : ""
-        }`}
+        className={cn(
+          "mb-4 w-full resize-none overflow-hidden bg-transparent text-[40px] font-bold leading-[1.18] tracking-[-0.025em] text-ink placeholder:text-[rgba(55,53,47,0.2)] outline-none",
+          pageFont === "serif" && "font-serif",
+          pageFont === "mono" && "font-mono text-[32px]",
+        )}
       />
 
       <RichEditor

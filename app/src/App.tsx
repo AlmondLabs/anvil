@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  BookOpen,
-  Check,
-  ChevronDown,
-  FileText,
-  Folder,
-  Inbox,
-  Plus,
-} from "lucide-react";
+import { BookOpen, FileText, Folder, Inbox, Plus } from "lucide-react";
 import { LeftBinder, type SidebarMode } from "./components/LeftBinder.tsx";
 import { ResearchCanvas } from "./components/ResearchCanvas.tsx";
 import { RightChat } from "./components/RightChat.tsx";
@@ -16,6 +8,16 @@ import {
   type SettingsSection,
 } from "./components/SettingsModal.tsx";
 import { TopBar } from "./components/TopBar.tsx";
+import { Button } from "./components/ui/button.tsx";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./components/ui/select.tsx";
+import { Toaster } from "./components/ui/sonner.tsx";
+import { SimpleTooltip, TooltipProvider } from "./components/ui/tooltip.tsx";
 import {
   RichEditor,
   type PageFontMode,
@@ -30,6 +32,7 @@ import {
   type AnvilDesktopDaemonStatus,
 } from "./desktop.ts";
 import { useWorkspace } from "./hooks/useWorkspace.ts";
+import { cn } from "./lib/utils.ts";
 import {
   INBOX_PROJECT_ID,
   type CadenceMode,
@@ -322,7 +325,7 @@ export function App() {
 
   if (ws.loading) {
     return (
-      <div className="flex h-screen items-center justify-center bg-white text-[13px] text-[#9b9a97]">
+      <div className="flex h-screen items-center justify-center bg-white text-[13px] text-ink-muted">
         Loading Anvil…
       </div>
     );
@@ -331,16 +334,16 @@ export function App() {
   if (ws.error || !ws.activePost) {
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-3 bg-white p-6 text-center">
-        <p className="text-[13.5px] font-medium text-[#37352f]">
+        <p className="text-[13.5px] font-medium text-ink">
           {ws.error ?? "No post loaded."}
         </p>
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="md"
           onClick={() => void ws.loadWorkspace()}
-          className="rounded-[6px] bg-[#2383e2] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#1b6ec2]"
         >
           Retry
-        </button>
+        </Button>
       </div>
     );
   }
@@ -400,410 +403,431 @@ export function App() {
 
   const handleDeleteProject = async (projectId: string) => {
     const deleted = await ws.handleDeleteProject(projectId);
-    if (deleted && sidebarMode.kind === "project" && sidebarMode.projectId === projectId) {
+    if (
+      deleted &&
+      sidebarMode.kind === "project" &&
+      sidebarMode.projectId === projectId
+    ) {
       setSidebarMode({ kind: "projects" });
     }
   };
 
   const handleMovePost = async (postId: string, projectId: string) => {
     const targetId = await ws.handleMovePostToProject(postId, projectId);
-    if (targetId && activePost.meta.id === postId && ws.activeView.kind === "post") {
+    if (
+      targetId &&
+      activePost.meta.id === postId &&
+      ws.activeView.kind === "post"
+    ) {
       setSidebarMode({ kind: "project", projectId: targetId });
     }
   };
 
+  const isActiveInbox =
+    Boolean(activeProject?.meta.isDefault) ||
+    activeProject?.meta.id === INBOX_PROJECT_ID;
+
   return (
-    <div className="flex h-screen overflow-hidden bg-white text-[#37352f]">
-      {leftOpen && (
-        <LeftBinder
-          projects={ws.projects}
-          projectBundles={ws.projectBundles}
-          posts={ws.posts}
-          sidebarMode={sidebarMode}
-          activeView={ws.activeView}
-          headings={headings}
-          hasProviderKey={hasProviderKey}
-          macDesktop={macDesktop}
-          onCollapse={() => setLeftOpen(false)}
-          onBackToProjects={() => setSidebarMode({ kind: "projects" })}
-          onEnterProject={handleEnterProject}
-          onSelectPost={(id) => void ws.handleSelectPost(id)}
-          onCreatePost={(title, type, projId) => {
-            setSidebarMode({ kind: "project", projectId: projId });
-            void ws.handleCreatePost(title, type, projId);
-          }}
-          onDeletePost={(id) => void ws.handleDeletePost(id)}
-          onMovePostToProject={handleMovePost}
-          onCreateProject={handleCreateProject}
-          onRenameProject={ws.handleRenameProject}
-          onDeleteProject={handleDeleteProject}
-          onSelectResearchNote={(pid, nid) =>
-            void ws.handleSelectResearchNote(pid, nid)
-          }
-          onCreateResearchNote={ws.handleCreateResearchNote}
-          onRenameResearchNote={ws.handleRenameResearchNote}
-          onDeleteResearchNote={ws.handleDeleteResearchNote}
-          onJumpToHeading={(pos) => editorRef.current?.focusHeading(pos)}
-          onOpenSettings={openSettings}
-        />
-      )}
-
-      <div className="flex min-w-0 flex-1 flex-col bg-white">
-        <TopBar
-          leftOpen={leftOpen}
-          macDesktop={macDesktop}
-          activeView={ws.activeView}
-          activePost={activePost}
-          activeNote={ws.activeNote}
-          viewProject={viewProject}
-          chatOpen={chatOpen}
-          cadence={cadence}
-          mlxStatus={ws.mlxStatus}
-          inlineProvider={ws.settings.inlineModel.provider}
-          inlineError={inlineProviderInfo?.lastError ?? null}
-          pageFont={pageFont}
-          fullWidth={fullWidth}
-          hasProviderKey={hasProviderKey}
-          stats={stats}
-          tabMetrics={tabMetrics}
-          copiedLabel={copiedLabel}
-          onOpenLeft={() => setLeftOpen(true)}
-          onOpenProjectInSidebar={(projectId) => {
-            setLeftOpen(true);
-            setSidebarMode({ kind: "project", projectId });
-          }}
-          onBackToDraft={() => {
-            setSidebarMode({
-              kind: "project",
-              projectId: activePost.meta.projectId ?? INBOX_PROJECT_ID,
-            });
-            ws.setActiveView({ kind: "post", postId: activePost.meta.id });
-          }}
-          onCycleCadence={cycleCadence}
-          onToggleChat={() => setChatOpen((v) => !v)}
-          onCreateSnapshot={(name) => {
-            const currentMd =
-              editorRef.current?.getMarkdown() ?? activePost.markdown;
-            void ws.handleCreateSnapshot(name, currentMd);
-          }}
-          onRestoreSnapshot={(id) => void handleRestoreSnapshot(id)}
-          onCopyRichHtml={() => void handleCopyRichHtml()}
-          onCopyPlainText={() => void handleCopyPlainText()}
-          onDownloadMarkdown={handleDownloadMarkdown}
-          onChangePageFont={setPageFont}
-          onToggleFullWidth={() => setFullWidth((v) => !v)}
-          onOpenSettings={() => openSettings("providers")}
-        />
-
-        {daemonStatus?.state === "error" && (
-          <div className="flex items-center justify-between gap-3 border-b border-[rgba(212,76,71,0.2)] bg-[#fdebeb] px-4 py-1.5 text-[12px] text-[#c2413c]">
-            <span className="truncate">{daemonStatus.error}</span>
-            <button
-              type="button"
-              onClick={() => void invokeDesktop("retry_daemon")}
-              className="shrink-0 rounded-[5px] border border-[rgba(212,76,71,0.35)] bg-white px-2 py-0.5 text-[11px] font-medium text-[#c2413c] hover:bg-[#fff5f5]"
-            >
-              Retry
-            </button>
-          </div>
+    <TooltipProvider delayDuration={350} skipDelayDuration={120}>
+      <div className="flex h-screen overflow-hidden bg-white text-ink">
+        {leftOpen && (
+          <LeftBinder
+            projects={ws.projects}
+            projectBundles={ws.projectBundles}
+            posts={ws.posts}
+            sidebarMode={sidebarMode}
+            activeView={ws.activeView}
+            headings={headings}
+            hasProviderKey={hasProviderKey}
+            macDesktop={macDesktop}
+            onCollapse={() => setLeftOpen(false)}
+            onBackToProjects={() => setSidebarMode({ kind: "projects" })}
+            onEnterProject={handleEnterProject}
+            onSelectPost={(id) => void ws.handleSelectPost(id)}
+            onCreatePost={(title, type, projId) => {
+              setSidebarMode({ kind: "project", projectId: projId });
+              void ws.handleCreatePost(title, type, projId);
+            }}
+            onDeletePost={(id) => void ws.handleDeletePost(id)}
+            onMovePostToProject={handleMovePost}
+            onCreateProject={handleCreateProject}
+            onRenameProject={ws.handleRenameProject}
+            onDeleteProject={handleDeleteProject}
+            onSelectResearchNote={(pid, nid) =>
+              void ws.handleSelectResearchNote(pid, nid)
+            }
+            onCreateResearchNote={ws.handleCreateResearchNote}
+            onRenameResearchNote={ws.handleRenameResearchNote}
+            onDeleteResearchNote={ws.handleDeleteResearchNote}
+            onJumpToHeading={(pos) => editorRef.current?.focusHeading(pos)}
+            onOpenSettings={openSettings}
+          />
         )}
 
-        <main className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="flex-1 overflow-y-auto bg-white">
-            {ws.activeView.kind === "empty-project" &&
-            ws.projectBundles[ws.activeView.projectId] ? (
-              (() => {
-                const proj = ws.projectBundles[ws.activeView.projectId];
-                const isInbox =
-                  Boolean(proj.meta.isDefault) ||
-                  proj.meta.id === INBOX_PROJECT_ID;
-                return (
-                  <div className="mx-auto flex min-h-[70vh] max-w-[460px] flex-col items-center justify-center px-8 text-center">
-                    <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-[12px] bg-[#f7f6f3] text-[#6f6e69]">
-                      {isInbox ? (
-                        <Inbox className="h-5 w-5" />
-                      ) : (
-                        <Folder className="h-5 w-5" />
-                      )}
-                    </div>
-                    <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[#37352f]">
-                      {proj.meta.name}
-                    </h1>
-                    <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#6f6e69]">
-                      No posts in this project yet. Start a new post or add
-                      research notes — Anvil keeps them ready for Tab and Chat
-                      automatically.
-                    </p>
-                    <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void ws.handleCreatePost(
-                            "Untitled",
-                            "long-form",
-                            proj.meta.id,
-                          )
-                        }
-                        className="flex h-8 items-center gap-1.5 rounded-[7px] bg-[#2383e2] px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#1b6ec2]"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>New post</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void ws.handleCreateResearchNote(
-                            proj.meta.id,
-                            "Untitled note",
-                          )
-                        }
-                        className="flex h-8 items-center gap-1.5 rounded-[7px] border border-[rgba(55,53,47,0.14)] bg-white px-3.5 text-[12.5px] font-medium text-[#37352f] transition-colors hover:bg-[#f7f6f3]"
-                      >
-                        <BookOpen className="h-3.5 w-3.5 text-[#6f6e69]" />
-                        <span>New research</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()
-            ) : ws.activeView.kind === "research" &&
-              ws.activeNote &&
-              ws.projectBundles[ws.activeView.projectId] ? (
-              <ResearchCanvas
-                project={ws.projectBundles[ws.activeView.projectId]}
-                note={ws.activeNote}
-                fullWidth={fullWidth}
-                pageFont={pageFont}
-                onChangeTitle={(title) =>
-                  ws.handleChangeResearchNote(
-                    ws.activeView.kind === "research"
-                      ? ws.activeView.projectId
-                      : "",
-                    ws.activeNote!.id,
-                    { title },
-                  )
-                }
-                onChangeMarkdown={(markdown) =>
-                  ws.handleChangeResearchNote(
-                    ws.activeView.kind === "research"
-                      ? ws.activeView.projectId
-                      : "",
-                    ws.activeNote!.id,
-                    { markdown },
-                  )
-                }
-                onOutlineChange={setHeadings}
-                onStatsChange={setStats}
-                onDeleteNote={() =>
-                  void ws.handleDeleteResearchNote(
-                    ws.activeView.kind === "research"
-                      ? ws.activeView.projectId
-                      : "",
-                    ws.activeNote!.id,
-                  )
-                }
-                onOpenProjectInSidebar={() => {
-                  if (ws.activeView.kind === "research") {
-                    setLeftOpen(true);
-                    setSidebarMode({
-                      kind: "project",
-                      projectId: ws.activeView.projectId,
-                    });
-                  }
-                }}
-              />
-            ) : (
-              <div
-                className={`mx-auto px-12 pb-40 pt-14 transition-[max-width] duration-150 ${
-                  fullWidth ? "max-w-[980px]" : "max-w-[740px]"
-                }`}
+        <div className="flex min-w-0 flex-1 flex-col bg-white">
+          <TopBar
+            leftOpen={leftOpen}
+            macDesktop={macDesktop}
+            activeView={ws.activeView}
+            activePost={activePost}
+            activeNote={ws.activeNote}
+            viewProject={viewProject}
+            chatOpen={chatOpen}
+            cadence={cadence}
+            mlxStatus={ws.mlxStatus}
+            inlineProvider={ws.settings.inlineModel.provider}
+            inlineError={inlineProviderInfo?.lastError ?? null}
+            pageFont={pageFont}
+            fullWidth={fullWidth}
+            hasProviderKey={hasProviderKey}
+            stats={stats}
+            tabMetrics={tabMetrics}
+            copiedLabel={copiedLabel}
+            onOpenLeft={() => setLeftOpen(true)}
+            onOpenProjectInSidebar={(projectId) => {
+              setLeftOpen(true);
+              setSidebarMode({ kind: "project", projectId });
+            }}
+            onBackToDraft={() => {
+              setSidebarMode({
+                kind: "project",
+                projectId: activePost.meta.projectId ?? INBOX_PROJECT_ID,
+              });
+              ws.setActiveView({ kind: "post", postId: activePost.meta.id });
+            }}
+            onCycleCadence={cycleCadence}
+            onToggleChat={() => setChatOpen((v) => !v)}
+            onCreateSnapshot={(name) => {
+              const currentMd =
+                editorRef.current?.getMarkdown() ?? activePost.markdown;
+              void ws.handleCreateSnapshot(name, currentMd);
+            }}
+            onRestoreSnapshot={(id) => void handleRestoreSnapshot(id)}
+            onCopyRichHtml={() => void handleCopyRichHtml()}
+            onCopyPlainText={() => void handleCopyPlainText()}
+            onDownloadMarkdown={handleDownloadMarkdown}
+            onChangePageFont={setPageFont}
+            onToggleFullWidth={() => setFullWidth((v) => !v)}
+            onOpenSettings={() => openSettings("providers")}
+          />
+
+          {daemonStatus?.state === "error" && (
+            <div className="flex items-center justify-between gap-3 border-b border-[rgba(212,76,71,0.2)] bg-danger-bg px-4 py-1.5 text-[12px] text-danger">
+              <span className="truncate">{daemonStatus.error}</span>
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => void invokeDesktop("retry_daemon")}
+                className="border-[rgba(212,76,71,0.35)] text-danger hover:bg-[#fff5f5]"
               >
-                <div className="mb-3 flex flex-wrap items-center gap-2 text-[11.5px]">
-                  <label
-                    title="Post Type auto-selects its matching Voice Profile"
-                    className="relative inline-flex cursor-pointer items-center rounded-[5px] bg-[#f7f6f3] text-[#6f6e69] transition-colors hover:bg-[rgba(55,53,47,0.08)] hover:text-[#37352f]"
-                  >
-                    <FileText className="pointer-events-none ml-2 h-3 w-3 shrink-0 text-[#9b9a97]" />
-                    <select
-                      value={activePost.meta.postType}
-                      onChange={(e) =>
-                        ws.handlePostTypeChange(e.target.value as PostType)
-                      }
-                      className="cursor-pointer appearance-none bg-transparent py-0.5 pl-1.5 pr-6 text-[11.5px] font-medium outline-none"
-                    >
-                      <option value="long-form">Long-form</option>
-                      <option value="short-form">Short-form</option>
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-1.5 h-3 w-3 text-[#9b9a97]" />
-                  </label>
+                Retry
+              </Button>
+            </div>
+          )}
 
-                  <label
-                    title="Move post to another project"
-                    className="relative inline-flex cursor-pointer items-center rounded-[5px] bg-[#f7f6f3] text-[#6f6e69] transition-colors hover:bg-[rgba(55,53,47,0.08)] hover:text-[#37352f]"
-                  >
-                    {activeProject?.meta.isDefault ||
-                    activeProject?.meta.id === INBOX_PROJECT_ID ? (
-                      <Inbox className="pointer-events-none ml-2 h-3 w-3 shrink-0 text-[#9b9a97]" />
-                    ) : (
-                      <Folder className="pointer-events-none ml-2 h-3 w-3 shrink-0 text-[#9b9a97]" />
-                    )}
-                    <select
-                      value={activePost.meta.projectId ?? INBOX_PROJECT_ID}
-                      onChange={(e) =>
-                        void handleMovePost(activePost.meta.id, e.target.value)
-                      }
-                      className="cursor-pointer appearance-none bg-transparent py-0.5 pl-1.5 pr-6 text-[11.5px] font-medium outline-none"
-                    >
-                      {ws.projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-1.5 h-3 w-3 text-[#9b9a97]" />
-                  </label>
-                </div>
-
-                <textarea
-                  ref={titleRef}
-                  rows={1}
-                  value={activePost.meta.title}
-                  onChange={(e) => ws.handleTitleChange(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      editorRef.current?.focusStart();
-                    } else if (
-                      e.key === "ArrowDown" &&
-                      e.currentTarget.selectionStart ===
-                        e.currentTarget.value.length &&
-                      e.currentTarget.selectionEnd ===
-                        e.currentTarget.value.length
-                    ) {
-                      e.preventDefault();
-                      editorRef.current?.focusStart();
-                    }
-                  }}
-                  placeholder="Untitled"
-                  className={`mb-4 w-full resize-none overflow-hidden bg-transparent text-[40px] font-bold leading-[1.18] tracking-[-0.025em] text-[#37352f] placeholder:text-[rgba(55,53,47,0.2)] outline-none ${
-                    pageFont === "serif"
-                      ? "font-serif"
-                      : pageFont === "mono"
-                        ? "font-mono text-[32px]"
-                        : ""
-                  }`}
-                />
-
-                <RichEditor
-                  key={activePost.meta.id}
-                  ref={editorRef}
-                  postId={activePost.meta.id}
-                  postType={activePost.meta.postType}
-                  initialMarkdown={activePost.markdown}
-                  projectName={activeProject?.meta.name}
-                  projectContextPack={activeProject?.contextPack}
-                  contextPack={activePost.contextPack}
-                  recentChatTurns={activePost.chatMessages}
-                  cadence={cadence}
+          <main className="flex min-h-0 flex-1 overflow-hidden">
+            <div className="flex-1 overflow-y-auto bg-white">
+              {ws.activeView.kind === "empty-project" &&
+              ws.projectBundles[ws.activeView.projectId] ? (
+                (() => {
+                  const proj = ws.projectBundles[ws.activeView.projectId];
+                  const isInbox =
+                    Boolean(proj.meta.isDefault) ||
+                    proj.meta.id === INBOX_PROJECT_ID;
+                  return (
+                    <div className="mx-auto flex min-h-[70vh] max-w-[460px] flex-col items-center justify-center px-8 text-center">
+                      <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-[12px] bg-surface-subtle text-ink-secondary">
+                        {isInbox ? (
+                          <Inbox className="h-5 w-5" />
+                        ) : (
+                          <Folder className="h-5 w-5" />
+                        )}
+                      </div>
+                      <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-ink">
+                        {proj.meta.name}
+                      </h1>
+                      <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-secondary">
+                        No posts in this project yet. Start a new post or add
+                        research notes — Anvil keeps them ready for Tab and Chat
+                        automatically.
+                      </p>
+                      <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+                        <Button
+                          variant="primary"
+                          size="md"
+                          onClick={() =>
+                            void ws.handleCreatePost(
+                              "Untitled",
+                              "long-form",
+                              proj.meta.id,
+                            )
+                          }
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>New post</span>
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="md"
+                          onClick={() =>
+                            void ws.handleCreateResearchNote(
+                              proj.meta.id,
+                              "Untitled note",
+                            )
+                          }
+                        >
+                          <BookOpen className="h-3.5 w-3.5 text-ink-secondary" />
+                          <span>New research</span>
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : ws.activeView.kind === "research" &&
+                ws.activeNote &&
+                ws.projectBundles[ws.activeView.projectId] ? (
+                <ResearchCanvas
+                  project={ws.projectBundles[ws.activeView.projectId]}
+                  note={ws.activeNote}
+                  fullWidth={fullWidth}
                   pageFont={pageFont}
-                  onMarkdownChange={ws.handleMarkdownChange}
+                  onChangeTitle={(title) =>
+                    ws.handleChangeResearchNote(
+                      ws.activeView.kind === "research"
+                        ? ws.activeView.projectId
+                        : "",
+                      ws.activeNote!.id,
+                      { title },
+                    )
+                  }
+                  onChangeMarkdown={(markdown) =>
+                    ws.handleChangeResearchNote(
+                      ws.activeView.kind === "research"
+                        ? ws.activeView.projectId
+                        : "",
+                      ws.activeNote!.id,
+                      { markdown },
+                    )
+                  }
                   onOutlineChange={setHeadings}
                   onStatsChange={setStats}
-                  onTabMetrics={setTabMetrics}
-                  onMlxStarting={() => void ws.refreshMlxStatus()}
-                  onTabError={ws.handleTabError}
-                  onTabSuccess={ws.handleTabSuccess}
-                  onChatEditResolved={(chatEditId, status) =>
-                    void ws.handleUpdateChatProposalStatus(chatEditId, status)
+                  onDeleteNote={() =>
+                    void ws.handleDeleteResearchNote(
+                      ws.activeView.kind === "research"
+                        ? ws.activeView.projectId
+                        : "",
+                      ws.activeNote!.id,
+                    )
                   }
+                  onOpenProjectInSidebar={() => {
+                    if (ws.activeView.kind === "research") {
+                      setLeftOpen(true);
+                      setSidebarMode({
+                        kind: "project",
+                        projectId: ws.activeView.projectId,
+                      });
+                    }
+                  }}
                 />
-              </div>
-            )}
-          </div>
+              ) : (
+                <div
+                  className={cn(
+                    "mx-auto px-12 pb-40 pt-14 transition-[max-width] duration-150",
+                    fullWidth ? "max-w-[980px]" : "max-w-[740px]",
+                  )}
+                >
+                  <div className="mb-3 flex flex-wrap items-center gap-2 text-[11.5px]">
+                    <SimpleTooltip label="Post Type auto-selects its matching Voice Profile">
+                      <div>
+                        <Select
+                          value={activePost.meta.postType}
+                          onValueChange={(v) =>
+                            ws.handlePostTypeChange(v as PostType)
+                          }
+                        >
+                          <SelectTrigger
+                            variant="subtle"
+                            size="xs"
+                            aria-label="Post type"
+                            icon={<FileText className="h-3 w-3" />}
+                            className="text-[11.5px]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="long-form">Long-form</SelectItem>
+                            <SelectItem value="short-form">
+                              Short-form
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </SimpleTooltip>
 
-          {chatOpen && (
-            <RightChat
-              messages={activePost.chatMessages}
-              sending={ws.sendingChat}
-              streamingReply={ws.streamingReply}
-              editorialModel={ws.settings.editorialModel}
-              catalogModels={ws.catalogModels}
-              providers={ws.providers}
-              chatUsage={ws.chatUsage}
-              projectName={activeProject?.meta.name}
-              activeDraftTitle={activePost.meta.title}
-              showActiveDraftBanner={ws.activeView.kind !== "post"}
-              onJumpToActiveDraft={() => {
-                setSidebarMode({
-                  kind: "project",
-                  projectId: activePost.meta.projectId ?? INBOX_PROJECT_ID,
-                });
-                ws.setActiveView({ kind: "post", postId: activePost.meta.id });
-              }}
-              draftInput={chatDraftInput}
-              onChangeDraftInput={setChatDraftInput}
-              onChangeEditorialModel={(next) =>
-                void ws.handleSelectEditorialModel(next)
-              }
-              onCompactChat={() => void ws.handleCompactChat()}
-              onResetChat={() => void ws.handleResetChat()}
-              onSend={(content) => void ws.handleSendChat(content)}
-              onCancel={ws.handleCancelChat}
-              onPreviewEdit={handlePreviewChatEdit}
-              onDismissProposal={(id) =>
-                void ws.handleUpdateChatProposalStatus(id, "dismissed")
-              }
-              onApplyResearchUpdate={ws.handleApplyResearchUpdate}
-              onResolveToolCall={ws.handleResolveChatToolCall}
-              onOpenResearchTarget={(projectId, noteId) => {
-                setLeftOpen(true);
-                setSidebarMode({ kind: "project", projectId });
-                if (noteId) {
-                  void ws.handleSelectResearchNote(projectId, noteId);
-                } else {
-                  void ws.handleEnterProject(projectId);
+                    <SimpleTooltip label="Move post to another project">
+                      <div>
+                        <Select
+                          value={activePost.meta.projectId ?? INBOX_PROJECT_ID}
+                          onValueChange={(v) =>
+                            void handleMovePost(activePost.meta.id, v)
+                          }
+                        >
+                          <SelectTrigger
+                            variant="subtle"
+                            size="xs"
+                            aria-label="Project"
+                            icon={
+                              isActiveInbox ? (
+                                <Inbox className="h-3 w-3" />
+                              ) : (
+                                <Folder className="h-3 w-3" />
+                              )
+                            }
+                            className="text-[11.5px]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {ws.projects.map((p) => (
+                              <SelectItem key={p.id} value={p.id}>
+                                {p.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </SimpleTooltip>
+                  </div>
+
+                  <textarea
+                    ref={titleRef}
+                    rows={1}
+                    value={activePost.meta.title}
+                    onChange={(e) => ws.handleTitleChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        editorRef.current?.focusStart();
+                      } else if (
+                        e.key === "ArrowDown" &&
+                        e.currentTarget.selectionStart ===
+                          e.currentTarget.value.length &&
+                        e.currentTarget.selectionEnd ===
+                          e.currentTarget.value.length
+                      ) {
+                        e.preventDefault();
+                        editorRef.current?.focusStart();
+                      }
+                    }}
+                    placeholder="Untitled"
+                    className={cn(
+                      "mb-4 w-full resize-none overflow-hidden bg-transparent text-[40px] font-bold leading-[1.18] tracking-[-0.025em] text-ink placeholder:text-[rgba(55,53,47,0.2)] outline-none",
+                      pageFont === "serif" && "font-serif",
+                      pageFont === "mono" && "font-mono text-[32px]",
+                    )}
+                  />
+
+                  <RichEditor
+                    key={activePost.meta.id}
+                    ref={editorRef}
+                    postId={activePost.meta.id}
+                    postType={activePost.meta.postType}
+                    initialMarkdown={activePost.markdown}
+                    projectName={activeProject?.meta.name}
+                    projectContextPack={activeProject?.contextPack}
+                    contextPack={activePost.contextPack}
+                    recentChatTurns={activePost.chatMessages}
+                    cadence={cadence}
+                    pageFont={pageFont}
+                    onMarkdownChange={ws.handleMarkdownChange}
+                    onOutlineChange={setHeadings}
+                    onStatsChange={setStats}
+                    onTabMetrics={setTabMetrics}
+                    onMlxStarting={() => void ws.refreshMlxStatus()}
+                    onTabError={ws.handleTabError}
+                    onTabSuccess={ws.handleTabSuccess}
+                    onChatEditResolved={(chatEditId, status) =>
+                      void ws.handleUpdateChatProposalStatus(chatEditId, status)
+                    }
+                  />
+                </div>
+              )}
+            </div>
+
+            {chatOpen && (
+              <RightChat
+                messages={activePost.chatMessages}
+                sending={ws.sendingChat}
+                streamingReply={ws.streamingReply}
+                editorialModel={ws.settings.editorialModel}
+                catalogModels={ws.catalogModels}
+                providers={ws.providers}
+                chatUsage={ws.chatUsage}
+                projectName={activeProject?.meta.name}
+                activeDraftTitle={activePost.meta.title}
+                showActiveDraftBanner={ws.activeView.kind !== "post"}
+                onJumpToActiveDraft={() => {
+                  setSidebarMode({
+                    kind: "project",
+                    projectId: activePost.meta.projectId ?? INBOX_PROJECT_ID,
+                  });
+                  ws.setActiveView({
+                    kind: "post",
+                    postId: activePost.meta.id,
+                  });
+                }}
+                draftInput={chatDraftInput}
+                onChangeDraftInput={setChatDraftInput}
+                onChangeEditorialModel={(next) =>
+                  void ws.handleSelectEditorialModel(next)
                 }
-              }}
-              onClose={() => setChatOpen(false)}
-            />
-          )}
-        </main>
-      </div>
-
-      {settingsOpen && (
-        <SettingsModal
-          initialSettings={ws.settings}
-          secretStatus={ws.secretStatus}
-          providers={ws.providers}
-          models={ws.catalogModels}
-          mlxStatus={ws.mlxStatus}
-          initialSection={settingsSection}
-          onSave={ws.handleSaveSettings}
-          onUpdateModelSlot={ws.handleUpdateModelSlot}
-          onProvidersChanged={ws.handleProvidersChanged}
-          onRefreshCatalog={ws.refreshProviderCatalog}
-          onRefreshMlx={ws.refreshMlxStatus}
-          onStartMlx={ws.handleStartMlx}
-          onStopMlx={ws.handleStopMlx}
-          onVerifyProvider={ws.handleVerifyProvider}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
-
-      {ws.toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`notion-popover pointer-events-none fixed bottom-5 right-5 z-50 flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12px] font-medium ${
-            ws.toast.isError ? "text-[#c2413c]" : "text-[#37352f]"
-          }`}
-        >
-          {!ws.toast.isError && (
-            <Check className="h-3.5 w-3.5 text-[#448361]" />
-          )}
-          <span>{ws.toast.message}</span>
+                onCompactChat={() => void ws.handleCompactChat()}
+                onResetChat={() => void ws.handleResetChat()}
+                onSend={(content) => void ws.handleSendChat(content)}
+                onCancel={ws.handleCancelChat}
+                onPreviewEdit={handlePreviewChatEdit}
+                onDismissProposal={(id) =>
+                  void ws.handleUpdateChatProposalStatus(id, "dismissed")
+                }
+                onApplyResearchUpdate={ws.handleApplyResearchUpdate}
+                onResolveToolCall={ws.handleResolveChatToolCall}
+                onOpenResearchTarget={(projectId, noteId) => {
+                  setLeftOpen(true);
+                  setSidebarMode({ kind: "project", projectId });
+                  if (noteId) {
+                    void ws.handleSelectResearchNote(projectId, noteId);
+                  } else {
+                    void ws.handleEnterProject(projectId);
+                  }
+                }}
+                onClose={() => setChatOpen(false)}
+              />
+            )}
+          </main>
         </div>
-      )}
-    </div>
+
+        {settingsOpen && (
+          <SettingsModal
+            initialSettings={ws.settings}
+            secretStatus={ws.secretStatus}
+            providers={ws.providers}
+            models={ws.catalogModels}
+            mlxStatus={ws.mlxStatus}
+            initialSection={settingsSection}
+            onSave={ws.handleSaveSettings}
+            onUpdateModelSlot={ws.handleUpdateModelSlot}
+            onProvidersChanged={ws.handleProvidersChanged}
+            onRefreshCatalog={ws.refreshProviderCatalog}
+            onRefreshMlx={ws.refreshMlxStatus}
+            onStartMlx={ws.handleStartMlx}
+            onStopMlx={ws.handleStopMlx}
+            onVerifyProvider={ws.handleVerifyProvider}
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
+
+        <Toaster />
+      </div>
+    </TooltipProvider>
   );
 }

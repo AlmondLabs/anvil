@@ -33,7 +33,17 @@ import {
   apiStartProviderSignIn,
 } from "../../api.ts";
 import { invokeDesktop, isDesktop } from "../../desktop.ts";
+import { cn } from "../../lib/utils.ts";
 import { ModelPicker } from "../ModelPicker.tsx";
+import { Badge } from "../ui/badge.tsx";
+import { Button } from "../ui/button.tsx";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "../ui/collapsible.tsx";
+import { Input } from "../ui/input.tsx";
+import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 
 const SHORTLIST_IDS = [
   "anthropic",
@@ -859,49 +869,39 @@ function ProviderRow({
           baseUrl.trim() !== (provider.baseUrl ?? ""))));
 
   return (
-    <div>
-      <button
-        type="button"
-        onClick={onToggle}
-        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[#f8f8f7]"
-      >
+    <Collapsible open={open} onOpenChange={() => onToggle()}>
+      <CollapsibleTrigger className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left outline-none transition-colors hover:bg-surface-sidebar focus-visible:bg-surface-sidebar focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30">
         {open ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
         ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
         )}
         <span
-          className={`h-2 w-2 shrink-0 rounded-full ${
+          className={cn(
+            "h-2 w-2 shrink-0 rounded-full",
             provider.lastError
-              ? "bg-[#d44c47]"
+              ? "bg-danger-solid"
               : provider.connected
-                ? "bg-[#448361]"
-                : "bg-[#d5d4cf]"
-          }`}
+                ? "bg-success-dot"
+                : "bg-[#d5d4cf]",
+          )}
         />
-        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[#37352f]">
+        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">
           {provider.name}
         </span>
-        <span className="shrink-0 font-mono text-[10px] text-[#9b9a97]">
+        <span className="shrink-0 font-mono text-[10px] text-ink-muted">
           {provider.modelCount > 0 ? `${provider.modelCount} models` : ""}
         </span>
         {provider.connected && (
-          <span
-            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-              provider.lastError
-                ? "bg-[#fdebeb] text-[#c2413c]"
-                : "bg-[#edf3ec] text-[#2f6b4a]"
-            }`}
-          >
+          <Badge tone={provider.lastError ? "danger" : "success"}>
             {provider.lastError
               ? errorBadgeLabel(provider.lastError.message)
               : authBadgeLabel(provider)}
-          </span>
+          </Badge>
         )}
-      </button>
+      </CollapsibleTrigger>
 
-      {open && (
-        <div className="space-y-3 border-t border-[rgba(55,53,47,0.06)] bg-[#fafaf9] px-9 py-3">
+      <CollapsibleContent className="space-y-3 border-t border-[rgba(55,53,47,0.06)] bg-[#fafaf9] px-9 py-3">
           {provider.lastError && (
             <div className="space-y-1 rounded-[6px] border border-[rgba(212,76,71,0.25)] bg-[#fdebeb] px-3 py-2 text-[11.5px] text-[#c2413c]">
               <div className="flex items-start gap-1.5">
@@ -1093,42 +1093,41 @@ function ProviderRow({
           })()}
 
           {provider.id === "mlx-local" && (
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              className="flex items-center gap-1 text-[11px] font-medium text-[#6f6e69] hover:text-[#37352f]"
-            >
-              {advancedOpen ? (
-                <ChevronDown className="h-3 w-3" />
-              ) : (
-                <ChevronRight className="h-3 w-3" />
-              )}
-              Advanced endpoint settings
-            </button>
+            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+              <CollapsibleTrigger className="flex items-center gap-1 rounded text-[11px] font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30">
+                {advancedOpen ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+                Advanced endpoint settings
+              </CollapsibleTrigger>
+              <CollapsibleContent />
+            </Collapsible>
           )}
 
           {(provider.id !== "mlx-local" || advancedOpen) && (
             <>
               {provider.authMethods.length > 1 && (
-                <div className="inline-flex rounded-[6px] bg-[#eeede9] p-0.5">
-                  {provider.authMethods.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        setMethod(m.id);
-                        setError(null);
-                      }}
-                      className={`rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                        method === m.id
-                          ? "bg-white text-[#37352f] shadow-[0_1px_2px_rgba(15,15,15,0.08)]"
-                          : "text-[#6f6e69] hover:text-[#37352f]"
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
+                <Tabs
+                  value={method}
+                  onValueChange={(v) => {
+                    setMethod(v as "api_key" | "oauth" | "local");
+                    setError(null);
+                  }}
+                >
+                  <TabsList className="bg-[#eeede9]">
+                    {provider.authMethods.map((m) => (
+                      <TabsTrigger
+                        key={m.id}
+                        value={m.id}
+                        className="text-[11.5px]"
+                      >
+                        {m.label}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </Tabs>
               )}
 
               {method === "oauth" && activeAuthMethod?.description && (
@@ -1158,8 +1157,7 @@ function ProviderRow({
                         </button>
                       )}
                   </div>
-                  <input
-                    type="text"
+                  <Input
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
                     placeholder={
@@ -1167,7 +1165,7 @@ function ProviderRow({
                         ? "http://127.0.0.1:42425/v1"
                         : "https://api.openai.com/v1"
                     }
-                    className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
+                    className="font-mono text-[12px]"
                   />
                 </div>
               )}
@@ -1180,7 +1178,7 @@ function ProviderRow({
                       <span className="font-normal text-[#9b9a97]">(optional)</span>
                     )}
                   </span>
-                  <input
+                  <Input
                     type="password"
                     value={apiKey}
                     onChange={(e) => {
@@ -1202,7 +1200,7 @@ function ProviderRow({
                             ? "Optional Bearer token"
                             : "Stored in macOS Keychain")
                     }
-                    className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
+                    className="font-mono text-[12px]"
                   />
                 </label>
               )}
@@ -1215,7 +1213,7 @@ function ProviderRow({
                       <span className="ml-0.5 text-[#c2413c]">*</span>
                     )}
                   </span>
-                  <input
+                  <Input
                     type={field.secret ? "password" : "text"}
                     value={extraFields[field.key] ?? ""}
                     onChange={(e) =>
@@ -1230,7 +1228,7 @@ function ProviderRow({
                       }
                     }}
                     placeholder={field.placeholder}
-                    className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
+                    className="font-mono text-[12px]"
                   />
                   {field.help && (
                     <span className="block text-[10.5px] text-[#9b9a97]">
@@ -1385,9 +1383,8 @@ function ProviderRow({
             </div>
           )}
 
-          {error && <p className="text-[11.5px] text-[#c2413c]">{error}</p>}
-        </div>
-      )}
-    </div>
+          {error && <p className="text-[11.5px] text-danger">{error}</p>}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
