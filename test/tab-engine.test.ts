@@ -557,8 +557,10 @@ describe("tab-engine", () => {
     });
 
     expect(calledTools).toEqual(["search"]);
-    expect(res.toolTraces).toHaveLength(1);
-    expect(res.toolTraces[0].tool).toBe("search");
+    expect(res.toolTraces.map((t) => t.tool)).toContain("search");
+    expect(res.toolTraces.map((t) => t.tool)).toContain("propose_edit");
+    expect(res.toolTraces.every((t) => t.status === "done")).toBe(true);
+    expect(events.some((e) => e.type === "tool_trace_update")).toBe(true);
     expect(res.proposedToolCalls).toHaveLength(1);
     expect(res.proposedToolCalls[0].toolName).toBe("delete_note");
     expect(res.proposedToolCalls[0].status).toBe("pending");

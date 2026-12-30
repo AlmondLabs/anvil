@@ -192,11 +192,14 @@ export function App() {
   };
 
   const handlePreviewChatEdit = (edit: ProposedEdit): boolean => {
-    if (ws.activeView.kind !== "post" && ws.activePost) {
-      ws.setActiveView({ kind: "post", postId: ws.activePost.meta.id });
-      setTimeout(() => {
-        editorRef.current?.previewProposedEdit(edit);
-      }, 60);
+    const targetPostId = edit.postId || ws.activePost?.meta.id;
+    if (!targetPostId) return false;
+    if (ws.activeView.kind !== "post" || ws.activePost?.meta.id !== targetPostId) {
+      void ws.handleSelectPost(targetPostId).then(() => {
+        setTimeout(() => {
+          editorRef.current?.previewProposedEdit(edit);
+        }, 80);
+      });
       return true;
     }
     return editorRef.current?.previewProposedEdit(edit) ?? false;
@@ -430,6 +433,8 @@ export function App() {
             sidebarMode={sidebarMode}
             activeView={ws.activeView}
             activeProjectId={activeProjectId}
+            activeChatThreadId={ws.activeChatThread?.meta.id}
+            chatOpen={chatOpen}
             headings={headings}
             hasProviderKey={hasProviderKey}
             macDesktop={macDesktop}
@@ -452,6 +457,16 @@ export function App() {
             onCreateResearchNote={ws.handleCreateResearchNote}
             onRenameResearchNote={ws.handleRenameResearchNote}
             onDeleteResearchNote={ws.handleDeleteResearchNote}
+            onSelectChatThread={(pid, tid) => {
+              setChatOpen(true);
+              void ws.handleSelectChatThread(pid, tid);
+            }}
+            onCreateChatThread={async (pid) => {
+              setChatOpen(true);
+              await ws.handleCreateChatThread(pid);
+            }}
+            onRenameChatThread={ws.handleRenameChatThread}
+            onDeleteChatThread={ws.handleDeleteChatThread}
             onJumpToHeading={(pos) => editorRef.current?.focusHeading(pos)}
             onOpenSettings={openSettings}
           />
@@ -697,7 +712,9 @@ export function App() {
                     projectName={activeProject?.meta.name}
                     projectContextPack={activeProject?.contextPack}
                     contextPack={activePost.contextPack}
-                    recentChatTurns={activePost.chatMessages}
+                    recentChatTurns={(ws.activeChatThread?.messages ?? []).filter(
+                      (m) => m.kind !== "compaction",
+                    )}
                     cadence={cadence}
                     pageFont={pageFont}
                     onMarkdownChange={ws.handleMarkdownChange}
@@ -717,40 +734,61 @@ export function App() {
 
             {chatOpen && (
               <RightChat
-                messages={activePost.chatMessages}
+                projectId={activeProjectId}
+                projectName={viewProject?.meta.name ?? "Inbox"}
+                isInboxProject={
+                  Boolean(viewProject?.meta.isDefault) ||
+                  activeProjectId === INBOX_PROJECT_ID
+                }
+                projectThreads={viewProject?.chatThreads ?? []}
+                activeThreadId={ws.activeChatThread?.meta.id}
+                activeThreadTitle={ws.activeChatThread?.meta.title}
+                activeDocument={
+                  ws.activeView.kind === "research" && ws.activeNote
+                    ? {
+                        kind: "research",
+                        noteId: ws.activeNote.id,
+                        title: ws.activeNote.title,
+                      }
+                    : ws.activeView.kind === "empty-project"
+                      ? { kind: "empty-project" }
+                      : {
+                          kind: "post",
+                          postId: activePost.meta.id,
+                          title: activePost.meta.title,
+                        }
+                }
+                projectResearchNotes={viewProject?.researchNotes ?? []}
+                messages={ws.activeChatThread?.messages ?? []}
                 sending={ws.sendingChat}
                 streamingReply={ws.streamingReply}
                 editorialModel={ws.settings.editorialModel}
                 catalogModels={ws.catalogModels}
                 providers={ws.providers}
                 chatUsage={ws.chatUsage}
-                projectName={activeProject?.meta.name}
-                activeDraftTitle={activePost.meta.title}
-                showActiveDraftBanner={ws.activeView.kind !== "post"}
-                onJumpToActiveDraft={() => {
-                  setSidebarMode({
-                    kind: "project",
-                    projectId: activePost.meta.projectId ?? INBOX_PROJECT_ID,
-                  });
-                  ws.setActiveView({
-                    kind: "post",
-                    postId: activePost.meta.id,
-                  });
-                }}
                 draftInput={chatDraftInput}
                 onChangeDraftInput={setChatDraftInput}
                 onChangeEditorialModel={(next) =>
                   void ws.handleSelectEditorialModel(next)
                 }
+                onSelectThread={(threadId) =>
+                  void ws.handleSelectChatThread(activeProjectId, threadId)
+                }
+                onCreateThread={() => void ws.handleCreateChatThread(activeProjectId)}
                 onCompactChat={() => void ws.handleCompactChat()}
-                onResetChat={() => void ws.handleResetChat()}
-                onSend={(content) => void ws.handleSendChat(content)}
+                onSend={(content, attachments) =>
+                  void ws.handleSendChat(content, attachments)
+                }
+                onRetry={(messageId) => void ws.handleRetryChat(messageId)}
                 onCancel={ws.handleCancelChat}
                 onPreviewEdit={handlePreviewChatEdit}
                 onDismissProposal={(id) =>
                   void ws.handleUpdateChatProposalStatus(id, "dismissed")
                 }
+                onApprovePostCreation={ws.handleApprovePostCreation}
+                onOpenPost={(postId) => void ws.handleSelectPost(postId)}
                 onApplyResearchUpdate={ws.handleApplyResearchUpdate}
+                onUndoResearchWrite={ws.handleUndoResearchWrite}
                 onResolveToolCall={ws.handleResolveChatToolCall}
                 onOpenResearchTarget={(projectId, noteId) => {
                   setLeftOpen(true);

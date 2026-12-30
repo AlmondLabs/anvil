@@ -4,7 +4,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   clampThinkingLevel,
   type AssistantMessage,
+  type ImageContent,
   type Models,
+  type TextContent,
 } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
@@ -22,11 +24,15 @@ import {
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { lit, num, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type {
+  AppliedResearchWrite,
+  ChatActiveDocumentContext,
+  ChatAttachment,
   ChatMessage,
   ChatToolTrace,
   ChatUsageInfo,
   McpServerConfig,
   ProposedEdit,
+  ProposedPostCreation,
   ProposedResearchUpdate,
   ProposedToolCall,
   ResearchNote,
@@ -56,14 +62,18 @@ export interface ChatProjectContext {
   contextPack: string;
   researchNotes: ResearchNote[];
   siblingDrafts: Array<{ id: string; title: string }>;
+  posts?: Array<{ id: string; title: string }>;
 }
 
 export type ChatStreamEvent =
   | { type: "delta"; text: string }
   | { type: "thinking_delta"; text: string }
   | { type: "tool_trace"; trace: ChatToolTrace }
+  | { type: "tool_trace_update"; id: string; status: "done" | "error"; summary?: string }
   | { type: "proposed_edit"; edit: ProposedEdit }
+  | { type: "proposed_post"; post: ProposedPostCreation }
   | { type: "proposed_research"; update: ProposedResearchUpdate }
+  | { type: "research_write"; write: AppliedResearchWrite }
   | { type: "proposed_tool_call"; call: ProposedToolCall }
   | { type: "usage"; usage: NonNullable<ChatMessage["usage"]> };
 
@@ -73,9 +83,26 @@ export interface CritiqueChatResult {
   model?: string;
   usage?: ChatMessage["usage"];
   proposedEdits: ProposedEdit[];
+  proposedPostCreations: ProposedPostCreation[];
   proposedResearchUpdates: ProposedResearchUpdate[];
+  appliedResearchWrites: AppliedResearchWrite[];
   proposedToolCalls: ProposedToolCall[];
   toolTraces: ChatToolTrace[];
+}
+
+export function computeContextTokensFromMessages(messages: ChatMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m.kind === "compaction") return 0;
+    if (m.role === "assistant" && m.usage) {
+      return (
+        (m.usage.inputTokens ?? 0) +
+        (m.usage.outputTokens ?? 0) +
+        (m.usage.cacheReadTokens ?? 0)
+      );
+    }
+  }
+  return 0;
 }
 
 export function parseChatProposals(raw: string): {
@@ -211,19 +238,32 @@ function splitMarkdownBlocks(markdown: string): string[] {
     .filter(Boolean);
 }
 
-function formatEditorialRules(toolNames: string[], hasImageTool: boolean): string {
+function formatEditorialRules(
+  toolNames: string[],
+  hasImageTool: boolean,
+  directResearchWrites: boolean,
+  projectName?: string,
+): string {
+  const scopeLine = projectName
+    ? `STRICT PROJECT BOUNDARY: You are scoped exclusively to the project "${projectName}". Only read, search, propose edits for, or write documents belonging to this project. Refuse any request to read, edit, or create documents in another project or anywhere outside this project.`
+    : "You are scoped exclusively to the active draft and its project.";
   const lines = [
     "You are Anvil's critique-first editorial ideation partner.",
+    scopeLine,
     "Stay conversational and analytical: sharpen the writer's thesis, spot weak transitions, surface gaps, and ask concrete questions.",
-    "Never rewrite the article unprompted.",
+    "Never rewrite draft prose unprompted.",
     "",
-    "1) Draft edits (ONLY when the writer explicitly asks for a rewrite or replacement phrasing): call the `propose_edit` tool with verbatim `targetText` from the draft, `replacementText`, and a short `rationale`. The writer approves or rejects each diff in place.",
+    "1) Draft edits (ONLY when the writer explicitly asks for a rewrite or replacement phrasing): call the `propose_edit` tool with verbatim `targetText` from the target post, `replacementText`, short `rationale`, and optional `postId` (defaults to the active post). The writer approves or rejects each diff in place.",
     "",
-    "2) Project research updates (when the writer asks to save, add, append, replace, or organize research notes, facts, or quotes): call the `propose_research_update` tool.",
+    "2) New project posts (when the writer asks to create a new draft/post inside this project): call `propose_new_post` with `title`, `markdown`, and `rationale`. It stays behind a confirmation card before being created.",
     "",
-    "3) Workspace inspection tools: use `read_draft_sections` to read any part of long essays, `search_project_research` and `read_research_note` for project notes, and `read_sibling_draft` for companion drafts." +
+    directResearchWrites
+      ? "3) Project research notes (when the writer asks to save, add, append, replace, or organize research notes, facts, quotes, or summaries from chat or attached files): call `write_research_note`. It writes directly to the project's Research folder with an instant Undo button for the writer. Never auto-save attached files unless the writer explicitly asks."
+      : "3) Project research updates (when the writer asks to save, add, append, replace, or organize research notes, facts, or quotes): call the `propose_research_update` tool.",
+    "",
+    "4) Workspace inspection tools: use `read_draft_sections` to read numbered blocks (§1..N) of long posts, `search_project_research` and `read_research_note` for project notes, and `read_project_post` (or `read_sibling_draft`) for any post inside this project." +
       (hasImageTool
-        ? " Use `read_draft_image` to inspect images embedded in the draft (assets filenames)."
+        ? " Use `read_draft_image` to inspect images embedded in a post's assets."
         : ""),
   ];
   if (toolNames.length > 0) {
@@ -239,12 +279,13 @@ function formatProjectContextSection(
   project?: ChatProjectContext,
 ): string | undefined {
   if (!project) return undefined;
-  const parts = [`Project: ${project.name}`];
-  if (project.siblingDrafts.length > 0) {
+  const parts = [`Project: ${project.name} [projectId=${project.id}]`];
+  const allPosts = project.posts ?? project.siblingDrafts;
+  if (allPosts.length > 0) {
     parts.push(
-      `Other drafts in this project: ${project.siblingDrafts
-        .slice(0, 12)
-        .map((d) => `${d.title} (draftId=${d.id})`)
+      `Posts in this project: ${allPosts
+        .slice(0, 24)
+        .map((d) => `${d.title} [postId=${d.id}]`)
         .join(", ")}`,
     );
   }
@@ -259,7 +300,7 @@ function formatProjectContextSection(
   if (project.contextPack.trim()) {
     parts.push(
       "",
-      "Shared Project Context Pack:",
+      "Background project research digest:",
       project.contextPack.slice(0, 5000),
     );
   }
@@ -286,8 +327,27 @@ const DRAFT_PREVIEW_CAP = 12_000;
 function formatActiveDraftSection(
   postTitle: string,
   markdown: string,
+  activeDocument?: ChatActiveDocumentContext,
 ): string {
-  const header = `Active draft title: ${postTitle}`;
+  if (activeDocument?.kind === "empty-project") {
+    return "Currently open in main canvas: (no document selected — empty project view).";
+  }
+  if (activeDocument?.kind === "research") {
+    const header = `Currently open in main canvas: Research note "${activeDocument.title}" [noteId=${activeDocument.noteId}]`;
+    if (!markdown.trim()) return header;
+    if (markdown.length <= DRAFT_PREVIEW_CAP) {
+      return `${header}\n\n${markdown}`;
+    }
+    return [
+      header,
+      `[Showing first ${DRAFT_PREVIEW_CAP} of ${markdown.length} chars. Call \`read_research_note\` for details.]`,
+      "",
+      markdown.slice(0, DRAFT_PREVIEW_CAP),
+    ].join("\n");
+  }
+  const idHint = activeDocument?.kind === "post" ? ` [postId=${activeDocument.postId}]` : "";
+  const title = activeDocument?.kind === "post" ? activeDocument.title : postTitle;
+  const header = `Currently open in main canvas: Post "${title}"${idHint}`;
   if (!markdown.trim()) return header;
   if (markdown.length <= DRAFT_PREVIEW_CAP) {
     return `${header}\n\n${markdown}`;
@@ -304,12 +364,15 @@ function formatActiveDraftSection(
 export async function runCritiqueChatWithMcp(input: {
   settings: WorkspaceSettings;
   postId?: string;
+  harnessKey?: string;
   postTitle: string;
   markdown: string;
   contextPack: string;
   project?: ChatProjectContext;
+  activeDocument?: ChatActiveDocumentContext;
   history: ChatMessage[];
   userContent: string;
+  attachments?: ChatAttachment[];
   mcpManager: McpClientManager | null;
   mcpServers: McpServerConfig[];
   models?: Models;
@@ -318,7 +381,16 @@ export async function runCritiqueChatWithMcp(input: {
   storageFile?: string;
   modelsOverride?: PiModelsBundle;
   readDraftAssetPath?: (filename: string) => string | null;
+  readAttachmentPath?: (storedFilename: string) => string | null;
+  readAttachmentText?: (storedFilename: string) => string | null;
   readSiblingDraft?: (draftId: string) => { title: string; markdown: string } | null;
+  onDirectResearchWrite?: (writeInput: {
+    action: "create_note" | "append_note" | "replace_note";
+    noteId?: string;
+    title: string;
+    content: string;
+    rationale: string;
+  }) => Promise<AppliedResearchWrite>;
   onEvent?: (event: ChatStreamEvent) => void;
   signal?: AbortSignal;
 }): Promise<CritiqueChatResult> {
@@ -331,7 +403,9 @@ export async function runCritiqueChatWithMcp(input: {
       content:
         "No credentials configured for the Editorial model yet. Open Settings → Providers to connect an API key, sign in with browser OAuth, or configure a local server.",
       proposedEdits: [],
+      proposedPostCreations: [],
       proposedResearchUpdates: [],
+      appliedResearchWrites: [],
       proposedToolCalls: [],
       toolTraces: [],
     };
@@ -358,10 +432,9 @@ export async function runCritiqueChatWithMcp(input: {
   }
 
   const activeModel = models.getModel(modelRef.provider, modelRef.modelId);
-  const supportsImages =
-    Boolean(input.readDraftAssetPath) &&
-    Array.isArray(activeModel?.input) &&
-    activeModel.input.includes("image");
+  const modelSupportsVision =
+    Array.isArray(activeModel?.input) && activeModel.input.includes("image");
+  const supportsImages = Boolean(input.readDraftAssetPath) && modelSupportsVision;
   const thinkingLevel =
     activeModel?.reasoning && cfg.thinkingLevel
       ? clampThinkingLevel(activeModel, cfg.thinkingLevel)
@@ -383,111 +456,330 @@ export async function runCritiqueChatWithMcp(input: {
   }
 
   const proposedEdits: ProposedEdit[] = [];
+  const proposedPostCreations: ProposedPostCreation[] = [];
   const proposedResearchUpdates: ProposedResearchUpdate[] = [];
+  const appliedResearchWrites: AppliedResearchWrite[] = [];
   const proposedToolCalls: ProposedToolCall[] = [];
   const toolTraces: ChatToolTrace[] = [];
-  const useLiveApprovals = Boolean(input.harnessManager && input.postId);
+  const harnessKey = input.harnessKey ?? input.postId;
+  const useLiveApprovals = Boolean(input.harnessManager && harnessKey);
+
+  const allowedProjectPosts = new Map<string, { id: string; title: string }>();
+  if (input.project?.posts) {
+    for (const p of input.project.posts) allowedProjectPosts.set(p.id, p);
+  } else {
+    if (input.postId) {
+      allowedProjectPosts.set(input.postId, { id: input.postId, title: input.postTitle });
+    }
+    for (const d of input.project?.siblingDrafts ?? []) {
+      allowedProjectPosts.set(d.id, d);
+    }
+  }
+
+  const allowedNoteIds = new Set<string>(
+    (input.project?.researchNotes ?? []).map((n) => n.id),
+  );
+
+  const runWithToolTrace = async <T extends { isError?: boolean; output?: unknown }>(
+    toolName: string,
+    summary: string,
+    fn: () => Promise<T>,
+    serverId?: string,
+  ): Promise<T> => {
+    const trace: ChatToolTrace = {
+      id: randomUUID(),
+      ...(serverId ? { serverId } : {}),
+      tool: toolName,
+      summary,
+      status: "running",
+    };
+    toolTraces.push(trace);
+    input.onEvent?.({ type: "tool_trace", trace });
+    try {
+      const result = await fn();
+      trace.status = result.isError ? "error" : "done";
+      input.onEvent?.({
+        type: "tool_trace_update",
+        id: trace.id!,
+        status: trace.status,
+      });
+      return result;
+    } catch (err) {
+      trace.status = "error";
+      input.onEvent?.({
+        type: "tool_trace_update",
+        id: trace.id!,
+        status: "error",
+      });
+      throw err;
+    }
+  };
 
   const proposeEditTool = defineTool({
     name: "propose_edit",
     description:
-      "Propose a previewable inline draft diff card. Call ONLY when the writer explicitly asks for a rewrite or replacement phrasing.",
+      "Propose a previewable inline draft diff card for a post inside the active project. Call ONLY when the writer explicitly asks for a rewrite or replacement phrasing.",
     parameters: obj({
       targetText: str({
-        description: "Exact verbatim snippet from the draft to replace.",
+        description: "Exact verbatim snippet from the target post to replace.",
       }),
       replacementText: str({ description: "Proposed replacement text." }),
       rationale: str({ description: "Short reason for the suggested edit." }),
+      postId: opt(
+        str({
+          description:
+            "Optional postId inside the active project (defaults to the currently open post).",
+        }),
+      ),
     }),
     replay: "safe",
     execute: async (args) => {
-      const targetText = args.targetText.trim();
-      if (!targetText) {
-        return {
-          output: [{ type: "text", text: "targetText must be non-empty." }],
-          isError: true,
-        };
-      }
-      const edit: ProposedEdit = {
-        id: randomUUID(),
-        targetText,
-        replacementText: args.replacementText.trim(),
-        rationale: args.rationale.trim() || "Suggested revision",
-        status: "pending",
-      };
-      proposedEdits.push(edit);
-      input.onEvent?.({ type: "proposed_edit", edit });
-      return {
-        output: [
-          {
-            type: "text",
-            text: "Proposed edit card shown in chat for writer review.",
-          },
-        ],
-      };
+      return runWithToolTrace(
+        "propose_edit",
+        args.postId ? `propose_edit(${args.postId})` : "propose_edit",
+        async () => {
+          const targetText = args.targetText.trim();
+          if (!targetText) {
+            return {
+              output: [{ type: "text", text: "targetText must be non-empty." }],
+              isError: true,
+            };
+          }
+          const requestedPostId =
+            args.postId?.trim() ||
+            (input.activeDocument?.kind === "post"
+              ? input.activeDocument.postId
+              : input.postId);
+          if (
+            requestedPostId &&
+            allowedProjectPosts.size > 0 &&
+            !allowedProjectPosts.has(requestedPostId)
+          ) {
+            return {
+              output: [
+                {
+                  type: "text",
+                  text: `Access denied: post "${requestedPostId}" is outside the active project.`,
+                },
+              ],
+              isError: true,
+            };
+          }
+          const targetPost = requestedPostId
+            ? allowedProjectPosts.get(requestedPostId)
+            : undefined;
+          const edit: ProposedEdit = {
+            id: randomUUID(),
+            targetText,
+            replacementText: args.replacementText.trim(),
+            rationale: args.rationale.trim() || "Suggested revision",
+            ...(requestedPostId ? { postId: requestedPostId } : {}),
+            ...(targetPost?.title ? { postTitle: targetPost.title } : {}),
+            status: "pending",
+          };
+          proposedEdits.push(edit);
+          input.onEvent?.({ type: "proposed_edit", edit });
+          return {
+            output: [
+              {
+                type: "text",
+                text: "Proposed edit card shown in chat for writer review.",
+              },
+            ],
+          };
+        },
+      );
     },
   });
 
-  const proposeResearchTool = defineTool({
-    name: "propose_research_update",
+  const proposeNewPostTool = defineTool({
+    name: "propose_new_post",
     description:
-      "Propose a previewable card to create/append/replace a project research note or update the shared Project Context Pack.",
+      "Propose creating a new post inside the active project. Displays a confirmation card; nothing is created until the writer clicks Create Post.",
     parameters: obj({
-      action: union([
-        lit("create_note"),
-        lit("append_note"),
-        lit("replace_note"),
-        lit("update_context_pack"),
-      ]),
-      noteId: opt(
-        str({
-          description: "Optional existing noteId for append_note/replace_note.",
-        }),
-      ),
-      title: str({
-        description: "Research note title or Context Pack section heading.",
-      }),
-      content: str({ description: "Markdown research content to save." }),
-      rationale: str({ description: "Short reason for capturing this research." }),
+      title: str({ description: "Title for the new post." }),
+      markdown: str({ description: "Initial Markdown body for the new post." }),
+      rationale: str({ description: "Short reason for creating this post." }),
     }),
     replay: "safe",
     execute: async (args) => {
-      const action = args.action as ResearchUpdateAction;
-      if (!VALID_RESEARCH_ACTIONS.has(action)) {
-        return {
-          output: [
-            { type: "text", text: `Invalid action: ${String(args.action)}` },
-          ],
-          isError: true,
-        };
-      }
-      const update: ProposedResearchUpdate = {
-        id: randomUUID(),
-        action,
-        ...(args.noteId?.trim() ? { noteId: args.noteId.trim() } : {}),
-        title: args.title.trim(),
-        content: args.content.trim(),
-        rationale: args.rationale.trim() || "Save to project research",
-        status: "pending",
-      };
-      proposedResearchUpdates.push(update);
-      input.onEvent?.({ type: "proposed_research", update });
-      return {
-        output: [
-          {
-            type: "text",
-            text: "Research update card shown in chat for writer confirmation.",
-          },
-        ],
-      };
+      return runWithToolTrace(
+        "propose_new_post",
+        `propose_new_post("${args.title.trim().slice(0, 32)}")`,
+        async () => {
+          if (!input.project?.id) {
+            return {
+              output: [{ type: "text", text: "No active project available." }],
+              isError: true,
+            };
+          }
+          const title = args.title.trim();
+          if (!title) {
+            return {
+              output: [{ type: "text", text: "title must be non-empty." }],
+              isError: true,
+            };
+          }
+          const post: ProposedPostCreation = {
+            id: randomUUID(),
+            projectId: input.project.id,
+            title,
+            markdown: args.markdown.trim(),
+            rationale: args.rationale.trim() || "New post in project",
+            status: "pending",
+          };
+          proposedPostCreations.push(post);
+          input.onEvent?.({ type: "proposed_post", post });
+          return {
+            output: [
+              {
+                type: "text",
+                text: `New post proposal "${title}" shown for writer confirmation.`,
+              },
+            ],
+          };
+        },
+      );
     },
   });
+
+  const researchWriteTool = input.onDirectResearchWrite
+    ? defineTool({
+        name: "write_research_note",
+        description:
+          "Directly create, append to, or replace a Research note inside the active project. Shows an instant Undo receipt card to the writer.",
+        parameters: obj({
+          action: union([
+            lit("create_note"),
+            lit("append_note"),
+            lit("replace_note"),
+          ]),
+          noteId: opt(
+            str({
+              description: "Existing noteId (must belong to the active project) for append_note/replace_note.",
+            }),
+          ),
+          title: str({ description: "Research note title." }),
+          content: str({ description: "Markdown research content to write." }),
+          rationale: str({ description: "Short reason for saving this research." }),
+        }),
+        replay: "unsafe",
+        execute: async (args) => {
+          return runWithToolTrace(
+            "write_research_note",
+            `${args.action}("${args.title.trim().slice(0, 30)}")`,
+            async () => {
+              const targetNoteId = args.noteId?.trim() || undefined;
+              if (targetNoteId && !allowedNoteIds.has(targetNoteId)) {
+                return {
+                  output: [
+                    {
+                      type: "text",
+                      text: `Access denied: research note "${targetNoteId}" is not in the active project.`,
+                    },
+                  ],
+                  isError: true,
+                };
+              }
+              try {
+                const write = await input.onDirectResearchWrite!({
+                  action: args.action,
+                  noteId: targetNoteId,
+                  title: args.title.trim(),
+                  content: args.content.trim(),
+                  rationale: args.rationale.trim() || "Saved to project research",
+                });
+                allowedNoteIds.add(write.noteId);
+                appliedResearchWrites.push(write);
+                input.onEvent?.({ type: "research_write", write });
+                return {
+                  output: [
+                    {
+                      type: "text",
+                      text: `Wrote research note "${write.title}" [noteId=${write.noteId}] directly inside the active project. An Undo receipt card is shown in chat.`,
+                    },
+                  ],
+                };
+              } catch (err) {
+                return {
+                  output: [
+                    {
+                      type: "text",
+                      text: err instanceof Error ? err.message : String(err),
+                    },
+                  ],
+                  isError: true,
+                };
+              }
+            },
+          );
+        },
+      })
+    : defineTool({
+        name: "propose_research_update",
+        description:
+          "Propose a previewable card to create/append/replace a project research note or update the shared Project Context Pack.",
+        parameters: obj({
+          action: union([
+            lit("create_note"),
+            lit("append_note"),
+            lit("replace_note"),
+            lit("update_context_pack"),
+          ]),
+          noteId: opt(
+            str({
+              description: "Optional existing noteId for append_note/replace_note.",
+            }),
+          ),
+          title: str({
+            description: "Research note title or Context Pack section heading.",
+          }),
+          content: str({ description: "Markdown research content to save." }),
+          rationale: str({ description: "Short reason for capturing this research." }),
+        }),
+        replay: "safe",
+        execute: async (args) => {
+          const action = args.action as ResearchUpdateAction;
+          if (!VALID_RESEARCH_ACTIONS.has(action)) {
+            return {
+              output: [
+                { type: "text", text: `Invalid action: ${String(args.action)}` },
+              ],
+              isError: true,
+            };
+          }
+          const update: ProposedResearchUpdate = {
+            id: randomUUID(),
+            action,
+            ...(args.noteId?.trim() ? { noteId: args.noteId.trim() } : {}),
+            title: args.title.trim(),
+            content: args.content.trim(),
+            rationale: args.rationale.trim() || "Save to project research",
+            status: "pending",
+          };
+          proposedResearchUpdates.push(update);
+          input.onEvent?.({ type: "proposed_research", update });
+          return {
+            output: [
+              {
+                type: "text",
+                text: "Research update card shown in chat for writer confirmation.",
+              },
+            ],
+          };
+        },
+      });
 
   const readDraftSectionsTool = defineTool({
     name: "read_draft_sections",
     description:
-      "Read the outline or specific numbered blocks (§1..N) of the active draft. Use this whenever the draft is long or truncated.",
+      "Read the outline or specific numbered blocks (§1..N) of the active post or another post inside the active project.",
     parameters: obj({
+      postId: opt(
+        str({
+          description: "Optional postId inside the active project (defaults to the active post).",
+        }),
+      ),
       fromBlock: opt(
         num({ description: "1-indexed start block number (default: outline)." }),
       ),
@@ -497,137 +789,211 @@ export async function runCritiqueChatWithMcp(input: {
     }),
     replay: "safe",
     execute: async (args) => {
-      const blocks = splitMarkdownBlocks(input.markdown);
-      if (blocks.length === 0) {
-        return { output: [{ type: "text", text: "(Draft is empty)" }] };
-      }
-      const from = args.fromBlock ? Math.max(1, Math.floor(args.fromBlock)) : 0;
-      if (from === 0) {
-        const outline = blocks.map(
-          (b, i) => `§${i + 1}: ${b.replace(/\n+/g, " ").slice(0, 120)}`,
-        );
-        return {
-          output: [
-            {
-              type: "text",
-              text: `Total blocks: ${blocks.length}\n${outline.slice(0, 120).join("\n")}`,
-            },
-          ],
-        };
-      }
-      const to = args.toBlock
-        ? Math.min(blocks.length, Math.floor(args.toBlock))
-        : Math.min(blocks.length, from + 11);
-      const selected = blocks
-        .slice(from - 1, to)
-        .map((b, i) => `§${from + i}:\n${b}`)
-        .join("\n\n");
-      return {
-        output: [
-          {
-            type: "text",
-            text: selected.slice(0, 12_000) || "(Block range out of bounds)",
-          },
-        ],
-      };
+      return runWithToolTrace(
+        "read_draft_sections",
+        args.postId ? `read_draft_sections(${args.postId})` : "read_draft_sections",
+        async () => {
+          let targetMarkdown = input.markdown;
+          const requestedPostId = args.postId?.trim();
+          if (requestedPostId && requestedPostId !== input.postId) {
+            if (!allowedProjectPosts.has(requestedPostId)) {
+              return {
+                output: [
+                  {
+                    type: "text",
+                    text: `Access denied: post "${requestedPostId}" is outside the active project.`,
+                  },
+                ],
+                isError: true,
+              };
+            }
+            const loaded = input.readSiblingDraft?.(requestedPostId);
+            if (!loaded) {
+              return {
+                output: [{ type: "text", text: `Post not found: ${requestedPostId}` }],
+                isError: true,
+              };
+            }
+            targetMarkdown = loaded.markdown;
+          }
+          const blocks = splitMarkdownBlocks(targetMarkdown);
+          if (blocks.length === 0) {
+            return { output: [{ type: "text", text: "(Draft is empty)" }] };
+          }
+          const from = args.fromBlock ? Math.max(1, Math.floor(args.fromBlock)) : 0;
+          if (from === 0) {
+            const outline = blocks.map(
+              (b, i) => `§${i + 1}: ${b.replace(/\n+/g, " ").slice(0, 120)}`,
+            );
+            return {
+              output: [
+                {
+                  type: "text",
+                  text: `Total blocks: ${blocks.length}\n${outline.slice(0, 120).join("\n")}`,
+                },
+              ],
+            };
+          }
+          const to = args.toBlock
+            ? Math.min(blocks.length, Math.floor(args.toBlock))
+            : Math.min(blocks.length, from + 11);
+          const selected = blocks
+            .slice(from - 1, to)
+            .map((b, i) => `§${from + i}:\n${b}`)
+            .join("\n\n");
+          return {
+            output: [
+              {
+                type: "text",
+                text: selected.slice(0, 12_000) || "(Block range out of bounds)",
+              },
+            ],
+          };
+        },
+      );
     },
   });
 
   const searchResearchTool = defineTool({
     name: "search_project_research",
     description:
-      "Keyword search across all project research notes, returning matching snippets and noteIds.",
+      "Keyword search across all research notes inside the active project, returning matching snippets and noteIds.",
     parameters: obj({
       query: str({ description: "Search term or phrase." }),
     }),
     replay: "safe",
     execute: async (args) => {
-      const q = args.query.trim().toLowerCase();
-      const notes = input.project?.researchNotes ?? [];
-      if (notes.length === 0) {
-        return {
-          output: [{ type: "text", text: "No research notes in this project." }],
-        };
-      }
-      const hits: string[] = [];
-      for (const note of notes) {
-        const hay = `${note.title}\n${note.markdown}`.toLowerCase();
-        const idx = hay.indexOf(q);
-        if (idx === -1) continue;
-        const start = Math.max(0, idx - 80);
-        const snippet = `${note.title}\n${note.markdown}`
-          .slice(start, start + 360)
-          .replace(/\s+/g, " ");
-        hits.push(`- ${note.title} [noteId=${note.id}]: ${snippet}`);
-      }
-      return {
-        output: [
-          {
-            type: "text",
-            text:
-              hits.length > 0
-                ? hits.slice(0, 12).join("\n")
-                : `No research notes matched "${args.query}".`,
-          },
-        ],
-      };
+      return runWithToolTrace(
+        "search_project_research",
+        `search_project_research("${args.query.trim().slice(0, 28)}")`,
+        async () => {
+          const q = args.query.trim().toLowerCase();
+          const notes = input.project?.researchNotes ?? [];
+          if (notes.length === 0) {
+            return {
+              output: [{ type: "text", text: "No research notes in this project." }],
+            };
+          }
+          const hits: string[] = [];
+          for (const note of notes) {
+            const hay = `${note.title}\n${note.markdown}`.toLowerCase();
+            const idx = hay.indexOf(q);
+            if (idx === -1) continue;
+            const start = Math.max(0, idx - 80);
+            const snippet = `${note.title}\n${note.markdown}`
+              .slice(start, start + 360)
+              .replace(/\s+/g, " ");
+            hits.push(`- ${note.title} [noteId=${note.id}]: ${snippet}`);
+          }
+          return {
+            output: [
+              {
+                type: "text",
+                text:
+                  hits.length > 0
+                    ? hits.slice(0, 12).join("\n")
+                    : `No research notes matched "${args.query}".`,
+              },
+            ],
+          };
+        },
+      );
     },
   });
 
   const readResearchNoteTool = defineTool({
     name: "read_research_note",
-    description: "Read the full contents of a project research note by noteId.",
+    description:
+      "Read the full contents of a research note belonging to the active project by noteId.",
     parameters: obj({
       noteId: str({ description: "Research note ID." }),
     }),
     replay: "safe",
     execute: async (args) => {
-      const note = input.project?.researchNotes.find(
-        (n) => n.id === args.noteId.trim(),
+      return runWithToolTrace(
+        "read_research_note",
+        `read_research_note(${args.noteId.trim()})`,
+        async () => {
+          const noteId = args.noteId.trim();
+          const note = input.project?.researchNotes.find((n) => n.id === noteId);
+          if (!note) {
+            return {
+              output: [
+                {
+                  type: "text",
+                  text: `Access denied or note not found in active project: ${noteId}`,
+                },
+              ],
+              isError: true,
+            };
+          }
+          return {
+            output: [
+              {
+                type: "text",
+                text: `# ${note.title}\n\n${note.markdown.slice(0, 12_000)}`,
+              },
+            ],
+          };
+        },
       );
-      if (!note) {
-        return {
-          output: [{ type: "text", text: `Note not found: ${args.noteId}` }],
-          isError: true,
-        };
-      }
+    },
+  });
+
+  const readProjectPostImpl = async (postIdRaw: string) => {
+    const postId = postIdRaw.trim();
+    if (allowedProjectPosts.size > 0 && !allowedProjectPosts.has(postId)) {
       return {
         output: [
           {
-            type: "text",
-            text: `# ${note.title}\n\n${note.markdown.slice(0, 12_000)}`,
+            type: "text" as const,
+            text: `Access denied: post "${postId}" is outside the active project.`,
           },
         ],
+        isError: true,
       };
-    },
+    }
+    const post = input.readSiblingDraft?.(postId);
+    if (!post) {
+      return {
+        output: [{ type: "text" as const, text: `Post not found in active project: ${postId}` }],
+        isError: true,
+      };
+    }
+    return {
+      output: [
+        {
+          type: "text" as const,
+          text: `# ${post.title}\n\n${post.markdown.slice(0, 12_000)}`,
+        },
+      ],
+    };
+  };
+
+  const readProjectPostTool = defineTool({
+    name: "read_project_post",
+    description: "Read any post belonging to the active project by postId.",
+    parameters: obj({
+      postId: str({ description: "Post ID from project context." }),
+    }),
+    replay: "safe",
+    execute: async (args) =>
+      runWithToolTrace("read_project_post", `read_project_post(${args.postId.trim()})`, () =>
+        readProjectPostImpl(args.postId),
+      ),
   });
 
   const readSiblingDraftTool = defineTool({
     name: "read_sibling_draft",
-    description: "Read another draft belonging to the same project by draftId.",
+    description: "Read another post belonging to the active project by draftId.",
     parameters: obj({
-      draftId: str({ description: "Draft ID from project context." }),
+      draftId: str({ description: "Post ID from project context." }),
     }),
     replay: "safe",
-    execute: async (args) => {
-      const sibling = input.readSiblingDraft?.(args.draftId.trim());
-      if (!sibling) {
-        return {
-          output: [
-            { type: "text", text: `Sibling draft not found: ${args.draftId}` },
-          ],
-          isError: true,
-        };
-      }
-      return {
-        output: [
-          {
-            type: "text",
-            text: `# ${sibling.title}\n\n${sibling.markdown.slice(0, 12_000)}`,
-          },
-        ],
-      };
-    },
+    execute: async (args) =>
+      runWithToolTrace("read_sibling_draft", `read_sibling_draft(${args.draftId.trim()})`, () =>
+        readProjectPostImpl(args.draftId),
+      ),
   });
 
   const extraTools = supportsImages
@@ -723,35 +1089,34 @@ export async function runCritiqueChatWithMcp(input: {
           };
         }
 
-        const trace: ChatToolTrace = {
-          serverId: target.server.id,
-          tool: target.toolName,
+        return runWithToolTrace(
+          target.toolName,
           summary,
-        };
-        toolTraces.push(trace);
-        input.onEvent?.({ type: "tool_trace", trace });
-
-        try {
-          const res = await input.mcpManager.callTool(
-            target.server,
-            target.toolName,
-            args,
-          );
-          return {
-            output: [{ type: "text", text: res.text.slice(0, 6000) }],
-            isError: res.isError,
-          };
-        } catch (err) {
-          return {
-            output: [
-              {
-                type: "text",
-                text: err instanceof Error ? err.message : String(err),
-              },
-            ],
-            isError: true,
-          };
-        }
+          async () => {
+            try {
+              const res = await input.mcpManager!.callTool(
+                target.server,
+                target.toolName,
+                args,
+              );
+              return {
+                output: [{ type: "text" as const, text: res.text.slice(0, 6000) }],
+                isError: res.isError,
+              };
+            } catch (err) {
+              return {
+                output: [
+                  {
+                    type: "text" as const,
+                    text: err instanceof Error ? err.message : String(err),
+                  },
+                ],
+                isError: true,
+              };
+            }
+          },
+          target.server.id,
+        );
       },
     }),
   );
@@ -793,7 +1158,7 @@ export async function runCritiqueChatWithMcp(input: {
               input.onEvent?.({ type: "proposed_tool_call", call: proposal });
 
               const decision = await input.harnessManager!.waitForApproval(
-                input.postId!,
+                harnessKey!,
                 proposal,
                 context.abortSignal ?? input.signal,
               );
@@ -815,6 +1180,8 @@ export async function runCritiqueChatWithMcp(input: {
         formatEditorialRules(
           discoveredTools.map((t) => `${t.serverName}:${t.toolName}`),
           supportsImages,
+          Boolean(input.onDirectResearchWrite),
+          input.project?.name,
         ),
       ),
       section("project_context", () =>
@@ -827,15 +1194,21 @@ export async function runCritiqueChatWithMcp(input: {
         input.contextPack.trim() ? input.contextPack.slice(0, 4000) : undefined,
       ),
       section("active_draft", () =>
-        formatActiveDraftSection(input.postTitle, input.markdown),
+        formatActiveDraftSection(
+          input.postTitle,
+          input.markdown,
+          input.activeDocument,
+        ),
       ),
     ],
     tools: [
       proposeEditTool,
-      proposeResearchTool,
+      ...(input.project?.id ? [proposeNewPostTool] : []),
+      researchWriteTool,
       readDraftSectionsTool,
       searchResearchTool,
       readResearchNoteTool,
+      readProjectPostTool,
       readSiblingDraftTool,
       ...extraTools,
       ...mcpToolDefs,
@@ -851,9 +1224,9 @@ export async function runCritiqueChatWithMcp(input: {
   let harness: Harness;
   let shouldCloseHarness = false;
 
-  if (input.harnessManager && input.postId && input.storageFile) {
+  if (input.harnessManager && harnessKey && input.storageFile) {
     const managed = await input.harnessManager.getOrOpen(
-      input.postId,
+      harnessKey,
       input.storageFile,
       extensions,
     );
@@ -962,10 +1335,40 @@ export async function runCritiqueChatWithMcp(input: {
         }
       });
 
+      let promptText = input.userContent;
+      const imageBlocks: ImageContent[] = [];
+      for (const att of input.attachments ?? []) {
+        if (att.kind === "text" && att.storedFilename) {
+          const content = input.readAttachmentText?.(att.storedFilename);
+          if (content !== null && content !== undefined) {
+            promptText += `\n\n[Attached file: ${att.filename}]\n${content.slice(0, 24_000)}`;
+          }
+        } else if (att.kind === "image" && att.storedFilename) {
+          if (!modelSupportsVision) {
+            promptText += `\n\n[Attached image: ${att.filename} — the currently selected model does not support image inputs.]`;
+            continue;
+          }
+          const imgPath = input.readAttachmentPath?.(att.storedFilename);
+          if (imgPath) {
+            const prepared = await prepareDraftImage(imgPath, activeModel);
+            if ("image" in prepared) {
+              imageBlocks.push(prepared.image);
+            } else {
+              promptText += `\n\n[Attached image: ${att.filename} — ${prepared.note}]`;
+            }
+          }
+        }
+      }
+
+      const submissionContent: string | Array<TextContent | ImageContent> =
+        imageBlocks.length > 0
+          ? [{ type: "text", text: promptText || "Please inspect the attached image(s)." }, ...imageBlocks]
+          : promptText;
+
       const submission = await root.submit(
         {
           type: "input",
-          content: input.userContent,
+          content: submissionContent,
         },
         ctx,
       );
@@ -999,10 +1402,12 @@ export async function runCritiqueChatWithMcp(input: {
           model: `${modelRef.provider}/${modelRef.modelId}`,
           ...(usage ? { usage } : {}),
           proposedEdits: [...proposedEdits, ...parsed.proposedEdits],
+          proposedPostCreations,
           proposedResearchUpdates: [
             ...proposedResearchUpdates,
             ...parsed.proposedResearchUpdates,
           ],
+          appliedResearchWrites,
           proposedToolCalls,
           toolTraces,
         };
@@ -1012,7 +1417,9 @@ export async function runCritiqueChatWithMcp(input: {
         return {
           content: "Generation stopped.",
           proposedEdits,
+          proposedPostCreations,
           proposedResearchUpdates,
+          appliedResearchWrites,
           proposedToolCalls,
           toolTraces,
         };
@@ -1073,9 +1480,11 @@ export async function getPostChatUsage(
   storageFile: string,
   settings: WorkspaceSettings,
   models: Models,
+  messages?: ChatMessage[],
 ): Promise<ChatUsageInfo> {
   const cfg = resolveModelSlot(settings, "editorial");
   const resolvedModel = resolvePiModel(models, cfg.provider, cfg.model);
+  const contextTokens = messages ? computeContextTokensFromMessages(messages) : 0;
   const existing = harnessManager.getIfOpen(postId);
   if (!existing && !fs.existsSync(storageFile)) {
     return {
@@ -1083,6 +1492,7 @@ export async function getPostChatUsage(
       outputTokens: 0,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      contextTokens,
       totalCostUsd: 0,
       contextWindow: resolvedModel?.contextWindow ?? 128_000,
       modelId: resolvedModel?.id ?? cfg.model,
@@ -1115,6 +1525,7 @@ export async function getPostChatUsage(
     outputTokens,
     cacheReadTokens,
     cacheWriteTokens,
+    contextTokens,
     totalCostUsd,
     contextWindow: resolvedModel?.contextWindow ?? 128_000,
     modelId: resolvedModel?.id ?? cfg.model,

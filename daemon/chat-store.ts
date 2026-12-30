@@ -388,6 +388,17 @@ export class ChatHarnessManager {
     }
   }
 
+  async closePrefix(prefix: string): Promise<void> {
+    const keys = Array.from(this.open.keys()).filter((k) => k.startsWith(prefix));
+    await Promise.all(keys.map((k) => this.closePost(k)));
+    for (const [id, p] of this.pendingApprovals) {
+      if (p.postId.startsWith(prefix)) {
+        p.settle({ allow: false });
+        this.pendingApprovals.delete(id);
+      }
+    }
+  }
+
   async closeAll(): Promise<void> {
     for (const p of this.pendingApprovals.values()) {
       p.settle({ allow: false });

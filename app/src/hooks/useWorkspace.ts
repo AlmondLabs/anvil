@@ -1,35 +1,41 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiApplyResearchUpdate,
-  apiCompactChat,
+  apiApproveProjectChatPost,
+  apiCompactProjectChat,
   apiCreatePost,
   apiCreateProject,
+  apiCreateProjectChat,
   apiCreateResearchNote,
   apiCreateSnapshot,
   apiDeletePost,
   apiDeleteProject,
+  apiDeleteProjectChat,
   apiDeleteResearchNote,
-  apiGetChatUsage,
   apiGetMlxStatus,
   apiGetPost,
   apiGetProject,
+  apiGetProjectChat,
+  apiGetProjectChatUsage,
   apiGetResearchNote,
   apiGetSettings,
   apiListModels,
   apiListPosts,
   apiListProjects,
   apiListProviders,
-  apiResetChat,
-  apiResolveChatToolCall,
+  apiRenameProjectChat,
+  apiResolveProjectChatToolCall,
   apiRestoreSnapshot,
+  apiRetryProjectChat,
   apiSaveDraft,
   apiSaveResearchNote,
   apiSaveSettings,
   apiStartMlxServer,
   apiStopMlxServer,
-  apiStreamChat,
-  apiUpdateChatProposalStatus,
+  apiStreamProjectChat,
+  apiUndoProjectChatResearchWrite,
   apiUpdateProject,
+  apiUpdateProjectChatProposal,
   apiVerifyProvider,
   apiWarmMlxPrefix,
 } from "../api.ts";
@@ -39,7 +45,12 @@ import { EntitySaveQueue } from "../saveQueue.ts";
 import { DEFAULT_SETTINGS } from "../../../shared/defaults.ts";
 import {
   INBOX_PROJECT_ID,
+  type AppliedResearchWrite,
   type CatalogModelInfo,
+  type ChatActiveDocumentContext,
+  type ChatAttachmentInput,
+  type ChatThreadBundle,
+  type ChatThreadMeta,
   type ChatToolTrace,
   type ChatUsageInfo,
   type ClearSecretsInput,
@@ -51,12 +62,59 @@ import {
   type PostMeta,
   type ProjectBundle,
   type ProjectMeta,
+  type ProposedEdit,
+  type ProposedPostCreation,
   type ProposedResearchUpdate,
   type ProposedToolCall,
   type ResearchNote,
   type SecretStatus,
   type WorkspaceSettings,
 } from "../../../shared/types.ts";
+
+export interface StreamingChatReply {
+  threadId: string;
+  content: string;
+  thinking: string;
+  toolTraces: ChatToolTrace[];
+  proposedEdits: ProposedEdit[];
+  proposedPostCreations: ProposedPostCreation[];
+  proposedResearchUpdates: ProposedResearchUpdate[];
+  appliedResearchWrites: AppliedResearchWrite[];
+  proposedToolCalls: ProposedToolCall[];
+}
+
+function readStoredActiveChatMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem("anvil.activeChatByProject");
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredActiveChatMap(map: Record<string, string>): void {
+  try {
+    localStorage.setItem("anvil.activeChatByProject", JSON.stringify(map));
+  } catch {}
+}
+
+function emptyStreamingReply(threadId: string): StreamingChatReply {
+  return {
+    threadId,
+    content: "",
+    thinking: "",
+    toolTraces: [],
+    proposedEdits: [],
+    proposedPostCreations: [],
+    proposedResearchUpdates: [],
+    appliedResearchWrites: [],
+    proposedToolCalls: [],
+  };
+}
 
 const DEFAULT_SECRET_STATUS: SecretStatus = {
   backend: "keychain",
@@ -88,17 +146,22 @@ export function useWorkspace() {
   const prevMlxStateRef = useRef<MlxServerStatus["state"] | null>(null);
   const lastWarmedKeyRef = useRef<string | null>(null);
   const [chatUsage, setChatUsage] = useState<ChatUsageInfo | null>(null);
+  const [activeChatThread, setActiveChatThread] = useState<ChatThreadBundle | null>(null);
+  const [activeChatByProject, setActiveChatByProject] = useState<Record<string, string>>(
+    readStoredActiveChatMap,
+  );
   const [sendingChat, setSendingChat] = useState(false);
-  const [streamingReply, setStreamingReply] = useState<{
-    content: string;
-    thinking: string;
-    toolTraces: ChatToolTrace[];
-    proposedToolCalls: ProposedToolCall[];
-  } | null>(null);
+  const [streamingReply, setStreamingReply] = useState<StreamingChatReply | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const chatAbortRef = useRef<AbortController | null>(null);
+  const activeStreamIdRef = useRef(0);
+  const activeChatByProjectRef = useRef(activeChatByProject);
+  activeChatByProjectRef.current = activeChatByProject;
+  const projectBundlesRef = useRef(projectBundles);
+  projectBundlesRef.current = projectBundles;
+  const loadedChatProjectRef = useRef<string | null>(null);
 
   const showToast = useCallback((message: string, isError = false) => {
     if (isError) {
@@ -314,18 +377,94 @@ export function useWorkspace() {
     }
   }, [refreshProviderCatalog, showToast, reportError]);
 
-  const refreshChatUsage = useCallback(async (postId?: string) => {
-    if (!postId) {
-      setChatUsage(null);
-      return;
-    }
-    try {
-      const usage = await apiGetChatUsage(postId);
-      setChatUsage(usage);
-    } catch {
-      // Ignore usage read errors.
-    }
+  const rememberActiveChat = useCallback((projectId: string, threadId: string | null) => {
+    setActiveChatByProject((prev) => {
+      const next = { ...prev };
+      if (threadId) next[projectId] = threadId;
+      else delete next[projectId];
+      writeStoredActiveChatMap(next);
+      return next;
+    });
   }, []);
+
+  const upsertProjectChatMeta = useCallback((projectId: string, meta: ChatThreadMeta) => {
+    setProjectBundles((prev) => {
+      const cur = prev[projectId];
+      if (!cur) return prev;
+      const exists = cur.chatThreads.some((t) => t.id === meta.id);
+      const nextThreads = exists
+        ? cur.chatThreads.map((t) => (t.id === meta.id ? meta : t))
+        : [meta, ...cur.chatThreads];
+      nextThreads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return {
+        ...prev,
+        [projectId]: { ...cur, chatThreads: nextThreads },
+      };
+    });
+  }, []);
+
+  const refreshChatUsage = useCallback(
+    async (projectId?: string, threadId?: string) => {
+      if (!projectId || !threadId) {
+        setChatUsage(null);
+        return;
+      }
+      try {
+        const usage = await apiGetProjectChatUsage(projectId, threadId);
+        setChatUsage(usage);
+      } catch {
+        // Ignore usage read errors.
+      }
+    },
+    [],
+  );
+
+  const loadProjectActiveChat = useCallback(
+    async (projectId: string, bundleHint?: ProjectBundle | null) => {
+      const bundle =
+        bundleHint ??
+        projectBundlesRef.current[projectId] ??
+        (await refreshProjectBundle(projectId));
+      const threads = bundle?.chatThreads ?? [];
+      if (threads.length === 0) {
+        setActiveChatThread(null);
+        setChatUsage(null);
+        return;
+      }
+      const rememberedId = activeChatByProjectRef.current[projectId];
+      const targetId =
+        rememberedId && threads.some((t) => t.id === rememberedId)
+          ? rememberedId
+          : threads[0].id;
+      try {
+        const { thread, usage } = await apiGetProjectChat(projectId, targetId);
+        setActiveChatThread(thread);
+        setChatUsage(usage);
+        rememberActiveChat(projectId, thread.meta.id);
+      } catch {
+        setActiveChatThread(null);
+        setChatUsage(null);
+      }
+    },
+    [refreshProjectBundle, rememberActiveChat],
+  );
+
+  const currentProjectId =
+    activeView.kind === "research" || activeView.kind === "empty-project"
+      ? activeView.projectId
+      : activePost?.meta.projectId ?? INBOX_PROJECT_ID;
+
+  useEffect(() => {
+    if (loading || !currentProjectId) return;
+    if (loadedChatProjectRef.current === currentProjectId) return;
+    loadedChatProjectRef.current = currentProjectId;
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    activeStreamIdRef.current += 1;
+    setStreamingReply(null);
+    setSendingChat(false);
+    void loadProjectActiveChat(currentProjectId);
+  }, [loading, currentProjectId, loadProjectActiveChat]);
 
   const loadWorkspace = useCallback(async () => {
     try {
@@ -349,12 +488,12 @@ export function useWorkspace() {
       }
       setProjectBundles(bundleMap);
 
-      let activeId: string | undefined;
+      let initialProjectId = INBOX_PROJECT_ID;
       if (postList.length > 0) {
         const bundle = await apiGetPost(postList[0].id);
         setActivePost(bundle);
         setActiveView({ kind: "post", postId: bundle.meta.id });
-        activeId = bundle.meta.id;
+        initialProjectId = bundle.meta.projectId ?? INBOX_PROJECT_ID;
       } else {
         const created = await apiCreatePost({
           title: "Untitled",
@@ -363,9 +502,29 @@ export function useWorkspace() {
         setPosts([created.meta]);
         setActivePost(created);
         setActiveView({ kind: "post", postId: created.meta.id });
-        activeId = created.meta.id;
+        initialProjectId = created.meta.projectId ?? INBOX_PROJECT_ID;
       }
-      void refreshChatUsage(activeId);
+      loadedChatProjectRef.current = initialProjectId;
+      const initialBundle = bundleMap[initialProjectId];
+      if (initialBundle && initialBundle.chatThreads.length > 0) {
+        const rememberedId = activeChatByProjectRef.current[initialProjectId];
+        const targetId =
+          rememberedId && initialBundle.chatThreads.some((t) => t.id === rememberedId)
+            ? rememberedId
+            : initialBundle.chatThreads[0].id;
+        try {
+          const { thread, usage } = await apiGetProjectChat(initialProjectId, targetId);
+          setActiveChatThread(thread);
+          setChatUsage(usage);
+          rememberActiveChat(initialProjectId, thread.meta.id);
+        } catch {
+          setActiveChatThread(null);
+          setChatUsage(null);
+        }
+      } else {
+        setActiveChatThread(null);
+        setChatUsage(null);
+      }
       setError(null);
     } catch (err) {
       setError(
@@ -374,7 +533,7 @@ export function useWorkspace() {
     } finally {
       setLoading(false);
     }
-  }, [refreshProviderCatalog, refreshChatUsage]);
+  }, [refreshProviderCatalog, rememberActiveChat]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -394,7 +553,6 @@ export function useWorkspace() {
       if (bundle.meta.projectId) {
         void refreshProjectBundle(bundle.meta.projectId);
       }
-      void refreshChatUsage(bundle.meta.id);
     } catch (err) {
       reportError("Could not open post", err);
     }
@@ -412,7 +570,6 @@ export function useWorkspace() {
         setActivePost(bundle);
         setActiveNote(null);
         setActiveView({ kind: "post", postId: bundle.meta.id });
-        void refreshChatUsage(bundle.meta.id);
       } else {
         setActiveNote(null);
         setActiveView({ kind: "empty-project", projectId });
@@ -435,7 +592,6 @@ export function useWorkspace() {
       setActiveNote(null);
       setActiveView({ kind: "post", postId: created.meta.id });
       void refreshProjectBundle(created.meta.projectId ?? projectId);
-      void refreshChatUsage(created.meta.id);
     } catch (err) {
       reportError("Could not create post", err);
     }
@@ -457,12 +613,10 @@ export function useWorkspace() {
           const next = await apiGetPost(nextInProject.id);
           setActivePost(next);
           setActiveView({ kind: "post", postId: next.meta.id });
-          void refreshChatUsage(next.meta.id);
         } else if (updatedList.length > 0) {
           const fallback = await apiGetPost(updatedList[0].id);
           setActivePost(fallback);
           setActiveView({ kind: "empty-project", projectId: deletingProjectId });
-          void refreshChatUsage(fallback.meta.id);
         }
       }
       showToast("Post deleted");
@@ -512,6 +666,19 @@ export function useWorkspace() {
         delete next[projectId];
         return next;
       });
+      rememberActiveChat(projectId, null);
+      if (loadedChatProjectRef.current === projectId) {
+        loadedChatProjectRef.current = null;
+      }
+      if (activeChatThread?.meta.projectId === projectId) {
+        chatAbortRef.current?.abort();
+        chatAbortRef.current = null;
+        activeStreamIdRef.current += 1;
+        setActiveChatThread(null);
+        setStreamingReply(null);
+        setSendingChat(false);
+        setChatUsage(null);
+      }
       const updatedList = await apiListPosts();
       setPosts(updatedList);
       void refreshProjectBundle(INBOX_PROJECT_ID);
@@ -535,7 +702,6 @@ export function useWorkspace() {
           setActivePost(next);
           setActiveNote(null);
           setActiveView({ kind: "post", postId: next.meta.id });
-          void refreshChatUsage(next.meta.id);
         } else {
           setActiveNote(null);
           setActiveView({ kind: "empty-project", projectId: INBOX_PROJECT_ID });
@@ -600,7 +766,25 @@ export function useWorkspace() {
       `note:${projectId}:${noteId}`,
       patch,
       async (merged, keepalive) => {
-        await apiSaveResearchNote(projectId, noteId, merged, { keepalive });
+        const saved = await apiSaveResearchNote(projectId, noteId, merged, { keepalive });
+        setProjectBundles((prev) => {
+          const cur = prev[projectId];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [projectId]: {
+              ...cur,
+              researchNotes: cur.researchNotes.map((n) =>
+                n.id === noteId
+                  ? { ...n, title: saved.title, updatedAt: saved.updatedAt }
+                  : n,
+              ),
+            },
+          };
+        });
+        setActiveNote((prev) =>
+          prev && prev.id === noteId ? { ...prev, updatedAt: saved.updatedAt } : prev,
+        );
       },
       350,
     );
@@ -765,119 +949,387 @@ export function useWorkspace() {
     chatAbortRef.current = null;
   }, []);
 
-  const handleSendChat = async (content: string) => {
-    if (!activePost) return;
-    const postId = activePost.meta.id;
+  const buildActiveDocumentContext = useCallback((): ChatActiveDocumentContext => {
+    if (activeView.kind === "research" && activeNote) {
+      return { kind: "research", noteId: activeNote.id, title: activeNote.title };
+    }
+    if (activeView.kind === "empty-project") {
+      return { kind: "empty-project" };
+    }
+    if (activePost) {
+      return {
+        kind: "post",
+        postId: activePost.meta.id,
+        title: activePost.meta.title,
+      };
+    }
+    return { kind: "empty-project" };
+  }, [activeView, activeNote, activePost]);
+
+  const handleSelectChatThread = async (projectId: string, threadId: string) => {
+    if (activeChatThread?.meta.id === threadId && activeChatThread.meta.projectId === projectId) {
+      return;
+    }
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    activeStreamIdRef.current += 1;
+    setStreamingReply(null);
+    setSendingChat(false);
+    try {
+      const { thread, usage } = await apiGetProjectChat(projectId, threadId);
+      loadedChatProjectRef.current = projectId;
+      setActiveChatThread(thread);
+      setChatUsage(usage);
+      rememberActiveChat(projectId, thread.meta.id);
+    } catch (err) {
+      reportError("Could not open chat", err);
+    }
+  };
+
+  const handleCreateChatThread = async (
+    projectId: string = currentProjectId,
+  ): Promise<ChatThreadBundle | null> => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    activeStreamIdRef.current += 1;
+    setStreamingReply(null);
+    setSendingChat(false);
+    try {
+      const created = await apiCreateProjectChat(projectId);
+      loadedChatProjectRef.current = projectId;
+      upsertProjectChatMeta(projectId, created.meta);
+      setActiveChatThread(created);
+      rememberActiveChat(projectId, created.meta.id);
+      setChatUsage(null);
+      return created;
+    } catch (err) {
+      reportError("Could not create chat", err);
+      return null;
+    }
+  };
+
+  const handleRenameChatThread = async (
+    projectId: string,
+    threadId: string,
+    title: string,
+  ) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    try {
+      const meta = await apiRenameProjectChat(projectId, threadId, trimmed);
+      upsertProjectChatMeta(projectId, meta);
+      setActiveChatThread((prev) =>
+        prev && prev.meta.id === threadId ? { ...prev, meta } : prev,
+      );
+      showToast("Chat renamed");
+    } catch (err) {
+      reportError("Could not rename chat", err);
+    }
+  };
+
+  const handleDeleteChatThread = async (projectId: string, threadId: string) => {
+    try {
+      if (activeChatThread?.meta.id === threadId) {
+        chatAbortRef.current?.abort();
+        chatAbortRef.current = null;
+        activeStreamIdRef.current += 1;
+        setStreamingReply(null);
+        setSendingChat(false);
+      }
+      await apiDeleteProjectChat(projectId, threadId);
+      const updatedBundle = await refreshProjectBundle(projectId);
+      if (activeChatThread?.meta.id === threadId) {
+        const remaining = updatedBundle?.chatThreads ?? [];
+        if (remaining.length > 0) {
+          const { thread, usage } = await apiGetProjectChat(projectId, remaining[0].id);
+          setActiveChatThread(thread);
+          setChatUsage(usage);
+          rememberActiveChat(projectId, thread.meta.id);
+        } else {
+          setActiveChatThread(null);
+          setChatUsage(null);
+          rememberActiveChat(projectId, null);
+        }
+      }
+      showToast("Chat deleted");
+    } catch (err) {
+      reportError("Could not delete chat", err);
+    }
+  };
+
+  const applyResearchSyncAfterWrite = useCallback(
+    (projectId: string, project?: ProjectBundle) => {
+      if (!project) return;
+      setProjectBundles((prev) => ({ ...prev, [projectId]: project }));
+      setProjects((prev) =>
+        prev.map((p) => (p.id === project.meta.id ? project.meta : p)),
+      );
+      if (activeView.kind === "research" && activeView.projectId === projectId && activeNote) {
+        void apiGetResearchNote(projectId, activeNote.id)
+          .then((fresh) => {
+            setActiveNote((cur) => (cur && cur.id === fresh.id ? fresh : cur));
+          })
+          .catch(() => {});
+      }
+    },
+    [activeView, activeNote],
+  );
+
+  const makeStreamHandlers = (
+    streamId: number,
+    projectId: string,
+    threadId: string,
+    onAddedUser?: (id: string) => void,
+  ) => ({
+    onUserMessage: (msg: ChatThreadBundle["messages"][number], meta?: ChatThreadMeta) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      onAddedUser?.(msg.id);
+      if (meta) upsertProjectChatMeta(projectId, meta);
+      setActiveChatThread((prev) => {
+        if (!prev || prev.meta.id !== threadId) return prev;
+        return {
+          meta: meta ?? prev.meta,
+          messages: prev.messages.some((m) => m.id === msg.id)
+            ? prev.messages
+            : [...prev.messages, msg],
+        };
+      });
+    },
+    onDelta: (text: string) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return { ...base, content: base.content + text };
+      });
+    },
+    onThinkingDelta: (text: string) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return { ...base, thinking: base.thinking + text };
+      });
+    },
+    onToolTrace: (trace: ChatToolTrace) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return { ...base, toolTraces: [...base.toolTraces, trace] };
+      });
+    },
+    onToolTraceUpdate: (id: string, status: "done" | "error", summary?: string) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return {
+          ...base,
+          toolTraces: base.toolTraces.map((t) =>
+            t.id === id ? { ...t, status, ...(summary ? { summary } : {}) } : t,
+          ),
+        };
+      });
+    },
+    onProposedEdit: (edit: ProposedEdit) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return { ...base, proposedEdits: [...base.proposedEdits, edit] };
+      });
+    },
+    onProposedPost: (post: ProposedPostCreation) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return {
+          ...base,
+          proposedPostCreations: [...base.proposedPostCreations, post],
+        };
+      });
+    },
+    onProposedResearch: (update: ProposedResearchUpdate) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return {
+          ...base,
+          proposedResearchUpdates: [...base.proposedResearchUpdates, update],
+        };
+      });
+    },
+    onResearchWrite: (write: AppliedResearchWrite) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return {
+          ...base,
+          appliedResearchWrites: [...base.appliedResearchWrites, write],
+        };
+      });
+      void refreshProjectBundle(projectId);
+      if (
+        activeView.kind === "research" &&
+        activeView.projectId === projectId &&
+        activeNote?.id === write.noteId
+      ) {
+        void apiGetResearchNote(projectId, write.noteId)
+          .then((fresh) => setActiveNote((cur) => (cur && cur.id === fresh.id ? fresh : cur)))
+          .catch(() => {});
+      }
+    },
+    onProposedToolCall: (call: ProposedToolCall) => {
+      if (activeStreamIdRef.current !== streamId) return;
+      setStreamingReply((prev) => {
+        const base = prev ?? emptyStreamingReply(threadId);
+        return { ...base, proposedToolCalls: [...base.proposedToolCalls, call] };
+      });
+    },
+  });
+
+  const handleSendChat = async (
+    content: string,
+    attachments: ChatAttachmentInput[] = [],
+  ) => {
+    const projectId = currentProjectId;
+    if (!projectId) return;
+    await flushAllSaves();
+
+    let thread =
+      activeChatThread && activeChatThread.meta.projectId === projectId
+        ? activeChatThread
+        : null;
+    if (!thread) {
+      thread = await handleCreateChatThread(projectId);
+      if (!thread) return;
+    }
+
+    const threadId = thread.meta.id;
     chatAbortRef.current?.abort();
     const controller = new AbortController();
     chatAbortRef.current = controller;
+    const streamId = activeStreamIdRef.current + 1;
+    activeStreamIdRef.current = streamId;
 
     setSendingChat(true);
-    setStreamingReply({
-      content: "",
-      thinking: "",
-      toolTraces: [],
-      proposedToolCalls: [],
-    });
+    setStreamingReply(emptyStreamingReply(threadId));
     let addedUserId: string | null = null;
+
     try {
-      await flushAllSaves();
-      const { userMessage, assistantMessage } = await apiStreamChat(
-        postId,
-        content,
+      const result = await apiStreamProjectChat(
+        projectId,
+        threadId,
         {
-          onUserMessage: (msg) => {
-            addedUserId = msg.id;
-            setActivePost((prev) =>
-              prev && prev.meta.id === postId
-                ? {
-                    ...prev,
-                    chatMessages: prev.chatMessages.some((m) => m.id === msg.id)
-                      ? prev.chatMessages
-                      : [...prev.chatMessages, msg],
-                  }
-                : prev,
-            );
-          },
-          onDelta: (text) => {
-            setStreamingReply((prev) => ({
-              content: (prev?.content ?? "") + text,
-              thinking: prev?.thinking ?? "",
-              toolTraces: prev?.toolTraces ?? [],
-              proposedToolCalls: prev?.proposedToolCalls ?? [],
-            }));
-          },
-          onThinkingDelta: (text) => {
-            setStreamingReply((prev) => ({
-              content: prev?.content ?? "",
-              thinking: (prev?.thinking ?? "") + text,
-              toolTraces: prev?.toolTraces ?? [],
-              proposedToolCalls: prev?.proposedToolCalls ?? [],
-            }));
-          },
-          onToolTrace: (trace) => {
-            setStreamingReply((prev) => ({
-              content: prev?.content ?? "",
-              thinking: prev?.thinking ?? "",
-              toolTraces: [...(prev?.toolTraces ?? []), trace],
-              proposedToolCalls: prev?.proposedToolCalls ?? [],
-            }));
-          },
-          onProposedToolCall: (call) => {
-            setStreamingReply((prev) => ({
-              content: prev?.content ?? "",
-              thinking: prev?.thinking ?? "",
-              toolTraces: prev?.toolTraces ?? [],
-              proposedToolCalls: [...(prev?.proposedToolCalls ?? []), call],
-            }));
-          },
+          content,
+          activeDocument: buildActiveDocumentContext(),
+          attachments,
         },
+        makeStreamHandlers(streamId, projectId, threadId, (id) => {
+          addedUserId = id;
+        }),
         controller.signal,
       );
-      setActivePost((prev) => {
-        if (!prev || prev.meta.id !== postId) return prev;
+      if (activeStreamIdRef.current !== streamId) return;
+      if (result.threadMeta) upsertProjectChatMeta(projectId, result.threadMeta);
+      setActiveChatThread((prev) => {
+        if (!prev || prev.meta.id !== threadId) return prev;
+        const userMsg = result.userMessage;
         const withUser =
-          addedUserId || prev.chatMessages.some((m) => m.id === userMessage.id)
-            ? prev.chatMessages
-            : [...prev.chatMessages, userMessage];
+          !userMsg || addedUserId || prev.messages.some((m) => m.id === userMsg.id)
+            ? prev.messages
+            : [...prev.messages, userMsg];
         return {
-          ...prev,
-          chatMessages: [...withUser, assistantMessage],
+          meta: result.threadMeta ?? prev.meta,
+          messages: [...withUser, result.assistantMessage],
         };
       });
-      void refreshChatUsage(postId);
+      if (result.usage) setChatUsage(result.usage);
+      applyResearchSyncAfterWrite(projectId, result.project);
     } catch (err) {
-      if ((err as { name?: string })?.name !== "AbortError") {
+      if ((err as { name?: string })?.name !== "AbortError" && activeStreamIdRef.current === streamId) {
         reportError("Chat request failed", err);
       }
     } finally {
-      if (chatAbortRef.current === controller) {
+      if (activeStreamIdRef.current === streamId) {
         chatAbortRef.current = null;
+        setStreamingReply(null);
+        setSendingChat(false);
       }
-      setStreamingReply(null);
-      setSendingChat(false);
+    }
+  };
+
+  const handleRetryChat = async (assistantMessageId: string) => {
+    if (!activeChatThread) return;
+    const projectId = activeChatThread.meta.projectId;
+    const threadId = activeChatThread.meta.id;
+    await flushAllSaves();
+
+    chatAbortRef.current?.abort();
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+    const streamId = activeStreamIdRef.current + 1;
+    activeStreamIdRef.current = streamId;
+
+    const targetIdx = activeChatThread.messages.findIndex(
+      (m) => m.id === assistantMessageId,
+    );
+    if (targetIdx !== -1) {
+      setActiveChatThread((prev) =>
+        prev && prev.meta.id === threadId
+          ? { ...prev, messages: prev.messages.slice(0, targetIdx) }
+          : prev,
+      );
+    }
+
+    setSendingChat(true);
+    setStreamingReply(emptyStreamingReply(threadId));
+    try {
+      const result = await apiRetryProjectChat(
+        projectId,
+        threadId,
+        {
+          messageId: assistantMessageId,
+          activeDocument: buildActiveDocumentContext(),
+        },
+        makeStreamHandlers(streamId, projectId, threadId),
+        controller.signal,
+      );
+      if (activeStreamIdRef.current !== streamId) return;
+      if (result.threadMeta) upsertProjectChatMeta(projectId, result.threadMeta);
+      setActiveChatThread((prev) =>
+        prev && prev.meta.id === threadId
+          ? {
+              meta: result.threadMeta ?? prev.meta,
+              messages: result.messages ?? [...prev.messages, result.assistantMessage],
+            }
+          : prev,
+      );
+      if (result.usage) setChatUsage(result.usage);
+      applyResearchSyncAfterWrite(projectId, result.project);
+    } catch (err) {
+      if ((err as { name?: string })?.name !== "AbortError" && activeStreamIdRef.current === streamId) {
+        reportError("Retry failed", err);
+        void loadProjectActiveChat(projectId);
+      }
+    } finally {
+      if (activeStreamIdRef.current === streamId) {
+        chatAbortRef.current = null;
+        setStreamingReply(null);
+        setSendingChat(false);
+      }
     }
   };
 
   const handleCompactChat = async () => {
-    if (!activePost) return;
+    if (!activeChatThread) return;
+    const projectId = activeChatThread.meta.projectId;
+    const threadId = activeChatThread.meta.id;
     try {
-      const res = await apiCompactChat(activePost.meta.id);
+      const res = await apiCompactProjectChat(projectId, threadId);
+      setActiveChatThread((prev) =>
+        prev && prev.meta.id === threadId ? { ...prev, messages: res.messages } : prev,
+      );
+      setChatUsage(res.usage);
       showToast(res.compacted ? "Chat context compacted" : "Nothing to compact yet");
-      void refreshChatUsage(activePost.meta.id);
     } catch (err) {
       reportError("Compaction failed", err);
-    }
-  };
-
-  const handleResetChat = async () => {
-    if (!activePost) return;
-    try {
-      await apiResetChat(activePost.meta.id);
-      showToast("Model context reset (history preserved)");
-      void refreshChatUsage(activePost.meta.id);
-    } catch (err) {
-      reportError("Could not reset context", err);
     }
   };
 
@@ -887,7 +1339,10 @@ export function useWorkspace() {
       const saved = await apiSaveSettings({ editorialModel: nextSlot });
       setSettings(saved.settings);
       setSecretStatus(saved.secretStatus);
-      void refreshChatUsage(activePost?.meta.id);
+      void refreshChatUsage(
+        activeChatThread?.meta.projectId,
+        activeChatThread?.meta.id,
+      );
     } catch (err) {
       reportError("Could not switch model", err);
     }
@@ -910,18 +1365,76 @@ export function useWorkspace() {
     status: "pending" | "accepted" | "rejected" | "applied" | "dismissed",
     appliedTarget?: { projectId: string; noteId?: string },
   ) => {
-    if (!activePost) return;
+    if (!activeChatThread) return;
+    const projectId = activeChatThread.meta.projectId;
+    const threadId = activeChatThread.meta.id;
     try {
-      const { chatMessages } = await apiUpdateChatProposalStatus(
-        activePost.meta.id,
+      const { messages } = await apiUpdateProjectChatProposal(
+        projectId,
+        threadId,
         proposalId,
         { status, appliedTarget },
       );
-      setActivePost((prev) =>
-        prev && prev.meta.id === activePost.meta.id ? { ...prev, chatMessages } : prev,
+      setActiveChatThread((prev) =>
+        prev && prev.meta.id === threadId ? { ...prev, messages } : prev,
       );
     } catch (err) {
       reportError("Could not update proposal status", err);
+    }
+  };
+
+  const handleApprovePostCreation = async (
+    proposalId: string,
+  ): Promise<PostBundle | null> => {
+    if (!activeChatThread) return null;
+    const projectId = activeChatThread.meta.projectId;
+    const threadId = activeChatThread.meta.id;
+    try {
+      const { post, messages } = await apiApproveProjectChatPost(
+        projectId,
+        threadId,
+        proposalId,
+      );
+      setActiveChatThread((prev) =>
+        prev && prev.meta.id === threadId ? { ...prev, messages } : prev,
+      );
+      const updatedList = await apiListPosts();
+      setPosts(updatedList);
+      showToast(`Created "${post.meta.title}"`);
+      return post;
+    } catch (err) {
+      reportError("Could not create post", err);
+      return null;
+    }
+  };
+
+  const handleUndoResearchWrite = async (writeId: string): Promise<boolean> => {
+    if (!activeChatThread) return false;
+    const projectId = activeChatThread.meta.projectId;
+    const threadId = activeChatThread.meta.id;
+    try {
+      await flushAllSaves();
+      const res = await apiUndoProjectChatResearchWrite(
+        projectId,
+        threadId,
+        writeId,
+      );
+      setActiveChatThread((prev) =>
+        prev && prev.meta.id === threadId ? { ...prev, messages: res.messages } : prev,
+      );
+      setProjectBundles((prev) => ({ ...prev, [projectId]: res.project }));
+      if (activeView.kind === "research" && activeView.projectId === projectId) {
+        if (res.note === null) {
+          await handleEnterProject(projectId);
+        } else if (res.note && activeNote?.id === res.note.id) {
+          setActiveNote(res.note);
+        }
+      }
+      showToast("Research write undone");
+      return true;
+    } catch (err) {
+      reportError("Could not undo research write", err);
+      return false;
     }
   };
 
@@ -929,10 +1442,13 @@ export function useWorkspace() {
     callId: string,
     decision: "approve" | "reject",
   ) => {
-    if (!activePost) return;
+    if (!activeChatThread) return;
+    const projectId = activeChatThread.meta.projectId;
+    const threadId = activeChatThread.meta.id;
     try {
-      const res = await apiResolveChatToolCall(
-        activePost.meta.id,
+      const res = await apiResolveProjectChatToolCall(
+        projectId,
+        threadId,
         callId,
         decision,
       );
@@ -951,10 +1467,8 @@ export function useWorkspace() {
         );
         return;
       }
-      setActivePost((prev) =>
-        prev && prev.meta.id === activePost.meta.id
-          ? { ...prev, chatMessages: res.chatMessages }
-          : prev,
+      setActiveChatThread((prev) =>
+        prev && prev.meta.id === threadId ? { ...prev, messages: res.messages } : prev,
       );
       if (decision === "approve") {
         showToast(res.result?.isError ? "Tool returned an error" : "Tool executed", res.result?.isError);
@@ -967,11 +1481,10 @@ export function useWorkspace() {
   const handleApplyResearchUpdate = async (
     update: ProposedResearchUpdate,
   ): Promise<{ projectId: string; noteId?: string } | null> => {
-    if (!activePost) return null;
+    if (!currentProjectId) return null;
     try {
       await flushAllSaves();
-      const targetProjectId =
-        update.projectId || activePost.meta.projectId || INBOX_PROJECT_ID;
+      const targetProjectId = update.projectId || currentProjectId;
 
       const res = await apiApplyResearchUpdate(targetProjectId, {
         action: update.action,
@@ -1019,13 +1532,17 @@ export function useWorkspace() {
         setSecretStatus(saved.secretStatus);
         void refreshMlxStatus();
         void refreshProviderCatalog();
-        void refreshChatUsage(activePost?.meta.id);
+        void refreshChatUsage(
+          activeChatThread?.meta.projectId,
+          activeChatThread?.meta.id,
+        );
       } catch (err) {
         reportError("Could not switch model", err);
       }
     },
     [
-      activePost?.meta.id,
+      activeChatThread?.meta.projectId,
+      activeChatThread?.meta.id,
       refreshChatUsage,
       refreshMlxStatus,
       refreshProviderCatalog,
@@ -1042,7 +1559,10 @@ export function useWorkspace() {
       setSettings(saved.settings);
       setSecretStatus(saved.secretStatus);
       void refreshProviderCatalog();
-      void refreshChatUsage(activePost?.meta.id);
+      void refreshChatUsage(
+        activeChatThread?.meta.projectId,
+        activeChatThread?.meta.id,
+      );
       showToast("Settings saved");
     } catch (err) {
       reportError("Could not save settings", err);
@@ -1118,6 +1638,7 @@ export function useWorkspace() {
     catalogModels,
     mlxStatus,
     chatUsage,
+    activeChatThread,
     sendingChat,
     streamingReply,
     showToast,
@@ -1133,8 +1654,11 @@ export function useWorkspace() {
     handleTabSuccess,
     handleVerifyProvider,
     handleSelectEditorialModel,
+    handleSelectChatThread,
+    handleCreateChatThread,
+    handleRenameChatThread,
+    handleDeleteChatThread,
     handleCompactChat,
-    handleResetChat,
     flushAllSaves,
     handleSelectPost,
     handleEnterProject,
@@ -1154,8 +1678,11 @@ export function useWorkspace() {
     handleCreateSnapshot,
     handleRestoreSnapshot,
     handleSendChat,
+    handleRetryChat,
     handleCancelChat,
     handleUpdateChatProposalStatus,
+    handleApprovePostCreation,
+    handleUndoResearchWrite,
     handleResolveChatToolCall,
     handleApplyResearchUpdate,
     handleSaveSettings,

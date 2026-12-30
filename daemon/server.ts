@@ -1,44 +1,60 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
   appendChatMessage,
+  appendProjectChatMessage,
   appendTrajectoryEvent,
   appendTrajectorySettle,
   applyResearchUpdate,
   createPost,
   createProject,
+  createProjectChatThread,
   createResearchNote,
   createSnapshot,
   defaultDataDir,
   deletePost,
   deleteProject,
+  deleteProjectChatThread,
   deleteResearchNote,
   ensureStarterPost,
   findChatToolCall,
+  findProjectChatPostCreation,
+  findProjectChatToolCall,
   getPost,
   getProject,
+  getProjectChatThread,
   getResearchNote,
   getTrajectoryStats,
   listPosts,
+  listProjectChatThreads,
   listProjects,
   listResearchNotes,
   listResearchNotesFull,
   listSnapshots,
   migrateProjectWorkspace,
+  projectChatSqlitePath,
   readAssetPath,
+  readChatAttachmentPath,
+  readChatAttachmentText,
   readProjectAssetPath,
   restoreSnapshot,
   saveAsset,
+  saveChatAttachment,
   saveContextPack,
   savePostDraft,
   saveProjectAsset,
   saveProjectContextPack,
   saveResearchNote,
+  truncateProjectChatForRetry,
+  undoProjectChatResearchWrite,
   updateChatProposalStatus,
   updateProject,
+  updateProjectChatProposalStatus,
+  updateProjectChatThread,
 } from "./storage.ts";
 import {
   createKeychainSecrets,
@@ -79,6 +95,10 @@ import { AnvilProviders, deviceIdIn } from "./providers.ts";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import {
   INBOX_PROJECT_ID,
+  type AppliedResearchWrite,
+  type ChatActiveDocumentContext,
+  type ChatAttachment,
+  type ChatAttachmentInput,
   type ClearSecretsInput,
   type CmdKRequest,
   type ModelSlotRole,
@@ -106,6 +126,9 @@ const MIME_TYPES: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".gif": "image/gif",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
 };
 
 class HttpError extends Error {
@@ -784,10 +807,780 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             });
             return;
           }
+          await harnessManager.closePrefix(`${projectId}:`);
           const ok = deleteProject(dataDir, projectId);
           sendJson(res, ok ? 200 : 404, { ok });
           return;
         }
+      }
+
+      // -----------------------------------------------------------------
+      // Project-scoped Multi-thread Chats & Ephemeral Attachments
+      // -----------------------------------------------------------------
+      const loadProjectChatInputs = (
+        projectId: string,
+        activeDocument?: ChatActiveDocumentContext,
+      ) => {
+        const project = getProject(dataDir, projectId);
+        if (!project) return null;
+        const projectPosts = listPosts(dataDir)
+          .filter((p) => p.projectId === projectId)
+          .map((p) => ({ id: p.id, title: p.title }));
+        const researchNotes = listResearchNotesFull(dataDir, projectId);
+
+        let activePostId: string | undefined;
+        let activeTitle = project.meta.name;
+        let activeMarkdown = "";
+        let activeContextPack = "";
+
+        if (activeDocument?.kind === "post") {
+          const activePost = getPost(dataDir, activeDocument.postId);
+          if (activePost && activePost.meta.projectId === projectId) {
+            activePostId = activePost.meta.id;
+            activeTitle = activePost.meta.title;
+            activeMarkdown = activePost.markdown;
+            activeContextPack = activePost.contextPack;
+          }
+        } else if (activeDocument?.kind === "research") {
+          const activeNote = getResearchNote(dataDir, projectId, activeDocument.noteId);
+          if (activeNote) {
+            activeTitle = activeNote.title;
+            activeMarkdown = activeNote.markdown;
+          }
+        }
+
+        const siblingDrafts = projectPosts.filter((p) => p.id !== activePostId);
+        const allowedPostIds = new Set(projectPosts.map((p) => p.id));
+
+        return {
+          project,
+          projectContext: {
+            id: project.meta.id,
+            name: project.meta.name,
+            contextPack: project.contextPack,
+            researchNotes,
+            siblingDrafts,
+            posts: projectPosts,
+          },
+          activePostId,
+          activeTitle,
+          activeMarkdown,
+          activeContextPack,
+          readSiblingDraft: (draftId: string) => {
+            if (!allowedPostIds.has(draftId)) return null;
+            const sib = getPost(dataDir, draftId);
+            if (!sib || sib.meta.projectId !== projectId) return null;
+            return { title: sib.meta.title, markdown: sib.markdown };
+          },
+          readDraftAssetPath: (filename: string) => {
+            if (activePostId) {
+              const p = readAssetPath(dataDir, activePostId, filename);
+              if (p) return p;
+            }
+            return readProjectAssetPath(dataDir, projectId, filename);
+          },
+          makeDirectResearchWrite:
+            () =>
+            async (writeInput: {
+              action: "create_note" | "append_note" | "replace_note";
+              noteId?: string;
+              title: string;
+              content: string;
+              rationale: string;
+            }): Promise<AppliedResearchWrite> => {
+              const currentProject = getProject(dataDir, projectId);
+              if (!currentProject) {
+                throw new Error(`Project not found: ${projectId}`);
+              }
+              let existingNote = null;
+              if (writeInput.action !== "create_note") {
+                if (writeInput.noteId) {
+                  existingNote = getResearchNote(dataDir, projectId, writeInput.noteId);
+                } else {
+                  const lower = writeInput.title.trim().toLowerCase();
+                  const hit = currentProject.researchNotes.find(
+                    (n) => n.title.trim().toLowerCase() === lower,
+                  );
+                  if (hit) {
+                    existingNote = getResearchNote(dataDir, projectId, hit.id);
+                  }
+                }
+              }
+              const previousState = existingNote
+                ? {
+                    title: existingNote.title,
+                    markdown: existingNote.markdown,
+                    updatedAt: existingNote.updatedAt,
+                  }
+                : null;
+              const applied = applyResearchUpdate(dataDir, projectId, {
+                action: writeInput.action,
+                noteId: existingNote?.id ?? writeInput.noteId,
+                title: writeInput.title,
+                content: writeInput.content,
+                source: "chat",
+              });
+              scheduleProjectDigestRefresh(projectId);
+              if (!applied.note) {
+                throw new Error("Research write did not produce a note.");
+              }
+              return {
+                id: randomUUID(),
+                projectId,
+                action: writeInput.action,
+                noteId: applied.note.id,
+                title: applied.note.title,
+                rationale: writeInput.rationale,
+                previousState,
+                writtenUpdatedAt: applied.note.updatedAt,
+                status: "applied",
+              };
+            },
+        };
+      };
+
+      const projChatsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/chats$/);
+      if (projChatsMatch) {
+        const projectId = decodeURIComponent(projChatsMatch[1]);
+        if (method === "GET") {
+          if (!getProject(dataDir, projectId)) {
+            sendJson(res, 404, { error: "Project not found" });
+            return;
+          }
+          sendJson(res, 200, { threads: listProjectChatThreads(dataDir, projectId) });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody<{ title?: string; originPostId?: string }>(req).catch(
+            () => ({ title: undefined, originPostId: undefined }),
+          );
+          if (!getProject(dataDir, projectId)) {
+            sendJson(res, 404, { error: "Project not found" });
+            return;
+          }
+          const thread = createProjectChatThread(dataDir, projectId, body);
+          sendJson(res, 201, { thread });
+          return;
+        }
+      }
+
+      const projChatMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)$/,
+      );
+      if (projChatMatch) {
+        const projectId = decodeURIComponent(projChatMatch[1]);
+        const threadId = decodeURIComponent(projChatMatch[2]);
+        const threadKey = `${projectId}:${threadId}`;
+        if (method === "GET") {
+          const thread = getProjectChatThread(dataDir, projectId, threadId);
+          if (!thread) {
+            sendJson(res, 404, { error: "Chat thread not found" });
+            return;
+          }
+          const rt = await ensureModels();
+          const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+          const usage = await getPostChatUsage(
+            harnessManager,
+            threadKey,
+            projectChatSqlitePath(dataDir, projectId, threadId),
+            resolved,
+            rt.models,
+            thread.messages,
+          );
+          sendJson(res, 200, { thread, usage });
+          return;
+        }
+        if (method === "PATCH") {
+          const body = await readJsonBody<{ title?: string }>(req);
+          const meta = updateProjectChatThread(dataDir, projectId, threadId, body);
+          sendJson(res, 200, { meta });
+          return;
+        }
+        if (method === "DELETE") {
+          await harnessManager.closePost(threadKey);
+          const ok = deleteProjectChatThread(dataDir, projectId, threadId);
+          sendJson(res, ok ? 200 : 404, { ok });
+          return;
+        }
+      }
+
+      const projChatAttachMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/attachments\/([^/]+)$/,
+      );
+      if (projChatAttachMatch && method === "GET") {
+        const projectId = decodeURIComponent(projChatAttachMatch[1]);
+        const threadId = decodeURIComponent(projChatAttachMatch[2]);
+        const filename = decodeURIComponent(projChatAttachMatch[3]);
+        const filePath = readChatAttachmentPath(dataDir, projectId, threadId, filename);
+        if (!filePath) {
+          sendJson(res, 404, { error: "Attachment not found" });
+          return;
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        res.writeHead(200, {
+          "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
+        });
+        fs.createReadStream(filePath).pipe(res);
+        return;
+      }
+
+      const projChatStreamMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/stream$/,
+      );
+      if (projChatStreamMatch && method === "POST") {
+        const projectId = decodeURIComponent(projChatStreamMatch[1]);
+        const threadId = decodeURIComponent(projChatStreamMatch[2]);
+        const thread = getProjectChatThread(dataDir, projectId, threadId);
+        if (!thread) {
+          sendJson(res, 404, { error: "Chat thread not found" });
+          return;
+        }
+        const ctxBundle = loadProjectChatInputs(projectId);
+        if (!ctxBundle) {
+          sendJson(res, 404, { error: "Project not found" });
+          return;
+        }
+        const body = await readJsonBody<{
+          content: string;
+          activeDocument?: ChatActiveDocumentContext;
+          attachments?: ChatAttachmentInput[];
+        }>(req, 25 * 1024 * 1024);
+
+        const activeBundle = body.activeDocument
+          ? (loadProjectChatInputs(projectId, body.activeDocument) ?? ctxBundle)
+          : ctxBundle;
+
+        const incomingAttachments = Array.isArray(body.attachments)
+          ? body.attachments
+          : [];
+        if (incomingAttachments.length > MAX_CHAT_ATTACHMENTS_PER_MESSAGE) {
+          sendJson(res, 400, {
+            error: `At most ${MAX_CHAT_ATTACHMENTS_PER_MESSAGE} attachments are allowed per message.`,
+          });
+          return;
+        }
+        const savedAttachments: ChatAttachment[] = [];
+        try {
+          for (const att of incomingAttachments) {
+            savedAttachments.push(
+              saveChatAttachment(dataDir, projectId, threadId, att),
+            );
+          }
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+
+        const { message: userMessage, threadMeta: afterUserMeta } =
+          appendProjectChatMessage(dataDir, projectId, threadId, {
+            role: "user",
+            content: body.content ?? "",
+            attachments: savedAttachments,
+          });
+
+        const rt = await ensureModels();
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const threadKey = `${projectId}:${threadId}`;
+        const storageFile = projectChatSqlitePath(dataDir, projectId, threadId);
+
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const writeSse = openSse(res);
+        writeSse({ type: "user_message", userMessage, threadMeta: afterUserMeta });
+
+        let replyContent = "";
+        let replyThinking: string | undefined;
+        let replyModel: string | undefined;
+        let replyUsage: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["usage"];
+        let proposedEdits: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedEdits"] = [];
+        let proposedPostCreations: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedPostCreations"] = [];
+        let proposedResearchUpdates: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedResearchUpdates"] = [];
+        let appliedResearchWrites: AppliedResearchWrite[] = [];
+        let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
+        let toolTraces: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["toolTraces"] = [];
+        try {
+          await ensureMlxForSlot(resolved, "editorial", "await", controller.signal);
+          const result = await runCritiqueChatWithMcp({
+            settings: resolved,
+            postId: activeBundle.activePostId,
+            harnessKey: threadKey,
+            postTitle: activeBundle.activeTitle,
+            markdown: activeBundle.activeMarkdown,
+            contextPack: activeBundle.activeContextPack,
+            project: activeBundle.projectContext,
+            activeDocument: body.activeDocument,
+            history: thread.messages,
+            userContent: userMessage.content,
+            attachments: savedAttachments,
+            mcpManager,
+            mcpServers: resolved.mcpServers,
+            models: rt.models,
+            harnessManager,
+            storageFile,
+            readDraftAssetPath: activeBundle.readDraftAssetPath,
+            readAttachmentPath: (name) =>
+              readChatAttachmentPath(dataDir, projectId, threadId, name),
+            readAttachmentText: (name) =>
+              readChatAttachmentText(dataDir, projectId, threadId, name),
+            readSiblingDraft: activeBundle.readSiblingDraft,
+            onDirectResearchWrite: activeBundle.makeDirectResearchWrite(),
+            onEvent: (event) => writeSse(event),
+            signal: controller.signal,
+          });
+          replyContent = result.content;
+          replyThinking = result.thinking;
+          replyModel = result.model;
+          replyUsage = result.usage;
+          proposedEdits = result.proposedEdits;
+          proposedPostCreations = result.proposedPostCreations;
+          proposedResearchUpdates = result.proposedResearchUpdates;
+          appliedResearchWrites = result.appliedResearchWrites;
+          proposedToolCalls = result.proposedToolCalls;
+          toolTraces = result.toolTraces;
+          rt.providers.clearError(resolveModelSlot(resolved, "editorial").provider);
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if ((err as { name?: string })?.name !== "AbortError") {
+            const recorded = rt.providers.recordError(
+              resolveModelSlot(resolved, "editorial").provider,
+              errMsg,
+              "chat",
+            );
+            replyContent = `Could not reach chat provider: ${recorded.message}`;
+          } else {
+            replyContent = `Could not reach chat provider: ${errMsg}`;
+          }
+        }
+        const { message: assistantMessage, threadMeta: finalMeta } =
+          appendProjectChatMessage(dataDir, projectId, threadId, {
+            role: "assistant",
+            content: replyContent,
+            ...(replyThinking ? { thinking: replyThinking } : {}),
+            ...(replyModel ? { model: replyModel } : {}),
+            ...(replyUsage ? { usage: replyUsage } : {}),
+            proposedEdits,
+            proposedPostCreations,
+            proposedResearchUpdates,
+            appliedResearchWrites,
+            proposedToolCalls,
+            toolTraces,
+          });
+        const latestThread = getProjectChatThread(dataDir, projectId, threadId);
+        const usage = await getPostChatUsage(
+          harnessManager,
+          threadKey,
+          storageFile,
+          resolved,
+          rt.models,
+          latestThread?.messages,
+        );
+        const updatedProject =
+          appliedResearchWrites.length > 0 ? getProject(dataDir, projectId) : undefined;
+        writeSse({
+          type: "done",
+          userMessage,
+          assistantMessage,
+          threadMeta: finalMeta,
+          ...(updatedProject ? { project: updatedProject } : {}),
+          usage,
+        });
+        res.end();
+        return;
+      }
+
+      const projChatRetryMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/retry\/stream$/,
+      );
+      if (projChatRetryMatch && method === "POST") {
+        const projectId = decodeURIComponent(projChatRetryMatch[1]);
+        const threadId = decodeURIComponent(projChatRetryMatch[2]);
+        const body = await readJsonBody<{
+          messageId: string;
+          activeDocument?: ChatActiveDocumentContext;
+        }>(req);
+        const truncated = truncateProjectChatForRetry(
+          dataDir,
+          projectId,
+          threadId,
+          body.messageId,
+        );
+        if (!truncated) {
+          sendJson(res, 404, { error: "Message to retry not found" });
+          return;
+        }
+        const activeBundle = loadProjectChatInputs(projectId, body.activeDocument);
+        if (!activeBundle) {
+          sendJson(res, 404, { error: "Project not found" });
+          return;
+        }
+        const rt = await ensureModels();
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const threadKey = `${projectId}:${threadId}`;
+        const storageFile = projectChatSqlitePath(dataDir, projectId, threadId);
+
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const writeSse = openSse(res);
+
+        // Reset the harness with a concise handoff of turns prior to the retried prompt
+        // so the model generates a fresh answer without seeing the previous reply.
+        const handoffLines = truncated.priorTurnsBeforeUser
+          .filter((m) => m.kind !== "compaction")
+          .slice(-12)
+          .map((m) => `${m.role === "user" ? "Writer" : "Assistant"}: ${m.content.slice(0, 600)}`);
+        await resetPostChat(
+          harnessManager,
+          threadKey,
+          storageFile,
+          handoffLines.length > 0 ? handoffLines.join("\n\n") : undefined,
+        ).catch(() => {});
+
+        let replyContent = "";
+        let replyThinking: string | undefined;
+        let replyModel: string | undefined;
+        let replyUsage: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["usage"];
+        let proposedEdits: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedEdits"] = [];
+        let proposedPostCreations: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedPostCreations"] = [];
+        let proposedResearchUpdates: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedResearchUpdates"] = [];
+        let appliedResearchWrites: AppliedResearchWrite[] = [];
+        let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
+        let toolTraces: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["toolTraces"] = [];
+        try {
+          await ensureMlxForSlot(resolved, "editorial", "await", controller.signal);
+          const result = await runCritiqueChatWithMcp({
+            settings: resolved,
+            postId: activeBundle.activePostId,
+            harnessKey: threadKey,
+            postTitle: activeBundle.activeTitle,
+            markdown: activeBundle.activeMarkdown,
+            contextPack: activeBundle.activeContextPack,
+            project: activeBundle.projectContext,
+            activeDocument: body.activeDocument,
+            history: truncated.priorTurnsBeforeUser,
+            userContent: truncated.retryUserMessage.content,
+            attachments: truncated.retryUserMessage.attachments,
+            mcpManager,
+            mcpServers: resolved.mcpServers,
+            models: rt.models,
+            harnessManager,
+            storageFile,
+            readDraftAssetPath: activeBundle.readDraftAssetPath,
+            readAttachmentPath: (name) =>
+              readChatAttachmentPath(dataDir, projectId, threadId, name),
+            readAttachmentText: (name) =>
+              readChatAttachmentText(dataDir, projectId, threadId, name),
+            readSiblingDraft: activeBundle.readSiblingDraft,
+            onDirectResearchWrite: activeBundle.makeDirectResearchWrite(),
+            onEvent: (event) => writeSse(event),
+            signal: controller.signal,
+          });
+          replyContent = result.content;
+          replyThinking = result.thinking;
+          replyModel = result.model;
+          replyUsage = result.usage;
+          proposedEdits = result.proposedEdits;
+          proposedPostCreations = result.proposedPostCreations;
+          proposedResearchUpdates = result.proposedResearchUpdates;
+          appliedResearchWrites = result.appliedResearchWrites;
+          proposedToolCalls = result.proposedToolCalls;
+          toolTraces = result.toolTraces;
+          rt.providers.clearError(resolveModelSlot(resolved, "editorial").provider);
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if ((err as { name?: string })?.name !== "AbortError") {
+            const recorded = rt.providers.recordError(
+              resolveModelSlot(resolved, "editorial").provider,
+              errMsg,
+              "chat",
+            );
+            replyContent = `Could not reach chat provider: ${recorded.message}`;
+          } else {
+            replyContent = `Could not reach chat provider: ${errMsg}`;
+          }
+        }
+        const { message: assistantMessage, threadMeta: finalMeta } =
+          appendProjectChatMessage(dataDir, projectId, threadId, {
+            role: "assistant",
+            content: replyContent,
+            ...(replyThinking ? { thinking: replyThinking } : {}),
+            ...(replyModel ? { model: replyModel } : {}),
+            ...(replyUsage ? { usage: replyUsage } : {}),
+            proposedEdits,
+            proposedPostCreations,
+            proposedResearchUpdates,
+            appliedResearchWrites,
+            proposedToolCalls,
+            toolTraces,
+          });
+        const latestThread = getProjectChatThread(dataDir, projectId, threadId);
+        const usage = await getPostChatUsage(
+          harnessManager,
+          threadKey,
+          storageFile,
+          resolved,
+          rt.models,
+          latestThread?.messages,
+        );
+        const updatedProject =
+          appliedResearchWrites.length > 0 ? getProject(dataDir, projectId) : undefined;
+        writeSse({
+          type: "done",
+          messages: latestThread?.messages ?? [...truncated.keptMessages, assistantMessage],
+          assistantMessage,
+          threadMeta: finalMeta,
+          ...(updatedProject ? { project: updatedProject } : {}),
+          usage,
+        });
+        res.end();
+        return;
+      }
+
+      const projChatCompactMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/compact$/,
+      );
+      if (projChatCompactMatch && method === "POST") {
+        const projectId = decodeURIComponent(projChatCompactMatch[1]);
+        const threadId = decodeURIComponent(projChatCompactMatch[2]);
+        const thread = getProjectChatThread(dataDir, projectId, threadId);
+        if (!thread) {
+          sendJson(res, 404, { error: "Chat thread not found" });
+          return;
+        }
+        const rt = await ensureModels();
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const body = await readJsonBody<{ instructions?: string }>(req).catch(() => ({
+          instructions: undefined,
+        }));
+        const threadKey = `${projectId}:${threadId}`;
+        const storageFile = projectChatSqlitePath(dataDir, projectId, threadId);
+        const result = await compactPostChat(
+          harnessManager,
+          threadKey,
+          storageFile,
+          body.instructions,
+        );
+        if (result.compacted) {
+          appendProjectChatMessage(dataDir, projectId, threadId, {
+            role: "assistant",
+            kind: "compaction",
+            content: "Context compacted",
+          });
+        }
+        const latestThread = getProjectChatThread(dataDir, projectId, threadId);
+        const usage = await getPostChatUsage(
+          harnessManager,
+          threadKey,
+          storageFile,
+          resolved,
+          rt.models,
+          latestThread?.messages,
+        );
+        sendJson(res, 200, {
+          ok: true,
+          compacted: result.compacted,
+          messages: latestThread?.messages ?? thread.messages,
+          usage,
+        });
+        return;
+      }
+
+      const projChatUsageMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/usage$/,
+      );
+      if (projChatUsageMatch && method === "GET") {
+        const projectId = decodeURIComponent(projChatUsageMatch[1]);
+        const threadId = decodeURIComponent(projChatUsageMatch[2]);
+        const thread = getProjectChatThread(dataDir, projectId, threadId);
+        if (!thread) {
+          sendJson(res, 404, { error: "Chat thread not found" });
+          return;
+        }
+        const rt = await ensureModels();
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const usage = await getPostChatUsage(
+          harnessManager,
+          `${projectId}:${threadId}`,
+          projectChatSqlitePath(dataDir, projectId, threadId),
+          resolved,
+          rt.models,
+          thread.messages,
+        );
+        sendJson(res, 200, usage);
+        return;
+      }
+
+      const projChatProposalMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/proposals\/([^/]+)$/,
+      );
+      if (projChatProposalMatch && method === "PATCH") {
+        const projectId = decodeURIComponent(projChatProposalMatch[1]);
+        const threadId = decodeURIComponent(projChatProposalMatch[2]);
+        const proposalId = decodeURIComponent(projChatProposalMatch[3]);
+        const body = await readJsonBody<{
+          status:
+            | "pending"
+            | "accepted"
+            | "rejected"
+            | "applied"
+            | "dismissed"
+            | "approved"
+            | "created"
+            | "undone";
+          appliedTarget?: { projectId: string; noteId?: string };
+          createdPostId?: string;
+        }>(req);
+        const updated = updateProjectChatProposalStatus(
+          dataDir,
+          projectId,
+          threadId,
+          proposalId,
+          body,
+        );
+        if (!updated) {
+          sendJson(res, 404, { error: "Proposal not found" });
+          return;
+        }
+        sendJson(res, 200, { messages: updated });
+        return;
+      }
+
+      const projChatApprovePostMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/posts\/([^/]+)\/approve$/,
+      );
+      if (projChatApprovePostMatch && method === "POST") {
+        const projectId = decodeURIComponent(projChatApprovePostMatch[1]);
+        const threadId = decodeURIComponent(projChatApprovePostMatch[2]);
+        const proposalId = decodeURIComponent(projChatApprovePostMatch[3]);
+        const proposal = findProjectChatPostCreation(
+          dataDir,
+          projectId,
+          threadId,
+          proposalId,
+        );
+        if (!proposal) {
+          sendJson(res, 404, { error: "Post creation proposal not found" });
+          return;
+        }
+        if (proposal.projectId !== projectId) {
+          sendJson(res, 403, { error: "Cannot create a post outside the active project." });
+          return;
+        }
+        const created = createPost(dataDir, {
+          title: proposal.title,
+          projectId,
+          markdown: proposal.markdown,
+        });
+        const messages = updateProjectChatProposalStatus(
+          dataDir,
+          projectId,
+          threadId,
+          proposalId,
+          { status: "created", createdPostId: created.meta.id },
+        );
+        sendJson(res, 201, { post: created, messages: messages ?? [] });
+        return;
+      }
+
+      const projChatUndoWriteMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/research-writes\/([^/]+)\/undo$/,
+      );
+      if (projChatUndoWriteMatch && method === "POST") {
+        const projectId = decodeURIComponent(projChatUndoWriteMatch[1]);
+        const threadId = decodeURIComponent(projChatUndoWriteMatch[2]);
+        const writeId = decodeURIComponent(projChatUndoWriteMatch[3]);
+        const result = undoProjectChatResearchWrite(
+          dataDir,
+          projectId,
+          threadId,
+          writeId,
+        );
+        if (!result.ok) {
+          sendJson(res, result.status, {
+            error: result.error,
+            ...(result.manuallyEdited ? { manuallyEdited: true } : {}),
+          });
+          return;
+        }
+        scheduleProjectDigestRefresh(projectId);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const projChatToolResolveMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/tool-calls\/([^/]+)\/resolve$/,
+      );
+      if (projChatToolResolveMatch && method === "POST") {
+        const projectId = decodeURIComponent(projChatToolResolveMatch[1]);
+        const threadId = decodeURIComponent(projChatToolResolveMatch[2]);
+        const callId = decodeURIComponent(projChatToolResolveMatch[3]);
+        const thread = getProjectChatThread(dataDir, projectId, threadId);
+        if (!thread) {
+          sendJson(res, 404, { error: "Chat thread not found" });
+          return;
+        }
+        const body = await readJsonBody<{ decision: "approve" | "reject" }>(req);
+        if (body.decision !== "approve" && body.decision !== "reject") {
+          sendJson(res, 400, { error: "decision must be 'approve' or 'reject'" });
+          return;
+        }
+        const liveResolved = harnessManager.resolveApproval(
+          callId,
+          body.decision === "approve",
+        );
+        if (liveResolved) {
+          sendJson(res, 200, { ok: true, live: true, messages: thread.messages });
+          return;
+        }
+        const call = findProjectChatToolCall(dataDir, projectId, threadId, callId);
+        if (!call) {
+          sendJson(res, 404, { error: "Tool call proposal not found" });
+          return;
+        }
+        if (body.decision === "reject") {
+          const messages = updateProjectChatProposalStatus(
+            dataDir,
+            projectId,
+            threadId,
+            callId,
+            { status: "rejected" },
+          );
+          sendJson(res, 200, { messages: messages ?? thread.messages });
+          return;
+        }
+        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        const serverCfg = resolved.mcpServers.find((s) => s.id === call.serverId);
+        if (!serverCfg) {
+          sendJson(res, 404, { error: `MCP server not found: ${call.serverId}` });
+          return;
+        }
+        let result: { text: string; isError: boolean };
+        try {
+          result = await mcpManager.callTool(serverCfg, call.toolName, call.arguments);
+        } catch (err) {
+          result = {
+            text: err instanceof Error ? err.message : String(err),
+            isError: true,
+          };
+        }
+        const messages = updateProjectChatProposalStatus(
+          dataDir,
+          projectId,
+          threadId,
+          callId,
+          {
+            status: "approved",
+            resultPreview: result.text.slice(0, 1200),
+            isError: result.isError,
+          },
+        );
+        sendJson(res, 200, { messages: messages ?? thread.messages, result });
+        return;
       }
 
       const projAssetsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/assets$/);

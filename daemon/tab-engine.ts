@@ -222,7 +222,9 @@ export function buildTabPrompt(
   // Tier 3 (dynamic tail)
   const tailParts: string[] = [];
 
-  const recentChat = req.recentChatTurns.slice(-6);
+  const recentChat = req.recentChatTurns
+    .filter((m) => m.kind !== "compaction")
+    .slice(-6);
   if (recentChat.length > 0) {
     tailParts.push("## Recent Ideation Chat");
     for (const msg of recentChat) {

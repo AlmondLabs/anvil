@@ -12,7 +12,12 @@ import {
 } from "./context-pack.ts";
 import {
   INBOX_PROJECT_ID,
+  type AppliedResearchWrite,
+  type ChatAttachment,
+  type ChatAttachmentInput,
   type ChatMessage,
+  type ChatThreadBundle,
+  type ChatThreadMeta,
   type ChatToolTrace,
   type PinnedSource,
   type PostBundle,
@@ -20,6 +25,7 @@ import {
   type ProjectBundle,
   type ProjectMeta,
   type ProposedEdit,
+  type ProposedPostCreation,
   type ProposedResearchUpdate,
   type ProposedToolCall,
   type ResearchNote,
@@ -102,6 +108,59 @@ function resolveResearchPath(
     throw new Error(`Invalid research note id: ${noteId}`);
   }
   return filePath;
+}
+
+function resolveProjectChatsRoot(dataDir: string, projectId: string): string {
+  return path.resolve(resolveProjectDir(dataDir, projectId), "chats");
+}
+
+function resolveProjectChatDir(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+): string {
+  const chatsRoot = resolveProjectChatsRoot(dataDir, projectId);
+  const cleaned = safeId(threadId);
+  if (!cleaned) {
+    throw new Error(`Invalid chat thread id: ${threadId}`);
+  }
+  const dir = path.resolve(chatsRoot, cleaned);
+  if (!dir.startsWith(`${chatsRoot}${path.sep}`)) {
+    throw new Error(`Invalid chat thread id: ${threadId}`);
+  }
+  return dir;
+}
+
+function resolveChatAttachmentPath(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  storedFilename: string,
+): string {
+  const attachmentsRoot = path.resolve(
+    resolveProjectChatDir(dataDir, projectId, threadId),
+    "attachments",
+  );
+  const cleaned = safeId(storedFilename);
+  if (!cleaned) {
+    throw new Error(`Invalid attachment filename: ${storedFilename}`);
+  }
+  const filePath = path.resolve(attachmentsRoot, cleaned);
+  if (!filePath.startsWith(`${attachmentsRoot}${path.sep}`)) {
+    throw new Error(`Invalid attachment filename: ${storedFilename}`);
+  }
+  return filePath;
+}
+
+export function projectChatSqlitePath(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+): string {
+  return path.join(
+    resolveProjectChatDir(dataDir, projectId, threadId),
+    "pi-durable.sqlite",
+  );
 }
 
 function parseNoteFrontmatter(raw: string): { meta: Partial<ResearchNoteMeta>; body: string } {
@@ -462,7 +521,7 @@ export function ensureInboxProject(dataDir: string): ProjectBundle {
   };
   writeProjectMetaFile(projectDir, meta);
   fs.writeFileSync(path.join(projectDir, "context-pack.md"), "", "utf8");
-  return { meta, contextPack: "", researchNotes: [] };
+  return { meta, contextPack: "", researchNotes: [], chatThreads: [] };
 }
 
 export function createProject(
@@ -495,7 +554,7 @@ export function createProject(
   writeProjectMetaFile(projectDir, meta);
   const contextPack = input.contextPack ?? "";
   fs.writeFileSync(path.join(projectDir, "context-pack.md"), contextPack, "utf8");
-  return { meta, contextPack, researchNotes: [] };
+  return { meta, contextPack, researchNotes: [], chatThreads: [] };
 }
 
 export function listResearchNotes(
@@ -549,7 +608,8 @@ export function getProject(
     ? fs.readFileSync(contextPackPath, "utf8")
     : "";
   const researchNotes = listResearchNotes(dataDir, projectId);
-  return { meta, contextPack, researchNotes };
+  const chatThreads = listProjectChatThreads(dataDir, projectId);
+  return { meta, contextPack, researchNotes, chatThreads };
 }
 
 export function updateProject(
@@ -652,6 +712,68 @@ export function migrateProjectWorkspace(dataDir: string): void {
       upsertProjectResearchDigest("", digest),
       { touchUpdatedAt: false },
     );
+  }
+
+  // Migrate legacy per-post chat.jsonl files into their parent project's Chats list.
+  for (const post of listPosts(dataDir)) {
+    const postDir = resolvePostDir(dataDir, post.id);
+    const legacyChatPath = path.join(postDir, "chat.jsonl");
+    if (!fs.existsSync(legacyChatPath)) continue;
+    const legacyMessages = readChatMessages(legacyChatPath);
+    const targetProjectId =
+      post.projectId && getProject(dataDir, post.projectId)
+        ? post.projectId
+        : INBOX_PROJECT_ID;
+    if (legacyMessages.length > 0) {
+      const firstUser = legacyMessages.find(
+        (m) => m.role === "user" && m.content.trim().length > 0,
+      );
+      const derivedTitle =
+        post.title.trim() ||
+        (firstUser ? deriveChatTitleFromMessage(firstUser.content) : "") ||
+        "Previous chat";
+      const createdAt = legacyMessages[0]?.createdAt || post.createdAt || new Date().toISOString();
+      const updatedAt =
+        legacyMessages[legacyMessages.length - 1]?.createdAt ||
+        post.updatedAt ||
+        createdAt;
+      const threadBundle = createProjectChatThread(dataDir, targetProjectId, {
+        title: derivedTitle,
+        originPostId: post.id,
+      });
+      const threadDir = resolveProjectChatDir(
+        dataDir,
+        targetProjectId,
+        threadBundle.meta.id,
+      );
+      const serialized = legacyMessages.map((m) => JSON.stringify(m)).join("\n");
+      fs.writeFileSync(
+        path.join(threadDir, "messages.jsonl"),
+        serialized ? `${serialized}\n` : "",
+        "utf8",
+      );
+      const nextMeta: ChatThreadMeta = {
+        ...threadBundle.meta,
+        title: derivedTitle,
+        createdAt,
+        updatedAt,
+        messageCount: legacyMessages.length,
+        originPostId: post.id,
+      };
+      writeChatThreadMeta(threadDir, nextMeta);
+
+      const legacySqlite = path.join(postDir, "pi-durable.sqlite");
+      if (fs.existsSync(legacySqlite)) {
+        fs.copyFileSync(legacySqlite, path.join(threadDir, "pi-durable.sqlite"));
+      }
+      for (const suffix of ["-wal", "-shm"]) {
+        const sidecar = `${legacySqlite}${suffix}`;
+        if (fs.existsSync(sidecar)) {
+          fs.copyFileSync(sidecar, path.join(threadDir, `pi-durable.sqlite${suffix}`));
+        }
+      }
+    }
+    fs.renameSync(legacyChatPath, path.join(postDir, "chat.jsonl.migrated"));
   }
 }
 
@@ -1052,6 +1174,622 @@ export function updateChatProposalStatus(
   const serialized = nextMessages.map((m) => JSON.stringify(m)).join("\n");
   fs.writeFileSync(chatPath, serialized ? `${serialized}\n` : "", "utf8");
   return nextMessages;
+}
+
+// ---------------------------------------------------------------------------
+// Project-scoped Multi-thread Chats & Ephemeral Attachments
+// ---------------------------------------------------------------------------
+
+export const MAX_CHAT_ATTACHMENTS_PER_MESSAGE = 6;
+export const MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_CHAT_TEXT_BYTES = 512 * 1024;
+
+const IMAGE_MIME_TO_EXT: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+};
+
+const SUPPORTED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const SUPPORTED_TEXT_EXTS = new Set([".md", ".txt", ".csv", ".json"]);
+
+function deriveChatTitleFromMessage(content: string): string {
+  const collapsed = content.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "New chat";
+  if (collapsed.length <= 48) return collapsed;
+  return `${collapsed.slice(0, 47).trimEnd()}…`;
+}
+
+function readChatThreadMeta(threadDir: string): ChatThreadMeta | null {
+  const metaPath = path.join(threadDir, "meta.json");
+  if (!fs.existsSync(metaPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as ChatThreadMeta;
+    if (!parsed || typeof parsed.id !== "string" || typeof parsed.projectId !== "string") {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeChatThreadMeta(threadDir: string, meta: ChatThreadMeta): void {
+  ensureDir(threadDir);
+  fs.writeFileSync(
+    path.join(threadDir, "meta.json"),
+    `${JSON.stringify(meta, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+export function listProjectChatThreads(
+  dataDir: string,
+  projectId: string,
+): ChatThreadMeta[] {
+  const root = resolveProjectChatsRoot(dataDir, projectId);
+  if (!fs.existsSync(root)) return [];
+  const entries = fs.readdirSync(root, { withFileTypes: true });
+  const threads: ChatThreadMeta[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const meta = readChatThreadMeta(path.join(root, entry.name));
+    if (meta) threads.push(meta);
+  }
+  threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return threads;
+}
+
+export function createProjectChatThread(
+  dataDir: string,
+  projectId: string,
+  input?: { title?: string; originPostId?: string },
+): ChatThreadBundle {
+  const project = getProject(dataDir, projectId);
+  if (!project) throw new Error(`Project not found: ${projectId}`);
+  const id = `chat-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+  const threadDir = resolveProjectChatDir(dataDir, projectId, id);
+  ensureDir(threadDir);
+  ensureDir(path.join(threadDir, "attachments"));
+  const now = new Date().toISOString();
+  const meta: ChatThreadMeta = {
+    id,
+    projectId,
+    title: input?.title?.trim() || "New chat",
+    createdAt: now,
+    updatedAt: now,
+    messageCount: 0,
+    ...(input?.originPostId ? { originPostId: input.originPostId } : {}),
+  };
+  writeChatThreadMeta(threadDir, meta);
+  fs.writeFileSync(path.join(threadDir, "messages.jsonl"), "", "utf8");
+  return { meta, messages: [] };
+}
+
+export function getProjectChatThread(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+): ChatThreadBundle | null {
+  const threadDir = resolveProjectChatDir(dataDir, projectId, threadId);
+  const meta = readChatThreadMeta(threadDir);
+  if (!meta) return null;
+  const messages = readChatMessages(path.join(threadDir, "messages.jsonl"));
+  return { meta, messages };
+}
+
+export function updateProjectChatThread(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  update: { title?: string },
+): ChatThreadMeta {
+  const threadDir = resolveProjectChatDir(dataDir, projectId, threadId);
+  const existing = readChatThreadMeta(threadDir);
+  if (!existing) throw new Error(`Chat thread not found: ${threadId}`);
+  const next: ChatThreadMeta = {
+    ...existing,
+    title: update.title !== undefined ? update.title.trim() || existing.title : existing.title,
+    updatedAt: new Date().toISOString(),
+  };
+  writeChatThreadMeta(threadDir, next);
+  return next;
+}
+
+export function deleteProjectChatThread(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+): boolean {
+  const threadDir = resolveProjectChatDir(dataDir, projectId, threadId);
+  if (!fs.existsSync(threadDir)) return false;
+  fs.rmSync(threadDir, { recursive: true, force: true });
+  return true;
+}
+
+export function appendProjectChatMessage(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  message: {
+    role: "user" | "assistant";
+    content: string;
+    kind?: "compaction";
+    attachments?: ChatAttachment[];
+    thinking?: string;
+    model?: string;
+    usage?: ChatMessage["usage"];
+    proposedEdits?: ProposedEdit[];
+    proposedPostCreations?: ProposedPostCreation[];
+    proposedResearchUpdates?: ProposedResearchUpdate[];
+    appliedResearchWrites?: AppliedResearchWrite[];
+    proposedToolCalls?: ProposedToolCall[];
+    toolTraces?: ChatToolTrace[];
+  },
+): { message: ChatMessage; threadMeta: ChatThreadMeta } {
+  const threadDir = resolveProjectChatDir(dataDir, projectId, threadId);
+  const existingMeta = readChatThreadMeta(threadDir);
+  if (!existingMeta) throw new Error(`Chat thread not found: ${threadId}`);
+  const now = new Date().toISOString();
+  const entry: ChatMessage = {
+    id: randomUUID(),
+    role: message.role,
+    content: message.content,
+    createdAt: now,
+    ...(message.kind ? { kind: message.kind } : {}),
+    ...(message.attachments && message.attachments.length > 0
+      ? { attachments: message.attachments }
+      : {}),
+    ...(message.thinking ? { thinking: message.thinking } : {}),
+    ...(message.model ? { model: message.model } : {}),
+    ...(message.usage ? { usage: message.usage } : {}),
+    ...(message.proposedEdits && message.proposedEdits.length > 0
+      ? { proposedEdits: message.proposedEdits }
+      : {}),
+    ...(message.proposedPostCreations && message.proposedPostCreations.length > 0
+      ? { proposedPostCreations: message.proposedPostCreations }
+      : {}),
+    ...(message.proposedResearchUpdates && message.proposedResearchUpdates.length > 0
+      ? { proposedResearchUpdates: message.proposedResearchUpdates }
+      : {}),
+    ...(message.appliedResearchWrites && message.appliedResearchWrites.length > 0
+      ? { appliedResearchWrites: message.appliedResearchWrites }
+      : {}),
+    ...(message.proposedToolCalls && message.proposedToolCalls.length > 0
+      ? { proposedToolCalls: message.proposedToolCalls }
+      : {}),
+    ...(message.toolTraces && message.toolTraces.length > 0
+      ? { toolTraces: message.toolTraces }
+      : {}),
+  };
+  fs.appendFileSync(
+    path.join(threadDir, "messages.jsonl"),
+    `${JSON.stringify(entry)}\n`,
+    "utf8",
+  );
+  const shouldAutoTitle =
+    message.role === "user" &&
+    message.kind !== "compaction" &&
+    (existingMeta.title === "New chat" || existingMeta.title === "Untitled chat") &&
+    message.content.trim().length > 0;
+  const nextMeta: ChatThreadMeta = {
+    ...existingMeta,
+    title: shouldAutoTitle
+      ? deriveChatTitleFromMessage(message.content)
+      : existingMeta.title,
+    updatedAt: now,
+    messageCount: existingMeta.messageCount + 1,
+  };
+  writeChatThreadMeta(threadDir, nextMeta);
+  return { message: entry, threadMeta: nextMeta };
+}
+
+export function truncateProjectChatForRetry(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  assistantMessageId: string,
+): {
+  keptMessages: ChatMessage[];
+  priorTurnsBeforeUser: ChatMessage[];
+  retryUserMessage: ChatMessage;
+  threadMeta: ChatThreadMeta;
+} | null {
+  const threadDir = resolveProjectChatDir(dataDir, projectId, threadId);
+  const existingMeta = readChatThreadMeta(threadDir);
+  if (!existingMeta) return null;
+  const messagesPath = path.join(threadDir, "messages.jsonl");
+  const messages = readChatMessages(messagesPath);
+  const targetIdx = messages.findIndex(
+    (m) => m.id === assistantMessageId && m.role === "assistant" && m.kind !== "compaction",
+  );
+  if (targetIdx === -1) return null;
+
+  let userIdx = -1;
+  for (let i = targetIdx - 1; i >= 0; i -= 1) {
+    if (messages[i].role === "user" && messages[i].kind !== "compaction") {
+      userIdx = i;
+      break;
+    }
+  }
+  if (userIdx === -1) return null;
+
+  const keptMessages = messages.slice(0, targetIdx);
+  const priorTurnsBeforeUser = messages.slice(0, userIdx);
+  const retryUserMessage = messages[userIdx];
+  const serialized = keptMessages.map((m) => JSON.stringify(m)).join("\n");
+  fs.writeFileSync(messagesPath, serialized ? `${serialized}\n` : "", "utf8");
+  const nextMeta: ChatThreadMeta = {
+    ...existingMeta,
+    updatedAt: new Date().toISOString(),
+    messageCount: keptMessages.length,
+  };
+  writeChatThreadMeta(threadDir, nextMeta);
+  return { keptMessages, priorTurnsBeforeUser, retryUserMessage, threadMeta: nextMeta };
+}
+
+export function saveChatAttachment(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  input: ChatAttachmentInput,
+): ChatAttachment {
+  const threadDir = resolveProjectChatDir(dataDir, projectId, threadId);
+  if (!readChatThreadMeta(threadDir)) {
+    throw new Error(`Chat thread not found: ${threadId}`);
+  }
+  const attachmentsDir = path.join(threadDir, "attachments");
+  ensureDir(attachmentsDir);
+
+  const originalName = path.basename(input.filename || "file");
+  const rawExt = path.extname(originalName).toLowerCase();
+  const baseName = slugify(path.basename(originalName, rawExt)) || "file";
+  const id = randomUUID();
+
+  if (input.kind === "image") {
+    const mime = (input.mimeType || "").toLowerCase().trim();
+    const ext = IMAGE_MIME_TO_EXT[mime] || (SUPPORTED_IMAGE_EXTS.has(rawExt) ? rawExt : "");
+    if (!ext) {
+      throw new Error(`Unsupported image type: ${input.filename || mime}`);
+    }
+    if (!input.base64) {
+      throw new Error(`Missing image data for ${originalName}`);
+    }
+    const buf = Buffer.from(input.base64, "base64");
+    if (buf.byteLength === 0) {
+      throw new Error(`Empty image file: ${originalName}`);
+    }
+    if (buf.byteLength > MAX_CHAT_IMAGE_BYTES) {
+      throw new Error(`Image exceeds 10 MB limit: ${originalName}`);
+    }
+    const storedFilename = `${Date.now()}-${id.slice(0, 8)}-${baseName}${ext}`;
+    fs.writeFileSync(path.join(attachmentsDir, storedFilename), buf);
+    const normalizedMime =
+      mime in IMAGE_MIME_TO_EXT
+        ? mime === "image/jpg"
+          ? "image/jpeg"
+          : mime
+        : ext === ".png"
+          ? "image/png"
+          : ext === ".webp"
+            ? "image/webp"
+            : ext === ".gif"
+              ? "image/gif"
+              : "image/jpeg";
+    return {
+      id,
+      kind: "image",
+      filename: originalName,
+      mimeType: normalizedMime,
+      sizeBytes: buf.byteLength,
+      storedFilename,
+      url: `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/attachments/${encodeURIComponent(storedFilename)}`,
+    };
+  }
+
+  // Plain-text attachment (.md, .txt, .csv, .json)
+  if (!SUPPORTED_TEXT_EXTS.has(rawExt)) {
+    throw new Error(`Unsupported file type: ${originalName}. Supported: .png, .jpg, .webp, .gif, .md, .txt, .csv, .json`);
+  }
+  const textContent = input.textContent ?? "";
+  const buf = Buffer.from(textContent, "utf8");
+  if (buf.byteLength > MAX_CHAT_TEXT_BYTES) {
+    throw new Error(`Text file exceeds 512 KB limit: ${originalName}`);
+  }
+  const storedFilename = `${Date.now()}-${id.slice(0, 8)}-${baseName}${rawExt}`;
+  fs.writeFileSync(path.join(attachmentsDir, storedFilename), buf);
+  return {
+    id,
+    kind: "text",
+    filename: originalName,
+    mimeType: input.mimeType || "text/plain",
+    sizeBytes: buf.byteLength,
+    storedFilename,
+    url: `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/attachments/${encodeURIComponent(storedFilename)}`,
+    textPreview: textContent.slice(0, 240),
+  };
+}
+
+export function readChatAttachmentPath(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  storedFilename: string,
+): string | null {
+  try {
+    const filePath = resolveChatAttachmentPath(
+      dataDir,
+      projectId,
+      threadId,
+      storedFilename,
+    );
+    return fs.existsSync(filePath) ? filePath : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readChatAttachmentText(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  storedFilename: string,
+): string | null {
+  const filePath = readChatAttachmentPath(dataDir, projectId, threadId, storedFilename);
+  if (!filePath) return null;
+  return fs.readFileSync(filePath, "utf8");
+}
+
+export function findProjectChatToolCall(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  callId: string,
+): ProposedToolCall | null {
+  const thread = getProjectChatThread(dataDir, projectId, threadId);
+  if (!thread) return null;
+  for (const msg of thread.messages) {
+    const match = msg.proposedToolCalls?.find((c) => c.id === callId);
+    if (match) return match;
+  }
+  return null;
+}
+
+export function findProjectChatPostCreation(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  proposalId: string,
+): ProposedPostCreation | null {
+  const thread = getProjectChatThread(dataDir, projectId, threadId);
+  if (!thread) return null;
+  for (const msg of thread.messages) {
+    const match = msg.proposedPostCreations?.find((p) => p.id === proposalId);
+    if (match) return match;
+  }
+  return null;
+}
+
+export function updateProjectChatProposalStatus(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  proposalId: string,
+  update: {
+    status:
+      | "pending"
+      | "accepted"
+      | "rejected"
+      | "applied"
+      | "dismissed"
+      | "approved"
+      | "created"
+      | "undone";
+    appliedTarget?: { projectId: string; noteId?: string };
+    createdPostId?: string;
+    resultPreview?: string;
+    isError?: boolean;
+  },
+): ChatMessage[] | null {
+  const threadDir = resolveProjectChatDir(dataDir, projectId, threadId);
+  const messagesPath = path.join(threadDir, "messages.jsonl");
+  if (!fs.existsSync(messagesPath)) return null;
+  const messages = readChatMessages(messagesPath);
+  let found = false;
+
+  const nextMessages = messages.map((msg) => {
+    let changed = false;
+    let proposedEdits = msg.proposedEdits;
+    if (proposedEdits?.some((e) => e.id === proposalId)) {
+      found = true;
+      changed = true;
+      const editStatus =
+        update.status === "accepted" || update.status === "rejected"
+          ? update.status
+          : update.status === "dismissed"
+            ? "rejected"
+            : "pending";
+      proposedEdits = proposedEdits.map((e) =>
+        e.id === proposalId ? { ...e, status: editStatus } : e,
+      );
+    }
+
+    let proposedPostCreations = msg.proposedPostCreations;
+    if (proposedPostCreations?.some((p) => p.id === proposalId)) {
+      found = true;
+      changed = true;
+      const postStatus =
+        update.status === "created" || update.status === "dismissed"
+          ? update.status
+          : update.status === "accepted"
+            ? "created"
+            : update.status === "rejected"
+              ? "dismissed"
+              : "pending";
+      proposedPostCreations = proposedPostCreations.map((p) =>
+        p.id === proposalId
+          ? {
+              ...p,
+              status: postStatus,
+              ...(update.createdPostId ? { createdPostId: update.createdPostId } : {}),
+            }
+          : p,
+      );
+    }
+
+    let proposedResearchUpdates = msg.proposedResearchUpdates;
+    if (proposedResearchUpdates?.some((r) => r.id === proposalId)) {
+      found = true;
+      changed = true;
+      const researchStatus =
+        update.status === "applied" || update.status === "dismissed"
+          ? update.status
+          : update.status === "accepted"
+            ? "applied"
+            : update.status === "rejected"
+              ? "dismissed"
+              : "pending";
+      proposedResearchUpdates = proposedResearchUpdates.map((r) =>
+        r.id === proposalId
+          ? {
+              ...r,
+              status: researchStatus,
+              ...(update.appliedTarget ? { appliedTarget: update.appliedTarget } : {}),
+            }
+          : r,
+      );
+    }
+
+    let appliedResearchWrites = msg.appliedResearchWrites;
+    if (appliedResearchWrites?.some((w) => w.id === proposalId)) {
+      found = true;
+      changed = true;
+      const writeStatus = update.status === "undone" ? "undone" : "applied";
+      appliedResearchWrites = appliedResearchWrites.map((w) =>
+        w.id === proposalId ? { ...w, status: writeStatus } : w,
+      );
+    }
+
+    let proposedToolCalls = msg.proposedToolCalls;
+    if (proposedToolCalls?.some((c) => c.id === proposalId)) {
+      found = true;
+      changed = true;
+      const toolStatus =
+        update.status === "approved" || update.status === "rejected"
+          ? update.status
+          : update.status === "accepted"
+            ? "approved"
+            : update.status === "dismissed"
+              ? "rejected"
+              : "pending";
+      proposedToolCalls = proposedToolCalls.map((c) =>
+        c.id === proposalId
+          ? {
+              ...c,
+              status: toolStatus,
+              ...(update.resultPreview !== undefined
+                ? { resultPreview: update.resultPreview }
+                : {}),
+              ...(update.isError !== undefined ? { isError: update.isError } : {}),
+            }
+          : c,
+      );
+    }
+
+    if (!changed) return msg;
+    return {
+      ...msg,
+      ...(proposedEdits ? { proposedEdits } : {}),
+      ...(proposedPostCreations ? { proposedPostCreations } : {}),
+      ...(proposedResearchUpdates ? { proposedResearchUpdates } : {}),
+      ...(appliedResearchWrites ? { appliedResearchWrites } : {}),
+      ...(proposedToolCalls ? { proposedToolCalls } : {}),
+    };
+  });
+
+  if (!found) return null;
+  const serialized = nextMessages.map((m) => JSON.stringify(m)).join("\n");
+  fs.writeFileSync(messagesPath, serialized ? `${serialized}\n` : "", "utf8");
+  return nextMessages;
+}
+
+export function undoProjectChatResearchWrite(
+  dataDir: string,
+  projectId: string,
+  threadId: string,
+  writeId: string,
+):
+  | {
+      ok: true;
+      messages: ChatMessage[];
+      project: ProjectBundle;
+      note?: ResearchNote | null;
+    }
+  | {
+      ok: false;
+      status: number;
+      manuallyEdited?: boolean;
+      error: string;
+    } {
+  const thread = getProjectChatThread(dataDir, projectId, threadId);
+  if (!thread) {
+    return { ok: false, status: 404, error: "Chat thread not found" };
+  }
+  let targetWrite: AppliedResearchWrite | null = null;
+  for (const msg of thread.messages) {
+    const match = msg.appliedResearchWrites?.find((w) => w.id === writeId);
+    if (match) {
+      targetWrite = match;
+      break;
+    }
+  }
+  if (!targetWrite) {
+    return { ok: false, status: 404, error: "Research write record not found" };
+  }
+  if (targetWrite.status === "undone") {
+    return {
+      ok: true,
+      messages: thread.messages,
+      project: getProject(dataDir, projectId)!,
+      note: getResearchNote(dataDir, projectId, targetWrite.noteId),
+    };
+  }
+
+  const currentNote = getResearchNote(dataDir, projectId, targetWrite.noteId);
+  if (!currentNote || currentNote.updatedAt !== targetWrite.writtenUpdatedAt) {
+    return {
+      ok: false,
+      status: 409,
+      manuallyEdited: true,
+      error: "This research note was edited manually after chat wrote to it.",
+    };
+  }
+
+  let restoredNote: ResearchNote | null = null;
+  if (targetWrite.previousState === null) {
+    deleteResearchNote(dataDir, projectId, targetWrite.noteId);
+  } else {
+    restoredNote = saveResearchNote(dataDir, projectId, targetWrite.noteId, {
+      title: targetWrite.previousState.title,
+      markdown: targetWrite.previousState.markdown,
+    });
+  }
+
+  const messages = updateProjectChatProposalStatus(
+    dataDir,
+    projectId,
+    threadId,
+    writeId,
+    { status: "undone" },
+  );
+  return {
+    ok: true,
+    messages: messages ?? thread.messages,
+    project: getProject(dataDir, projectId)!,
+    note: restoredNote,
+  };
 }
 
 export function saveAsset(

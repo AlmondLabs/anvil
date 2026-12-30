@@ -1,6 +1,11 @@
 import type {
+  AppliedResearchWrite,
   CatalogModelInfo,
+  ChatActiveDocumentContext,
+  ChatAttachmentInput,
   ChatMessage,
+  ChatThreadBundle,
+  ChatThreadMeta,
   ChatToolTrace,
   ChatUsageInfo,
   ClearSecretsInput,
@@ -18,6 +23,7 @@ import type {
   ProjectBundle,
   ProjectMeta,
   ProposedEdit,
+  ProposedPostCreation,
   ProposedResearchUpdate,
   ProposedToolCall,
   ProviderSignInStartResponse,
@@ -539,6 +545,297 @@ export async function apiResetChat(
 export async function apiGetChatUsage(postId: string): Promise<ChatUsageInfo> {
   return jsonRequest<ChatUsageInfo>(
     `/api/posts/${encodeURIComponent(postId)}/chat/usage`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Project-scoped Multi-thread Chats API
+// ---------------------------------------------------------------------------
+
+export async function apiListProjectChats(
+  projectId: string,
+): Promise<ChatThreadMeta[]> {
+  const data = await jsonRequest<{ threads: ChatThreadMeta[] }>(
+    `/api/projects/${encodeURIComponent(projectId)}/chats`,
+  );
+  return data.threads;
+}
+
+export async function apiCreateProjectChat(
+  projectId: string,
+  input?: { title?: string; originPostId?: string },
+): Promise<ChatThreadBundle> {
+  const data = await jsonRequest<{ thread: ChatThreadBundle }>(
+    `/api/projects/${encodeURIComponent(projectId)}/chats`,
+    {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    },
+  );
+  return data.thread;
+}
+
+export async function apiGetProjectChat(
+  projectId: string,
+  threadId: string,
+): Promise<{ thread: ChatThreadBundle; usage: ChatUsageInfo }> {
+  return jsonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}`,
+  );
+}
+
+export async function apiRenameProjectChat(
+  projectId: string,
+  threadId: string,
+  title: string,
+): Promise<ChatThreadMeta> {
+  const data = await jsonRequest<{ meta: ChatThreadMeta }>(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    },
+  );
+  return data.meta;
+}
+
+export async function apiDeleteProjectChat(
+  projectId: string,
+  threadId: string,
+): Promise<void> {
+  await jsonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export interface ProjectChatStreamHandlers {
+  onUserMessage?: (msg: ChatMessage, threadMeta?: ChatThreadMeta) => void;
+  onDelta?: (text: string) => void;
+  onThinkingDelta?: (text: string) => void;
+  onToolTrace?: (trace: ChatToolTrace) => void;
+  onToolTraceUpdate?: (id: string, status: "done" | "error", summary?: string) => void;
+  onProposedEdit?: (edit: ProposedEdit) => void;
+  onProposedPost?: (post: ProposedPostCreation) => void;
+  onProposedResearch?: (update: ProposedResearchUpdate) => void;
+  onResearchWrite?: (write: AppliedResearchWrite) => void;
+  onProposedToolCall?: (call: ProposedToolCall) => void;
+  onUsage?: (usage: NonNullable<ChatMessage["usage"]>) => void;
+}
+
+export interface ProjectChatStreamResult {
+  userMessage?: ChatMessage;
+  assistantMessage: ChatMessage;
+  messages?: ChatMessage[];
+  threadMeta?: ChatThreadMeta;
+  project?: ProjectBundle;
+  usage?: ChatUsageInfo;
+}
+
+async function consumeProjectChatStream(
+  res: Response,
+  handlers: ProjectChatStreamHandlers,
+): Promise<ProjectChatStreamResult> {
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  let finalResult: ProjectChatStreamResult | null = null;
+  await consumeSse(res, (ev) => {
+    if (ev.type === "user_message" && ev.userMessage) {
+      handlers.onUserMessage?.(
+        ev.userMessage as ChatMessage,
+        ev.threadMeta as ChatThreadMeta | undefined,
+      );
+    } else if (ev.type === "delta" && typeof ev.text === "string") {
+      handlers.onDelta?.(ev.text);
+    } else if (ev.type === "thinking_delta" && typeof ev.text === "string") {
+      handlers.onThinkingDelta?.(ev.text);
+    } else if (ev.type === "tool_trace" && ev.trace) {
+      handlers.onToolTrace?.(ev.trace as ChatToolTrace);
+    } else if (
+      ev.type === "tool_trace_update" &&
+      typeof ev.id === "string" &&
+      (ev.status === "done" || ev.status === "error")
+    ) {
+      handlers.onToolTraceUpdate?.(
+        ev.id,
+        ev.status,
+        typeof ev.summary === "string" ? ev.summary : undefined,
+      );
+    } else if (ev.type === "proposed_edit" && ev.edit) {
+      handlers.onProposedEdit?.(ev.edit as ProposedEdit);
+    } else if (ev.type === "proposed_post" && ev.post) {
+      handlers.onProposedPost?.(ev.post as ProposedPostCreation);
+    } else if (ev.type === "proposed_research" && ev.update) {
+      handlers.onProposedResearch?.(ev.update as ProposedResearchUpdate);
+    } else if (ev.type === "research_write" && ev.write) {
+      handlers.onResearchWrite?.(ev.write as AppliedResearchWrite);
+    } else if (ev.type === "proposed_tool_call" && ev.call) {
+      handlers.onProposedToolCall?.(ev.call as ProposedToolCall);
+    } else if (ev.type === "usage" && ev.usage) {
+      handlers.onUsage?.(ev.usage as NonNullable<ChatMessage["usage"]>);
+    } else if (ev.type === "done" && ev.assistantMessage) {
+      finalResult = {
+        userMessage: ev.userMessage as ChatMessage | undefined,
+        assistantMessage: ev.assistantMessage as ChatMessage,
+        messages: ev.messages as ChatMessage[] | undefined,
+        threadMeta: ev.threadMeta as ChatThreadMeta | undefined,
+        project: ev.project as ProjectBundle | undefined,
+        usage: ev.usage as ChatUsageInfo | undefined,
+      };
+    }
+  });
+  if (!finalResult) {
+    throw new Error("Chat stream ended before returning a final message.");
+  }
+  return finalResult;
+}
+
+export async function apiStreamProjectChat(
+  projectId: string,
+  threadId: string,
+  body: {
+    content: string;
+    activeDocument?: ChatActiveDocumentContext;
+    attachments?: ChatAttachmentInput[];
+  },
+  handlers: ProjectChatStreamHandlers,
+  signal: AbortSignal,
+): Promise<ProjectChatStreamResult> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/stream`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+  return consumeProjectChatStream(res, handlers);
+}
+
+export async function apiRetryProjectChat(
+  projectId: string,
+  threadId: string,
+  body: {
+    messageId: string;
+    activeDocument?: ChatActiveDocumentContext;
+  },
+  handlers: ProjectChatStreamHandlers,
+  signal: AbortSignal,
+): Promise<ProjectChatStreamResult> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/retry/stream`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+  return consumeProjectChatStream(res, handlers);
+}
+
+export async function apiCompactProjectChat(
+  projectId: string,
+  threadId: string,
+  instructions?: string,
+): Promise<{
+  ok: boolean;
+  compacted: boolean;
+  messages: ChatMessage[];
+  usage: ChatUsageInfo;
+}> {
+  return jsonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/compact`,
+    {
+      method: "POST",
+      body: JSON.stringify({ instructions }),
+    },
+  );
+}
+
+export async function apiGetProjectChatUsage(
+  projectId: string,
+  threadId: string,
+): Promise<ChatUsageInfo> {
+  return jsonRequest<ChatUsageInfo>(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/usage`,
+  );
+}
+
+export async function apiUpdateProjectChatProposal(
+  projectId: string,
+  threadId: string,
+  proposalId: string,
+  body: {
+    status:
+      | "pending"
+      | "accepted"
+      | "rejected"
+      | "applied"
+      | "dismissed"
+      | "approved"
+      | "created"
+      | "undone";
+    appliedTarget?: { projectId: string; noteId?: string };
+    createdPostId?: string;
+  },
+): Promise<{ messages: ChatMessage[] }> {
+  return jsonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/proposals/${encodeURIComponent(proposalId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export async function apiApproveProjectChatPost(
+  projectId: string,
+  threadId: string,
+  proposalId: string,
+): Promise<{ post: PostBundle; messages: ChatMessage[] }> {
+  return jsonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/posts/${encodeURIComponent(proposalId)}/approve`,
+    { method: "POST" },
+  );
+}
+
+export async function apiUndoProjectChatResearchWrite(
+  projectId: string,
+  threadId: string,
+  writeId: string,
+): Promise<{
+  ok: true;
+  messages: ChatMessage[];
+  project: ProjectBundle;
+  note?: ResearchNote | null;
+}> {
+  return jsonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/research-writes/${encodeURIComponent(writeId)}/undo`,
+    { method: "POST" },
+  );
+}
+
+export async function apiResolveProjectChatToolCall(
+  projectId: string,
+  threadId: string,
+  callId: string,
+  decision: "approve" | "reject",
+): Promise<{
+  ok?: boolean;
+  live?: boolean;
+  messages: ChatMessage[];
+  result?: { text: string; isError: boolean };
+}> {
+  return jsonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/tool-calls/${encodeURIComponent(callId)}/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    },
   );
 }
 

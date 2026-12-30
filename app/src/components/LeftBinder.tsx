@@ -9,6 +9,7 @@ import {
   Folder,
   FolderInput,
   Inbox,
+  MessageSquare,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -65,6 +66,8 @@ interface LeftBinderProps {
   sidebarMode: SidebarMode;
   activeView: WorkspaceView;
   activeProjectId?: string;
+  activeChatThreadId?: string;
+  chatOpen?: boolean;
   headings: OutlineHeading[];
   hasProviderKey: boolean;
   macDesktop: boolean;
@@ -86,6 +89,14 @@ interface LeftBinderProps {
     title: string,
   ) => Promise<void>;
   onDeleteResearchNote: (projectId: string, noteId: string) => Promise<void>;
+  onSelectChatThread: (projectId: string, threadId: string) => void;
+  onCreateChatThread: (projectId: string) => Promise<void>;
+  onRenameChatThread: (
+    projectId: string,
+    threadId: string,
+    title: string,
+  ) => Promise<void>;
+  onDeleteChatThread: (projectId: string, threadId: string) => Promise<void>;
   onJumpToHeading: (pos: number) => void;
   onOpenSettings: (section?: SettingsSection) => void;
 }
@@ -104,6 +115,8 @@ export function LeftBinder({
   sidebarMode,
   activeView,
   activeProjectId,
+  activeChatThreadId,
+  chatOpen = false,
   headings,
   hasProviderKey,
   macDesktop,
@@ -121,6 +134,10 @@ export function LeftBinder({
   onCreateResearchNote,
   onRenameResearchNote,
   onDeleteResearchNote,
+  onSelectChatThread,
+  onCreateChatThread,
+  onRenameChatThread,
+  onDeleteChatThread,
   onJumpToHeading,
   onOpenSettings,
 }: LeftBinderProps) {
@@ -142,6 +159,7 @@ export function LeftBinder({
   // Section collapse state inside Level 2
   const [researchOpen, setResearchOpen] = useState(true);
   const [postsOpen, setPostsOpen] = useState(true);
+  const [chatsOpen, setChatsOpen] = useState(true);
   const [outlineOpen, setOutlineOpen] = useState(false);
 
   // Inline rename
@@ -152,6 +170,9 @@ export function LeftBinder({
 
   const [renamingNoteId, setRenamingNoteId] = useState<string | null>(null);
   const [renameNoteValue, setRenameNoteValue] = useState("");
+
+  const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
+  const [renameChatValue, setRenameChatValue] = useState("");
 
   // Delete confirmation dialogs (Radix AlertDialog) & inline note confirm
   const [pendingDeleteProject, setPendingDeleteProject] =
@@ -169,6 +190,7 @@ export function LeftBinder({
     setProjectSearch("");
     setConfirmInlineDeleteKey(null);
     setRenamingNoteId(null);
+    setRenamingChatId(null);
     setRenamingProjectId(null);
   }, [sidebarMode.kind === "project" ? sidebarMode.projectId : "__projects__"]);
 
@@ -207,9 +229,22 @@ export function LeftBinder({
     }
   };
 
+  const commitRenameChat = async (
+    projectId: string,
+    threadId: string,
+    originalTitle: string,
+  ) => {
+    const trimmed = renameChatValue.trim();
+    setRenamingChatId(null);
+    if (trimmed && trimmed !== originalTitle) {
+      await onRenameChatThread(projectId, threadId, trimmed);
+    }
+  };
+
   const countProjectItems = (projectId: string) => ({
     postCount: posts.filter((p) => p.projectId === projectId).length,
     noteCount: projectBundles[projectId]?.researchNotes.length ?? 0,
+    chatCount: projectBundles[projectId]?.chatThreads?.length ?? 0,
   });
 
   const renderDeleteDialogs = () => {
@@ -236,7 +271,9 @@ export function LeftBinder({
                     {projCounts.postCount} post
                     {projCounts.postCount === 1 ? "" : "s"} will move to Inbox.{" "}
                     {projCounts.noteCount} research note
-                    {projCounts.noteCount === 1 ? "" : "s"} will be permanently
+                    {projCounts.noteCount === 1 ? "" : "s"} and{" "}
+                    {projCounts.chatCount} chat
+                    {projCounts.chatCount === 1 ? "" : "s"} will be permanently
                     removed.
                   </>
                 )}
@@ -303,6 +340,7 @@ export function LeftBinder({
     const matchProject = (proj: ProjectMeta) => {
       const projPosts = posts.filter((p) => p.projectId === proj.id);
       const projNotes = projectBundles[proj.id]?.researchNotes ?? [];
+      const projChats = projectBundles[proj.id]?.chatThreads ?? [];
       const itemCount = projPosts.length + projNotes.length;
       if (!q) {
         return { visible: true, itemCount, matchingItems: 0 };
@@ -314,7 +352,10 @@ export function LeftBinder({
       const matchingNotes = projNotes.filter((n) =>
         n.title.toLowerCase().includes(q),
       ).length;
-      const matchingItems = matchingPosts + matchingNotes;
+      const matchingChats = projChats.filter((c) =>
+        c.title.toLowerCase().includes(q),
+      ).length;
+      const matchingItems = matchingPosts + matchingNotes + matchingChats;
       return {
         visible: nameMatch || matchingItems > 0,
         itemCount,
@@ -654,11 +695,15 @@ export function LeftBinder({
   const isInbox = isDefaultProject(activeProject);
   const projectBundle = projectBundles[activeProject.id];
   const allNotes = projectBundle?.researchNotes ?? [];
+  const allChats = projectBundle?.chatThreads ?? [];
   const allProjectPosts = posts.filter((p) => p.projectId === activeProject.id);
 
   const q = projectSearch.trim().toLowerCase();
   const visibleNotes = allNotes.filter((n) =>
     q ? n.title.toLowerCase().includes(q) : true,
+  );
+  const visibleChats = allChats.filter((c) =>
+    q ? c.title.toLowerCase().includes(q) : true,
   );
   const visiblePosts = allProjectPosts.filter((p) =>
     q ? p.title.toLowerCase().includes(q) : true,
@@ -1194,6 +1239,167 @@ export function LeftBinder({
                     );
                   })}
                 </div>
+              </div>
+            )}
+          </section>
+
+          {/* Chats section */}
+          <section>
+            <div className="flex h-6 items-center justify-between px-2">
+              <button
+                type="button"
+                onClick={() => setChatsOpen((v) => !v)}
+                className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+              >
+                {chatsOpen ? (
+                  <ChevronDown className="h-3 w-3 text-ink-muted" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 text-ink-muted" />
+                )}
+                <span>Chats</span>
+                {visibleChats.length > 0 && (
+                  <span className="text-[10.5px] tabular-nums text-ink-muted">
+                    {visibleChats.length}
+                  </span>
+                )}
+              </button>
+              <SimpleTooltip label="New chat">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatsOpen(true);
+                    void onCreateChatThread(activeProject.id);
+                  }}
+                  aria-label="New chat"
+                  className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </SimpleTooltip>
+            </div>
+
+            {chatsOpen && (
+              <div className="mt-0.5 space-y-0.5">
+                {visibleChats.length === 0 && (
+                  <p className="px-2 py-1 text-[11.5px] text-ink-muted">
+                    {q ? "No matching chats." : "No chats yet."}
+                  </p>
+                )}
+
+                {visibleChats.map((thread) => {
+                  const isActive = chatOpen && activeChatThreadId === thread.id;
+                  const isRenaming = renamingChatId === thread.id;
+                  const delKey = `chat:${thread.id}`;
+
+                  if (isRenaming) {
+                    return (
+                      <div
+                        key={thread.id}
+                        className="flex h-7 items-center gap-2 rounded-[6px] px-2"
+                      >
+                        <MessageSquare className="h-[13.5px] w-[13.5px] shrink-0 text-ink-muted" />
+                        <input
+                          type="text"
+                          value={renameChatValue}
+                          onChange={(e) => setRenameChatValue(e.target.value)}
+                          onBlur={() =>
+                            void commitRenameChat(
+                              activeProject.id,
+                              thread.id,
+                              thread.title,
+                            )
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitRenameChat(
+                                activeProject.id,
+                                thread.id,
+                                thread.title,
+                              );
+                            } else if (e.key === "Escape") {
+                              setRenamingChatId(null);
+                            }
+                          }}
+                          autoFocus
+                          className="min-w-0 flex-1 rounded bg-white px-1.5 py-0.5 text-[13px] text-ink ring-1 ring-accent outline-none select-text"
+                        />
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={thread.id}
+                      className={cn(
+                        "group/chat flex h-7 items-center justify-between gap-1 rounded-[6px] px-2 transition-colors",
+                        isActive
+                          ? "bg-active font-medium text-ink"
+                          : "text-[#57544d] hover:bg-[rgba(55,53,47,0.055)]",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSelectChatThread(activeProject.id, thread.id)
+                        }
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingChatId(thread.id);
+                          setRenameChatValue(thread.title);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <MessageSquare
+                          className={cn(
+                            "h-[13.5px] w-[13.5px] shrink-0",
+                            isActive ? "text-ai" : "text-ink-muted",
+                          )}
+                        />
+                        <span className="truncate text-[13px]">
+                          {thread.title || "New chat"}
+                        </span>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {confirmInlineDeleteKey === delKey ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmInlineDeleteKey(null);
+                              void onDeleteChatThread(activeProject.id, thread.id);
+                            }}
+                            onBlur={() => setConfirmInlineDeleteKey(null)}
+                            className="rounded bg-danger-solid px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#b83b37]"
+                          >
+                            Delete?
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingChatId(thread.id);
+                                setRenameChatValue(thread.title);
+                              }}
+                              title="Rename chat"
+                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-ink group-hover/chat:flex"
+                            >
+                              <Pencil className="h-2.5 w-2.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmInlineDeleteKey(delKey)}
+                              title="Delete chat"
+                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-danger-solid group-hover/chat:flex"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>

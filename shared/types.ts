@@ -110,6 +110,7 @@ export interface ChatUsageInfo {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  contextTokens: number;
   totalCostUsd: number;
   contextWindow: number;
   modelId: string;
@@ -269,10 +270,50 @@ export interface ResearchNote extends ResearchNoteMeta {
   markdown: string;
 }
 
+export interface ChatThreadMeta {
+  id: string;
+  projectId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+  originPostId?: string;
+}
+
+export interface ChatThreadBundle {
+  meta: ChatThreadMeta;
+  messages: ChatMessage[];
+}
+
+export interface ChatAttachment {
+  id: string;
+  kind: "image" | "text";
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  url?: string;
+  storedFilename?: string;
+  textPreview?: string;
+}
+
+export interface ChatAttachmentInput {
+  kind: "image" | "text";
+  filename: string;
+  mimeType: string;
+  base64?: string;
+  textContent?: string;
+}
+
+export type ChatActiveDocumentContext =
+  | { kind: "post"; postId: string; title: string }
+  | { kind: "research"; noteId: string; title: string }
+  | { kind: "empty-project" };
+
 export interface ProjectBundle {
   meta: ProjectMeta;
   contextPack: string;
   researchNotes: ResearchNoteMeta[];
+  chatThreads: ChatThreadMeta[];
 }
 
 export type ResearchUpdateAction =
@@ -326,13 +367,39 @@ export interface ProposedEdit {
   targetText: string;
   replacementText: string;
   rationale: string;
+  postId?: string;
+  postTitle?: string;
   status?: "pending" | "accepted" | "rejected";
 }
 
+export interface ProposedPostCreation {
+  id: string;
+  projectId: string;
+  title: string;
+  markdown: string;
+  rationale: string;
+  status?: "pending" | "created" | "dismissed";
+  createdPostId?: string;
+}
+
+export interface AppliedResearchWrite {
+  id: string;
+  projectId: string;
+  action: "create_note" | "append_note" | "replace_note";
+  noteId: string;
+  title: string;
+  rationale: string;
+  previousState: { title: string; markdown: string; updatedAt: string } | null;
+  writtenUpdatedAt: string;
+  status: "applied" | "undone";
+}
+
 export interface ChatToolTrace {
+  id?: string;
   serverId?: string;
   tool: string;
   summary: string;
+  status?: "running" | "done" | "error";
 }
 
 export interface ChatMessage {
@@ -340,6 +407,8 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   createdAt: string;
+  kind?: "compaction";
+  attachments?: ChatAttachment[];
   thinking?: string;
   model?: string;
   usage?: {
@@ -349,7 +418,9 @@ export interface ChatMessage {
     costUsd?: number;
   };
   proposedEdits?: ProposedEdit[];
+  proposedPostCreations?: ProposedPostCreation[];
   proposedResearchUpdates?: ProposedResearchUpdate[];
+  appliedResearchWrites?: AppliedResearchWrite[];
   proposedToolCalls?: ProposedToolCall[];
   toolTraces?: ChatToolTrace[];
 }
