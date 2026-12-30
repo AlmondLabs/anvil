@@ -18,7 +18,8 @@ import { prepareDraftImage } from "../daemon/images.ts";
 import { completeProviderText } from "../daemon/llm.ts";
 import type { McpClientManager } from "../daemon/mcp-client.ts";
 import { createAnvilModels, isMlxBaseModel, resolvePiModel } from "../daemon/pi-models.ts";
-import { AnvilProviders, NO_SIGN_IN } from "../daemon/providers.ts";
+import { createOpenCodeOAuth } from "../daemon/opencode-oauth.ts";
+import { AnvilProviders, NO_SIGN_IN, OAUTH_FIRST_PROVIDERS } from "../daemon/providers.ts";
 import { createMemorySecrets } from "../daemon/secrets.ts";
 
 let tempDir = "";
@@ -91,6 +92,72 @@ describe("AnvilProviders & pi-ai catalog", () => {
 
     const openai = list.find((p) => p.id === "openai");
     expect(openai?.authMethods.some((m) => m.id === "oauth")).toBe(true);
+    expect(
+      openai?.authMethods.find((m) => m.id === "oauth")?.flowType,
+    ).toBe("browser");
+
+    // OpenCode Go & OpenCode Zen both offer OAuth device-code sign-in (no API key required).
+    const opencodeGo = list.find((p) => p.id === "opencode-go");
+    expect(opencodeGo).toBeDefined();
+    expect(opencodeGo?.authMethods[0]?.id).toBe("oauth");
+    expect(opencodeGo?.authMethods[0]?.flowType).toBe("device_code");
+    expect(opencodeGo?.authMethods[0]?.label).toBe("Sign in with OpenCode");
+    expect(opencodeGo?.authMethods.some((m) => m.id === "api_key")).toBe(true);
+
+    const opencodeZen = list.find((p) => p.id === "opencode");
+    expect(opencodeZen?.authMethods.some((m) => m.id === "oauth")).toBe(true);
+    expect(
+      opencodeZen?.authMethods.find((m) => m.id === "oauth")?.flowType,
+    ).toBe("device_code");
+
+    // OpenAI Codex is OAuth-only.
+    const codex = list.find((p) => p.id === "openai-codex");
+    expect(codex?.authMethods.map((m) => m.id)).toEqual(["oauth"]);
+    expect(codex?.authMethods[0]?.flowType).toBe("browser");
+
+    // Subscription OAuth-first providers put OAuth ahead of API key.
+    for (const id of OAUTH_FIRST_PROVIDERS) {
+      const entry = list.find((p) => p.id === id);
+      expect(entry?.authMethods[0]?.id).toBe("oauth");
+    }
+
+    // Classifier-only providers with 0 chat models (like TypeSafe) are excluded.
+    expect(list.find((p) => p.id === "typesafe")).toBeUndefined();
+
+    // Multi-field cloud providers expose required fields and validate completeness.
+    const cfWorkers = list.find((p) => p.id === "cloudflare-workers-ai");
+    expect(
+      cfWorkers?.authMethods[0]?.fields?.some(
+        (f) => f.key === "CLOUDFLARE_ACCOUNT_ID" && f.required,
+      ),
+    ).toBe(true);
+    await expect(
+      providers.connectKey("cloudflare-workers-ai", "cf-only-key"),
+    ).rejects.toThrow(/Cloudflare Account ID/i);
+    expect(await credentials.read("cloudflare-workers-ai")).toBeUndefined();
+
+    await providers.connectKey("cloudflare-workers-ai", "cf-api-key", {
+      env: { CLOUDFLARE_ACCOUNT_ID: "acct-123" },
+    });
+    expect(await models.checkAuth("cloudflare-workers-ai")).toBeDefined();
+    await providers.disconnect("cloudflare-workers-ai");
+
+    // Amazon Bedrock accepts AWS_PROFILE without a bearer token.
+    await providers.connectKey("amazon-bedrock", "", {
+      env: { AWS_PROFILE: "work-profile" },
+    });
+    expect(await models.checkAuth("amazon-bedrock")).toBeDefined();
+    await providers.disconnect("amazon-bedrock");
+
+    // Azure requires resource name or base URL alongside API key.
+    await expect(
+      providers.connectKey("azure", "az-key"),
+    ).rejects.toThrow(/Resource Name or Base URL/i);
+    await providers.connectKey("azure", "az-key", {
+      env: { AZURE_OPENAI_RESOURCE_NAME: "my-azure-res" },
+    });
+    expect(await models.checkAuth("azure")).toBeDefined();
+    await providers.disconnect("azure");
 
     const catalog = await providers.listModels({ provider: "anthropic" });
     expect(catalog.length).toBeGreaterThan(0);
@@ -138,6 +205,183 @@ describe("AnvilProviders & pi-ai catalog", () => {
       /rejected the key/i,
     );
     expect(await credentials.read("flaky")).toBeUndefined();
+  });
+
+  it("authenticates OpenCode Go via RFC 8628 device OAuth without needing an API key", async () => {
+    let pollAttempt = 0;
+    const sleepIntervals: number[] = [];
+    const seenRequests: Array<{ url: string; body?: unknown }> = [];
+
+    const mockFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      seenRequests.push({ url, body });
+
+      if (url.endsWith("/auth/device/code")) {
+        return new Response(
+          JSON.stringify({
+            device_code: "dev-code-1",
+            user_code: "ABCD-EFGH",
+            verification_uri: "/console/device",
+            verification_uri_complete:
+              "/console/device?user_code=ABCD-EFGH&client_id=opencode-console-cli",
+            expires_in: 600,
+            interval: 2,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/auth/device/token")) {
+        if (body?.grant_type === "refresh_token") {
+          return new Response(
+            JSON.stringify({
+              access_token: "oc-access-refreshed",
+              refresh_token: "oc-refresh-2",
+              expires_in: 3600,
+              org_id: "org_personal",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        pollAttempt += 1;
+        if (pollAttempt === 1) {
+          return new Response(
+            JSON.stringify({ error: "authorization_pending" }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (pollAttempt === 2) {
+          return new Response(
+            JSON.stringify({ error: "slow_down" }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: "oc-access-1",
+            refresh_token: "oc-refresh-1",
+            expires_in: 3600,
+            org_id: "org_personal",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/user")) {
+        return new Response(
+          JSON.stringify({ id: "usr_1", email: "writer@example.com" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/orgs")) {
+        return new Response(
+          JSON.stringify([{ id: "org_personal", name: "Personal Workspace" }]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const secrets = createMemorySecrets();
+    const credentials = new AnvilCredentialStore(secrets);
+    const models = createAnvilModels({
+      credentials,
+      settings: DEFAULT_SETTINGS,
+      openCodeOAuth: {
+        fetchImpl: mockFetch,
+        sleepImpl: async (ms) => {
+          sleepIntervals.push(ms);
+        },
+      },
+    });
+    const providers = new AnvilProviders({ models, credentials });
+
+    const started = await providers.signIn("opencode-go");
+    expect(started.flowType).toBe("device_code");
+    expect(started.supportsManualCode).toBe(false);
+    expect(started.userCode).toBe("ABCD-EFGH");
+    expect(started.url).toBe(
+      "https://opencode.ai/console/device?user_code=ABCD-EFGH&client_id=opencode-console-cli",
+    );
+
+    // Wait for background polling loop to complete.
+    for (let i = 0; i < 40; i++) {
+      if (providers.getSignInStatus("opencode-go").status === "done") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(providers.getSignInStatus("opencode-go").status).toBe("done");
+    expect(sleepIntervals).toEqual([2000, 2000, 7000]);
+
+    // Verify auth resolves via OAuth Bearer token with zero API key configured.
+    const auth = await models.getAuth("opencode-go");
+    expect(auth?.auth.apiKey).toBe("oc-access-1");
+    expect(auth?.source).toBe("OAuth");
+
+    const listed = await providers.list(DEFAULT_SETTINGS);
+    const goInfo = listed.find((p) => p.id === "opencode-go");
+    expect(goInfo?.connected).toBe(true);
+    expect(goInfo?.authType).toBe("oauth");
+    expect(goInfo?.authSource).toBe("Personal Workspace");
+    expect(goInfo?.hasStoredCredential).toBe(true);
+
+    // Verify refresh rotates access & refresh tokens cleanly.
+    const oauth = createOpenCodeOAuth({ fetchImpl: mockFetch });
+    const stored = await credentials.read("opencode-go");
+    expect(stored?.type).toBe("oauth");
+    if (stored?.type === "oauth") {
+      const refreshed = await oauth.refresh(stored, new AbortController().signal);
+      expect(refreshed.access).toBe("oc-access-refreshed");
+      expect(refreshed.refresh).toBe("oc-refresh-2");
+    }
+
+    // Verify untrusted cross-origin verification URI is rejected.
+    const evilFetch = async () =>
+      new Response(
+        JSON.stringify({
+          device_code: "d",
+          user_code: "AAAA-BBBB",
+          verification_uri: "https://evil.example/phish",
+          verification_uri_complete: "https://evil.example/phish?code=AAAA-BBBB",
+          expires_in: 600,
+          interval: 1,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    const evilModels = createAnvilModels({
+      credentials: new AnvilCredentialStore(createMemorySecrets()),
+      settings: DEFAULT_SETTINGS,
+      openCodeOAuth: { fetchImpl: evilFetch },
+    });
+    const evilProviders = new AnvilProviders({
+      models: evilModels,
+      credentials: new AnvilCredentialStore(createMemorySecrets()),
+    });
+    await expect(evilProviders.signIn("opencode-go")).rejects.toThrow(
+      /untrusted verification URL/i,
+    );
+
+    // Verify cancelSignIn cleanly aborts an in-progress device flow.
+    const hangingModels = createAnvilModels({
+      credentials: new AnvilCredentialStore(createMemorySecrets()),
+      settings: DEFAULT_SETTINGS,
+      openCodeOAuth: {
+        fetchImpl: mockFetch,
+        sleepImpl: (_ms, signal) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("Login cancelled")), {
+              once: true,
+            });
+          }),
+      },
+    });
+    const hangingProviders = new AnvilProviders({
+      models: hangingModels,
+      credentials: new AnvilCredentialStore(createMemorySecrets()),
+    });
+    const pending = await hangingProviders.signIn("opencode-go");
+    expect(pending.userCode).toBe("ABCD-EFGH");
+    expect(hangingProviders.getSignInStatus("opencode-go").status).toBe("waiting");
+    hangingProviders.cancelSignIn("opencode-go");
+    expect(hangingProviders.getSignInStatus("opencode-go").status).toBe("idle");
   });
 
   it("routes llm.ts through pi-ai Models and returns token/cost usage", async () => {

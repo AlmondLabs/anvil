@@ -21,6 +21,7 @@ import type {
   ProposedEdit,
   ProposedResearchUpdate,
   ProposedToolCall,
+  ProviderSignInStartResponse,
   ResearchNote,
   ResearchNoteMeta,
   ResearchUpdateAction,
@@ -568,7 +569,13 @@ export async function apiListModels(opts?: {
 
 export async function apiConnectProvider(
   providerId: string,
-  body: { apiKey?: string; baseUrl?: string; model?: string; verify?: boolean },
+  body: {
+    apiKey?: string;
+    env?: Record<string, string>;
+    baseUrl?: string;
+    model?: string;
+    verify?: boolean;
+  },
 ): Promise<{
   provider: ConnectProviderInfo | null;
   providers: ConnectProviderInfo[];
@@ -600,9 +607,22 @@ export async function apiDisconnectProvider(
 
 export async function apiStartProviderSignIn(
   providerId: string,
-): Promise<{ url: string; instructions: string | null; userCode?: string }> {
+  opts?: { enterpriseDomain?: string },
+): Promise<ProviderSignInStartResponse> {
   return jsonRequest(
     `/api/providers/${encodeURIComponent(providerId)}/signin`,
+    {
+      method: "POST",
+      body: JSON.stringify(opts ?? {}),
+    },
+  );
+}
+
+export async function apiCancelProviderSignIn(
+  providerId: string,
+): Promise<{ ok: boolean }> {
+  return jsonRequest(
+    `/api/providers/${encodeURIComponent(providerId)}/signin/cancel`,
     { method: "POST" },
   );
 }
