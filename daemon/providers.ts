@@ -14,14 +14,17 @@ import type {
   ConnectProviderInfo,
   LocalModelStatus,
   MlxServerStatus,
+  ProviderAuthFieldInfo,
   ProviderAuthMethodInfo,
   ProviderErrorInfo,
   ProviderErrorSource,
+  ProviderSignInStartResponse,
   ReasoningEffort,
   WorkspaceSettings,
 } from "../shared/types.ts";
 import { inspectLocalHfModel } from "./hf-cache.ts";
 import type { MlxManager } from "./mlx-manager.ts";
+import { revokeOpenCodeOAuthCredential } from "./opencode-oauth.ts";
 import {
   getCuratedMlxApproxBytes,
   normalizeProviderId,
@@ -81,11 +84,141 @@ export const SHORTLIST_PROVIDER_IDS = [
   "openai",
   "google",
   "openrouter",
+  "opencode-go",
   "github-copilot",
   "groq",
   "mlx-local",
   "openai-compatible",
 ];
+
+// Subscription / OAuth-primary providers show OAuth first so users aren't
+// prompted for an API key when browser/device sign-in is the primary flow.
+export const OAUTH_FIRST_PROVIDERS = new Set([
+  "opencode-go",
+  "github-copilot",
+  "openai-codex",
+  "kimi-coding",
+  "meta",
+]);
+
+const DEVICE_CODE_OAUTH_PROVIDERS = new Set([
+  "opencode-go",
+  "opencode",
+  "github-copilot",
+  "kimi-coding",
+  "meta",
+  "xai",
+]);
+
+const OAUTH_FALLBACK_LABELS: Record<string, string> = {
+  "openai-codex": "Sign in with ChatGPT",
+  "github-copilot": "Sign in with GitHub",
+  "opencode-go": "Sign in with OpenCode",
+  opencode: "Sign in with OpenCode",
+  radius: "Sign in with Radius",
+};
+
+interface ApiKeyProviderSpec {
+  keyOptional?: boolean;
+  keyPlaceholder?: string;
+  fields: ProviderAuthFieldInfo[];
+}
+
+const API_KEY_PROVIDER_SPECS: Record<string, ApiKeyProviderSpec> = {
+  "cloudflare-workers-ai": {
+    fields: [
+      {
+        key: "CLOUDFLARE_ACCOUNT_ID",
+        label: "Cloudflare Account ID",
+        placeholder: "32-character Cloudflare account ID",
+        required: true,
+      },
+    ],
+  },
+  "cloudflare-ai-gateway": {
+    fields: [
+      {
+        key: "CLOUDFLARE_ACCOUNT_ID",
+        label: "Cloudflare Account ID",
+        placeholder: "32-character Cloudflare account ID",
+        required: true,
+      },
+      {
+        key: "CLOUDFLARE_GATEWAY_ID",
+        label: "AI Gateway ID",
+        placeholder: "my-ai-gateway",
+        required: true,
+      },
+    ],
+  },
+  azure: {
+    fields: [
+      {
+        key: "AZURE_OPENAI_RESOURCE_NAME",
+        label: "Azure Resource Name",
+        placeholder: "my-openai-resource",
+        help: "Builds https://<resource>.openai.azure.com/openai/v1 (or provide Base URL below).",
+      },
+      {
+        key: "AZURE_OPENAI_BASE_URL",
+        label: "Azure Base URL (optional)",
+        placeholder: "https://my-resource.openai.azure.com/openai/v1",
+      },
+      {
+        key: "AZURE_OPENAI_API_VERSION",
+        label: "API Version (optional)",
+        placeholder: "v1",
+      },
+    ],
+  },
+  "google-vertex": {
+    keyOptional: true,
+    keyPlaceholder: "Google Cloud API key (or leave blank to use ADC / service account)",
+    fields: [
+      {
+        key: "GOOGLE_CLOUD_PROJECT",
+        label: "Google Cloud Project ID (for ADC / Service Account)",
+        placeholder: "my-gcp-project",
+      },
+      {
+        key: "GOOGLE_CLOUD_LOCATION",
+        label: "Google Cloud Location (for ADC / Service Account)",
+        placeholder: "us-central1",
+      },
+      {
+        key: "GOOGLE_APPLICATION_CREDENTIALS",
+        label: "Service Account JSON Path (optional)",
+        placeholder: "/path/to/service-account.json",
+      },
+    ],
+  },
+  "amazon-bedrock": {
+    keyOptional: true,
+    keyPlaceholder: "Bedrock bearer token (or leave blank to use AWS profile)",
+    fields: [
+      {
+        key: "AWS_PROFILE",
+        label: "AWS Profile (optional)",
+        placeholder: "default",
+      },
+      {
+        key: "AWS_REGION",
+        label: "AWS Region (optional)",
+        placeholder: "us-east-1",
+      },
+    ],
+  },
+};
+
+const OAUTH_EXTRA_FIELDS: Record<string, ProviderAuthFieldInfo[]> = {
+  "github-copilot": [
+    {
+      key: "enterpriseDomain",
+      label: "GitHub Enterprise domain (optional)",
+      placeholder: "company.ghe.com — leave blank for github.com",
+    },
+  ],
+};
 
 const CUSTOM_BASE_URL_PROVIDERS = new Set(["mlx-local", "openai-compatible"]);
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
@@ -129,6 +262,19 @@ function sortProviders(list: ConnectProviderInfo[]): ConnectProviderInfo[] {
   return [...list].sort(
     (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name),
   );
+}
+
+function sanitizeEnvMap(
+  raw?: Record<string, string>,
+): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed) out[key] = trimmed;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function deviceIdIn(file: string): () => string {
@@ -201,14 +347,17 @@ export class AnvilProviders {
   }
 
   async list(settings?: WorkspaceSettings): Promise<ConnectProviderInfo[]> {
-    const all = this.models
-      .getProviders()
-      .filter(
-        (p) =>
-          CUSTOM_BASE_URL_PROVIDERS.has(p.id) ||
-          Boolean(p.auth.apiKey?.login) ||
-          this.supportsOAuth(p.id),
-      );
+    const all = this.models.getProviders().filter((p) => {
+      const hasUsableModels =
+        CUSTOM_BASE_URL_PROVIDERS.has(p.id) ||
+        p.getModels().length > 0 ||
+        typeof p.refreshModels === "function";
+      const hasAuth =
+        CUSTOM_BASE_URL_PROVIDERS.has(p.id) ||
+        Boolean(p.auth.apiKey?.login) ||
+        this.supportsOAuth(p.id);
+      return hasUsableModels && hasAuth;
+    });
 
     const mlxProvider = all.find((p) => p.id === "mlx-local");
     const mlxBaseUrl =
@@ -216,9 +365,12 @@ export class AnvilProviders {
       settings?.providerConfigs?.["mlx-local"]?.baseUrl ??
       mlxProvider?.baseUrl;
 
-    const [checks, mlxStatus] = await Promise.all([
+    const [checks, storedCreds, mlxStatus] = await Promise.all([
       Promise.all(
         all.map((p) => this.models.checkAuth(p.id).catch(() => undefined)),
+      ),
+      Promise.all(
+        all.map((p) => this.credentials.read(p.id).catch(() => undefined)),
       ),
       this.mlxManager
         ? this.mlxManager.status(mlxBaseUrl).catch(() => null)
@@ -227,32 +379,59 @@ export class AnvilProviders {
 
     const infos: ConnectProviderInfo[] = all.map((p, idx) => {
       const check = checks[idx];
+      const storedCred = storedCreds[idx];
       const isLocal = p.id === "mlx-local";
       const supportsBaseUrl = CUSTOM_BASE_URL_PROVIDERS.has(p.id);
       const authMethods: ProviderAuthMethodInfo[] = [];
 
+      const oauthMethod: ProviderAuthMethodInfo | null =
+        this.supportsOAuth(p.id) && p.auth.oauth
+          ? {
+              id: "oauth",
+              label:
+                p.auth.oauth.loginLabel ??
+                OAUTH_FALLBACK_LABELS[p.id] ??
+                "Sign in with browser",
+              description: p.auth.oauth.name,
+              flowType: DEVICE_CODE_OAUTH_PROVIDERS.has(p.id)
+                ? "device_code"
+                : "browser",
+              ...(OAUTH_EXTRA_FIELDS[p.id]
+                ? { fields: OAUTH_EXTRA_FIELDS[p.id] }
+                : {}),
+            }
+          : null;
+
+      let keyMethod: ProviderAuthMethodInfo | null = null;
       if (isLocal) {
-        authMethods.push({
+        keyMethod = {
           id: "local",
           label: "Managed MLX server",
           description: "Anvil starts & stops mlx_lm.server automatically",
           placeholder: "Optional Bearer token",
-        });
+          keyOptional: true,
+        };
       } else if (p.auth.apiKey?.login) {
-        authMethods.push({
+        const spec = API_KEY_PROVIDER_SPECS[p.id];
+        keyMethod = {
           id: "api_key",
-          label: "API key",
+          label:
+            p.id === "amazon-bedrock" || p.id === "google-vertex"
+              ? "Credentials / API key"
+              : "API key",
           description: p.auth.apiKey.name || "API key",
-          placeholder: "Stored in macOS Keychain",
-        });
+          placeholder: spec?.keyPlaceholder ?? "Stored in macOS Keychain",
+          ...(spec?.keyOptional ? { keyOptional: true } : {}),
+          ...(spec?.fields ? { fields: spec.fields } : {}),
+        };
       }
 
-      if (this.supportsOAuth(p.id) && p.auth.oauth) {
-        authMethods.push({
-          id: "oauth",
-          label: p.auth.oauth.loginLabel ?? "Sign in with browser",
-          description: p.auth.oauth.name,
-        });
+      if (OAUTH_FIRST_PROVIDERS.has(p.id)) {
+        if (oauthMethod) authMethods.push(oauthMethod);
+        if (keyMethod) authMethods.push(keyMethod);
+      } else {
+        if (keyMethod) authMethods.push(keyMethod);
+        if (oauthMethod) authMethods.push(oauthMethod);
       }
 
       let authType: ConnectProviderInfo["authType"];
@@ -288,8 +467,16 @@ export class AnvilProviders {
           authSource = "Local";
         }
       } else if (check) {
-        if (check.type === "oauth") authType = "oauth";
-        else if (
+        if (check.type === "oauth") {
+          authType = "oauth";
+          if (storedCred?.type === "oauth") {
+            const label =
+              (typeof storedCred.orgName === "string" && storedCred.orgName) ||
+              (typeof storedCred.email === "string" && storedCred.email) ||
+              undefined;
+            if (label) authSource = label;
+          }
+        } else if (
           check.source &&
           check.source !== "stored credential" &&
           check.source !== "Local"
@@ -311,6 +498,7 @@ export class AnvilProviders {
         name: p.name,
         authMethods,
         connected,
+        hasStoredCredential: Boolean(storedCred),
         ...(authType ? { authType } : {}),
         ...(authSource ? { authSource } : {}),
         ...(baseUrl ? { baseUrl } : {}),
@@ -407,22 +595,76 @@ export class AnvilProviders {
   async connectKey(
     providerId: string,
     key: string,
-    opts?: { verify?: boolean },
+    opts?: { verify?: boolean; env?: Record<string, string> },
   ): Promise<void> {
     const provider = this.models.getProvider(providerId);
     if (!provider?.auth.apiKey) {
       throw new Error(`${providerId} does not accept an API key.`);
     }
+    const spec = API_KEY_PROVIDER_SPECS[providerId];
     const trimmed = key.trim();
-    if (!trimmed) {
-      throw new Error("API key is empty.");
+    const cleanEnv = sanitizeEnvMap(opts?.env);
+
+    if (!trimmed && !(spec?.keyOptional && cleanEnv)) {
+      throw new Error(
+        spec?.keyOptional
+          ? "Enter an API key / token or configure the required credential fields."
+          : "API key is empty.",
+      );
+    }
+
+    if (providerId === "azure") {
+      const hasEndpoint = Boolean(
+        cleanEnv?.AZURE_OPENAI_BASE_URL ||
+          cleanEnv?.AZURE_OPENAI_RESOURCE_NAME ||
+          process.env.AZURE_OPENAI_BASE_URL ||
+          process.env.AZURE_OPENAI_RESOURCE_NAME,
+      );
+      if (!hasEndpoint) {
+        throw new Error(
+          "Azure OpenAI requires a Resource Name or Base URL (e.g. my-resource or https://my-resource.openai.azure.com/openai/v1).",
+        );
+      }
     }
 
     let previous: Credential | undefined;
     await this.credentials.modify(providerId, async (current) => {
       previous = current;
-      return { type: "api_key", key: trimmed };
+      const mergedEnv =
+        current?.type === "api_key" && current.env && cleanEnv
+          ? { ...current.env, ...cleanEnv }
+          : cleanEnv ?? (current?.type === "api_key" ? current.env : undefined);
+      return {
+        type: "api_key",
+        ...(trimmed ? { key: trimmed } : {}),
+        ...(mergedEnv ? { env: mergedEnv } : {}),
+      };
     });
+
+    const restorePrevious = async () => {
+      if (previous) {
+        const kept = previous;
+        await this.credentials.modify(providerId, async () => kept);
+      } else {
+        await this.credentials.delete(providerId);
+      }
+    };
+
+    const resolvedAuth = await this.models.checkAuth(providerId).catch(() => undefined);
+    if (!resolvedAuth) {
+      await restorePrevious();
+      const missingFields = spec?.fields
+        .filter((f) => f.required && !cleanEnv?.[f.key])
+        .map((f) => f.label);
+      if (missingFields && missingFields.length > 0) {
+        throw new Error(
+          `${provider.name} requires ${missingFields.join(" and ")}.`,
+        );
+      }
+      throw new Error(
+        `${provider.name} credentials are incomplete (check required project, location, account, or ADC setup).`,
+      );
+    }
 
     if (opts?.verify !== false && typeof provider.refreshModels === "function") {
       const refreshed = await this.models.refresh({
@@ -431,12 +673,11 @@ export class AnvilProviders {
       });
       const err = refreshed.errors.get(providerId);
       if (err) {
+        await restorePrevious();
         if (previous) {
-          const kept = previous;
-          await this.credentials.modify(providerId, async () => kept);
-          await this.models.refresh({ providers: [providerId] }).catch(() => undefined);
-        } else {
-          await this.credentials.delete(providerId);
+          await this.models
+            .refresh({ providers: [providerId] })
+            .catch(() => undefined);
         }
         throw new Error(
           `${provider.name} rejected the key${previous ? " (previous credential restored)" : ""}: ${err.message}`,
@@ -556,6 +797,7 @@ export class AnvilProviders {
         },
         {
           maxTokens: 1,
+          sessionId: "anvil-verify",
           signal: AbortSignal.timeout(15_000),
         },
       );
@@ -583,15 +825,30 @@ export class AnvilProviders {
     this.pending.get(providerId)?.abort.abort(new Error("disconnected"));
     this.pending.delete(providerId);
     this.signInStatuses.delete(providerId);
+    const existing = await this.credentials.read(providerId).catch(() => undefined);
+    if (
+      (providerId === "opencode-go" || providerId === "opencode") &&
+      existing?.type === "oauth"
+    ) {
+      void revokeOpenCodeOAuthCredential(existing);
+    }
     this.clearError(providerId);
     await this.credentials.delete(providerId);
   }
 
-  signIn(providerId: string): Promise<{
-    url: string;
-    instructions: string | null;
-    userCode?: string;
-  }> {
+  cancelSignIn(providerId: string): void {
+    const entry = this.pending.get(providerId);
+    if (entry) {
+      this.pending.delete(providerId);
+      entry.abort.abort(new Error("Sign-in canceled."));
+    }
+    this.signInStatuses.set(providerId, { status: "idle" });
+  }
+
+  signIn(
+    providerId: string,
+    opts?: { enterpriseDomain?: string },
+  ): Promise<ProviderSignInStartResponse> {
     if (!this.supportsOAuth(providerId)) {
       return Promise.reject(
         new Error(`Browser sign-in is not offered for ${providerId}.`),
@@ -609,6 +866,8 @@ export class AnvilProviders {
     );
     timer.unref?.();
 
+    const enterpriseDomain = opts?.enterpriseDomain?.trim() ?? "";
+
     return new Promise((resolve, reject) => {
       let resolved = false;
       const done = this.models.login(
@@ -622,7 +881,7 @@ export class AnvilProviders {
             }
             if (prompt.type === "text") {
               // GitHub Copilot asks for an Enterprise domain; blank means github.com.
-              return Promise.resolve("");
+              return Promise.resolve(enterpriseDomain);
             }
             if (prompt.type !== "manual_code") {
               return Promise.reject(
@@ -635,7 +894,8 @@ export class AnvilProviders {
               entry.code = answer;
               prompt.signal?.addEventListener(
                 "abort",
-                () => cancel(new Error("Sign-in canceled or completed via browser.")),
+                () =>
+                  cancel(new Error("Sign-in canceled or completed via browser.")),
                 { once: true },
               );
             });
@@ -647,6 +907,8 @@ export class AnvilProviders {
               resolve({
                 url: event.url,
                 instructions: event.instructions ?? null,
+                flowType: "browser",
+                supportsManualCode: true,
               });
             } else if (event.type === "device_code") {
               resolved = true;
@@ -654,6 +916,8 @@ export class AnvilProviders {
                 url: event.verificationUriComplete ?? event.verificationUri,
                 instructions: `Enter code ${event.userCode} at ${event.verificationUri}`,
                 userCode: event.userCode,
+                flowType: "device_code",
+                supportsManualCode: false,
               });
             }
           },
@@ -663,13 +927,24 @@ export class AnvilProviders {
 
       done
         .then(
-          () => {
-            this.clearError(providerId);
-            this.signInStatuses.set(providerId, { status: "done" });
+          async () => {
+            if (this.pending.get(providerId) !== entry) return;
+            const provider = this.models.getProvider(providerId);
+            if (typeof provider?.refreshModels === "function") {
+              await this.models
+                .refresh({ providers: [providerId], force: true })
+                .catch(() => undefined);
+            }
+            if (this.pending.get(providerId) === entry) {
+              this.clearError(providerId);
+              this.signInStatuses.set(providerId, { status: "done" });
+            }
           },
           (error: unknown) => {
             const msg = error instanceof Error ? error.message : String(error);
-            this.signInStatuses.set(providerId, { status: "error", error: msg });
+            if (this.pending.get(providerId) === entry) {
+              this.signInStatuses.set(providerId, { status: "error", error: msg });
+            }
             if (!resolved) {
               reject(error instanceof Error ? error : new Error(msg));
             }

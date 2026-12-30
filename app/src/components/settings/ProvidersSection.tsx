@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   Loader2,
   Play,
@@ -18,9 +20,11 @@ import type {
   ModelSlot,
   ModelSlotRole,
   ProviderErrorSource,
+  ProviderSignInStartResponse,
   WorkspaceSettings,
 } from "../../../../shared/types.ts";
 import {
+  apiCancelProviderSignIn,
   apiConnectProvider,
   apiDisconnectProvider,
   apiFinishProviderSignIn,
@@ -36,6 +40,7 @@ const SHORTLIST_IDS = [
   "openai",
   "google",
   "openrouter",
+  "opencode-go",
   "github-copilot",
   "groq",
   "mlx-local",
@@ -155,7 +160,11 @@ function MlxProgressBar({
 }
 
 function authBadgeLabel(p: ConnectProviderInfo): string {
-  if (p.authType === "oauth") return "Signed in";
+  if (p.authType === "oauth") {
+    return p.authSource && p.authSource !== "OAuth"
+      ? `Signed in · ${p.authSource}`
+      : "Signed in";
+  }
   if (p.authType === "env") return p.authSource ? `Env · ${p.authSource}` : "Env";
   if (p.authType === "local") return p.authSource || "Local";
   return "API key";
@@ -472,9 +481,10 @@ export function ProvidersSection({
             Connected Providers
           </h3>
           <p className="text-[12.5px] text-[#6f6e69]">
-            API keys and OAuth tokens are stored in your OS Keychain. Anthropic
-            uses API keys; ChatGPT, OpenRouter, GitHub Copilot, and others also
-            support browser sign-in.
+            API keys and OAuth tokens are stored in your OS Keychain.
+            Subscription providers like OpenCode Go, GitHub Copilot, OpenAI
+            Codex, Kimi Code, and Meta sign in without an API key; Anthropic
+            uses API keys.
           </p>
         </div>
 
@@ -604,6 +614,26 @@ function shortMlxLabel(models: CatalogModelInfo[], id: string): string {
   return id.replace(/^mlx-community\//, "");
 }
 
+function initialMethodForProvider(
+  provider: ConnectProviderInfo,
+): "api_key" | "oauth" | "local" {
+  if (
+    provider.connected &&
+    provider.authType === "oauth" &&
+    provider.authMethods.some((m) => m.id === "oauth")
+  ) {
+    return "oauth";
+  }
+  if (
+    provider.connected &&
+    provider.authType === "api_key" &&
+    provider.authMethods.some((m) => m.id === "api_key")
+  ) {
+    return "api_key";
+  }
+  return provider.authMethods[0]?.id ?? "api_key";
+}
+
 function ProviderRow({
   provider,
   models,
@@ -636,28 +666,35 @@ function ProviderRow({
     settings?: WorkspaceSettings;
   }) => void;
 }) {
-  const defaultMethod = provider.authMethods[0]?.id ?? "api_key";
-  const [method, setMethod] = useState<"api_key" | "oauth" | "local">(
-    defaultMethod,
+  const [method, setMethod] = useState<"api_key" | "oauth" | "local">(() =>
+    initialMethodForProvider(provider),
   );
   const [apiKey, setApiKey] = useState("");
+  const [extraFields, setExtraFields] = useState<Record<string, string>>({});
   const [baseUrl, setBaseUrl] = useState(provider.baseUrl ?? "");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [verifiedOk, setVerifiedOk] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [signInState, setSignInState] = useState<{
-    url: string;
-    instructions: string | null;
-    userCode?: string;
-  } | null>(null);
+  const [signInState, setSignInState] =
+    useState<ProviderSignInStartResponse | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [manualCode, setManualCode] = useState("");
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const activeAuthMethod =
+    provider.authMethods.find((m) => m.id === method) ?? provider.authMethods[0];
 
   useEffect(() => {
     setBaseUrl(provider.baseUrl ?? "");
   }, [provider.baseUrl]);
+
+  useEffect(() => {
+    if (!provider.authMethods.some((m) => m.id === method)) {
+      setMethod(initialMethodForProvider(provider));
+    }
+  }, [provider, method]);
 
   useEffect(() => {
     return () => {
@@ -672,21 +709,43 @@ function ProviderRow({
     }
   };
 
+  const handleCancelSignIn = async () => {
+    stopPolling();
+    setSignInState(null);
+    setManualCode("");
+    setBusy(false);
+    setError(null);
+    await apiCancelProviderSignIn(provider.id).catch(() => undefined);
+  };
+
+  const handleCopyCode = (code: string) => {
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    });
+  };
+
   const handleConnect = async () => {
     setBusy(true);
     setError(null);
     try {
       if (method === "oauth") {
-        const res = await apiStartProviderSignIn(provider.id);
+        const enterpriseDomain = extraFields.enterpriseDomain?.trim() || undefined;
+        const res = await apiStartProviderSignIn(
+          provider.id,
+          enterpriseDomain ? { enterpriseDomain } : undefined,
+        );
         setSignInState(res);
+        setCopiedCode(false);
         openExternalUrl(res.url);
         stopPolling();
         pollTimerRef.current = setInterval(() => {
           void apiProviderSignInStatus(provider.id)
             .then(async (status) => {
-              if (status.status === "done" || status.connected) {
+              if (status.status === "done") {
                 stopPolling();
                 setSignInState(null);
+                setManualCode("");
                 setBusy(false);
                 const refreshed = await apiConnectProvider(provider.id, {
                   verify: false,
@@ -701,6 +760,10 @@ function ProviderRow({
                 setBusy(false);
                 setSignInState(null);
                 setError(status.error ?? "Sign-in failed.");
+              } else if (status.status === "idle") {
+                stopPolling();
+                setBusy(false);
+                setSignInState(null);
               }
             })
             .catch(() => {});
@@ -708,8 +771,15 @@ function ProviderRow({
         return;
       }
 
+      const envPayload: Record<string, string> = {};
+      for (const field of activeAuthMethod?.fields ?? []) {
+        const val = extraFields[field.key]?.trim();
+        if (val) envPayload[field.key] = val;
+      }
+
       const res = await apiConnectProvider(provider.id, {
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(Object.keys(envPayload).length > 0 ? { env: envPayload } : {}),
         ...(provider.supportsBaseUrl && baseUrl.trim()
           ? { baseUrl: baseUrl.trim() }
           : {}),
@@ -754,6 +824,14 @@ function ProviderRow({
     }
   };
 
+  const activeFields = activeAuthMethod?.fields ?? [];
+  const hasAnyExtraFieldValue = activeFields.some(
+    (f) => (extraFields[f.key]?.trim().length ?? 0) > 0,
+  );
+  const missingRequiredField = activeFields.some(
+    (f) => f.required && !(extraFields[f.key]?.trim().length ?? 0),
+  );
+
   const handleVerify = async () => {
     if (!onVerify) return;
     setVerifying(true);
@@ -774,8 +852,11 @@ function ProviderRow({
   const canSubmit =
     method === "oauth" ||
     method === "local" ||
-    apiKey.trim().length > 0 ||
-    (provider.supportsBaseUrl && baseUrl.trim() !== (provider.baseUrl ?? ""));
+    (!missingRequiredField &&
+      (apiKey.trim().length > 0 ||
+        (Boolean(activeAuthMethod?.keyOptional) && hasAnyExtraFieldValue) ||
+        (provider.supportsBaseUrl &&
+          baseUrl.trim() !== (provider.baseUrl ?? ""))));
 
   return (
     <div>
@@ -1044,10 +1125,19 @@ function ProviderRow({
                           : "text-[#6f6e69] hover:text-[#37352f]"
                       }`}
                     >
-                      {m.id === "oauth" ? "Browser sign-in" : m.label}
+                      {m.label}
                     </button>
                   ))}
                 </div>
+              )}
+
+              {method === "oauth" && activeAuthMethod?.description && (
+                <p className="text-[11.5px] text-[#6f6e69]">
+                  {activeAuthMethod.description}
+                  {activeAuthMethod.flowType === "device_code"
+                    ? " · Opens a sign-in page with a one-time verification code (no API key required)."
+                    : " · Opens your browser to sign in (no API key required)."}
+                </p>
               )}
 
               {provider.supportsBaseUrl && (
@@ -1085,8 +1175,8 @@ function ProviderRow({
               {method !== "oauth" && (
                 <label className="block space-y-1">
                   <span className="text-[11px] font-medium text-[#6f6e69]">
-                    API Key{" "}
-                    {method === "local" && (
+                    {activeAuthMethod?.description || "API Key"}{" "}
+                    {(method === "local" || activeAuthMethod?.keyOptional) && (
                       <span className="font-normal text-[#9b9a97]">(optional)</span>
                     )}
                   </span>
@@ -1103,16 +1193,52 @@ function ProviderRow({
                       }
                     }}
                     placeholder={
-                      provider.connected && method !== "local"
+                      provider.connected &&
+                      provider.hasStoredCredential &&
+                      method !== "local"
                         ? "Saved in Keychain — enter to replace"
-                        : method === "local"
-                          ? "Optional Bearer token"
-                          : "Paste API key (checked before saving)"
+                        : activeAuthMethod?.placeholder ||
+                          (method === "local"
+                            ? "Optional Bearer token"
+                            : "Stored in macOS Keychain")
                     }
                     className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
                   />
                 </label>
               )}
+
+              {activeFields.map((field) => (
+                <label key={field.key} className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[#6f6e69]">
+                    {field.label}
+                    {field.required && (
+                      <span className="ml-0.5 text-[#c2413c]">*</span>
+                    )}
+                  </span>
+                  <input
+                    type={field.secret ? "password" : "text"}
+                    value={extraFields[field.key] ?? ""}
+                    onChange={(e) =>
+                      setExtraFields((prev) => ({
+                        ...prev,
+                        [field.key]: e.target.value,
+                      }))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && canSubmit && !busy) {
+                        void handleConnect();
+                      }
+                    }}
+                    placeholder={field.placeholder}
+                    className="w-full rounded-[6px] border border-[rgba(55,53,47,0.16)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352f] outline-none focus:border-[#2383e2]"
+                  />
+                  {field.help && (
+                    <span className="block text-[10.5px] text-[#9b9a97]">
+                      {field.help}
+                    </span>
+                  )}
+                </label>
+              ))}
 
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1124,16 +1250,16 @@ function ProviderRow({
                   {method === "oauth" && <ExternalLink className="h-3 w-3" />}
                   {method === "oauth"
                     ? busy
-                      ? "Waiting for browser…"
-                      : provider.connected
+                      ? "Waiting for approval…"
+                      : provider.connected && provider.authType === "oauth"
                         ? "Sign in again"
-                        : "Sign in with browser"
+                        : activeAuthMethod?.label || "Sign in with browser"
                     : busy
-                      ? "Checking…"
+                      ? "Connecting…"
                       : method === "local"
                         ? "Save & refresh models"
-                        : provider.connected
-                          ? "Replace key"
+                        : provider.connected && provider.hasStoredCredential
+                          ? "Update credentials"
                           : "Connect"}
                 </button>
 
@@ -1149,50 +1275,113 @@ function ProviderRow({
                   </button>
                 )}
 
-                {provider.connected && provider.id !== "mlx-local" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleDisconnect()}
-                    className="rounded-[6px] px-2.5 py-1.5 text-[12px] font-medium text-[#d44c47] hover:bg-[#fdebeb]"
-                  >
-                    Disconnect
-                  </button>
-                )}
+                {provider.connected &&
+                  provider.id !== "mlx-local" &&
+                  provider.hasStoredCredential !== false && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDisconnect()}
+                      className="rounded-[6px] px-2.5 py-1.5 text-[12px] font-medium text-[#d44c47] hover:bg-[#fdebeb]"
+                    >
+                      Disconnect
+                    </button>
+                  )}
+
+                {provider.connected &&
+                  provider.id !== "mlx-local" &&
+                  provider.authType === "env" &&
+                  provider.hasStoredCredential === false && (
+                    <span className="text-[11px] text-[#6f6e69]">
+                      Using {provider.authSource ?? "environment variable"} (saving
+                      credentials above overrides it)
+                    </span>
+                  )}
               </div>
             </>
           )}
 
           {signInState && (
-            <div className="space-y-2 rounded-[6px] border border-[rgba(35,131,226,0.2)] bg-white p-2.5 text-[12px]">
-              {signInState.instructions && (
-                <div className="text-[#37352f]">{signInState.instructions}</div>
-              )}
-              {signInState.userCode && (
-                <div className="font-mono text-[14px] font-semibold tracking-wider text-[#2383e2]">
-                  {signInState.userCode}
+            <div className="space-y-2.5 rounded-[6px] border border-[rgba(35,131,226,0.22)] bg-white p-3 text-[12px]">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1">
+                  {signInState.instructions && (
+                    <div className="text-[#37352f]">{signInState.instructions}</div>
+                  )}
+                  {signInState.flowType === "device_code" && (
+                    <div className="text-[11px] text-[#6f6e69]">
+                      Approve the sign-in in your browser — Anvil will finish
+                      automatically.
+                    </div>
+                  )}
                 </div>
-              )}
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={manualCode}
-                  onChange={(e) => setManualCode(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void handleFinishManualCode();
-                  }}
-                  placeholder="Browser didn’t return? Paste redirect URL…"
-                  className="min-w-0 flex-1 rounded-[5px] border border-[rgba(55,53,47,0.16)] px-2 py-1 font-mono text-[11px] outline-none focus:border-[#2383e2]"
-                />
                 <button
                   type="button"
-                  disabled={!manualCode.trim()}
-                  onClick={() => void handleFinishManualCode()}
-                  className="rounded-[5px] bg-[#37352f] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
+                  onClick={() => void handleCancelSignIn()}
+                  className="shrink-0 rounded-[5px] px-2 py-0.5 text-[11px] font-medium text-[#6f6e69] hover:bg-[#f4f3f0] hover:text-[#37352f]"
                 >
-                  Finish
+                  Cancel
                 </button>
               </div>
+
+              {signInState.userCode && (
+                <div className="flex items-center gap-2">
+                  <div className="rounded-[5px] bg-[#f4f3f0] px-2.5 py-1 font-mono text-[14px] font-semibold tracking-wider text-[#2383e2]">
+                    {signInState.userCode}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCode(signInState.userCode!)}
+                    className="inline-flex items-center gap-1 rounded-[5px] border border-[rgba(55,53,47,0.16)] bg-white px-2 py-1 text-[11px] font-medium text-[#37352f] hover:bg-[#f7f6f3]"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="h-3 w-3 text-[#2f6b4a]" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3 text-[#6f6e69]" />
+                        Copy code
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(signInState.url)}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#2383e2] hover:underline"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Open sign-in page
+                </button>
+              </div>
+
+              {signInState.supportsManualCode && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={manualCode}
+                    onChange={(e) => setManualCode(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleFinishManualCode();
+                    }}
+                    placeholder="Browser didn’t return? Paste redirect URL…"
+                    className="min-w-0 flex-1 rounded-[5px] border border-[rgba(55,53,47,0.16)] px-2 py-1 font-mono text-[11px] outline-none focus:border-[#2383e2]"
+                  />
+                  <button
+                    type="button"
+                    disabled={!manualCode.trim()}
+                    onClick={() => void handleFinishManualCode()}
+                    className="rounded-[5px] bg-[#37352f] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
+                  >
+                    Finish
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

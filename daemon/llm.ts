@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Context, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type {
   ModelSlotRole,
@@ -30,7 +31,10 @@ export interface LlmRequestOptions {
   signal?: AbortSignal;
   models?: Models;
   thinkingLevel?: ReasoningEffort;
+  sessionId?: string;
 }
+
+const DEFAULT_PROCESS_SESSION_ID = `anvil_${randomUUID()}`;
 
 export interface RawCompletionOptions {
   prompt: string;
@@ -429,6 +433,7 @@ async function* streamViaPiModels(
     maxTokens: opts.maxTokens,
     ...(supportsTemp ? { temperature: opts.temperature } : {}),
     cacheRetention: "short",
+    sessionId: opts.sessionId ?? DEFAULT_PROCESS_SESSION_ID,
     ...(effort && effort !== "off" && model.reasoning
       ? { reasoning: effort }
       : {}),

@@ -1472,6 +1472,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const rt = await ensureModels();
         const body = await readJsonBody<{
           apiKey?: string;
+          env?: Record<string, string>;
           baseUrl?: string;
           model?: string;
           verify?: boolean;
@@ -1513,9 +1514,16 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           registerCustomAnvilProviders(rt.models, updated.resolved);
         }
 
-        if (typeof body.apiKey === "string" && body.apiKey.trim()) {
-          await rt.providers.connectKey(providerId, body.apiKey, {
+        const hasApiKey = typeof body.apiKey === "string" && body.apiKey.trim().length > 0;
+        const hasEnv =
+          body.env &&
+          typeof body.env === "object" &&
+          Object.values(body.env).some((v) => typeof v === "string" && v.trim().length > 0);
+
+        if (hasApiKey || hasEnv) {
+          await rt.providers.connectKey(providerId, body.apiKey ?? "", {
             verify: body.verify,
+            env: body.env,
           });
         } else if (providerId === "mlx-local") {
           await rt.providers.refresh(providerId).catch(() => {});
@@ -1577,8 +1585,22 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (providerSignInMatch && method === "POST") {
         const providerId = decodeURIComponent(providerSignInMatch[1]);
         const rt = await ensureModels();
-        const result = await rt.providers.signIn(providerId);
+        const body = await readJsonBody<{ enterpriseDomain?: string }>(req).catch(
+          () => ({ enterpriseDomain: undefined }),
+        );
+        const result = await rt.providers.signIn(providerId, {
+          enterpriseDomain: body.enterpriseDomain,
+        });
         sendJson(res, 200, result);
+        return;
+      }
+
+      const providerCancelMatch = pathname.match(/^\/api\/providers\/([^/]+)\/signin\/cancel$/);
+      if (providerCancelMatch && method === "POST") {
+        const providerId = decodeURIComponent(providerCancelMatch[1]);
+        const rt = await ensureModels();
+        rt.providers.cancelSignIn(providerId);
+        sendJson(res, 200, { ok: true });
         return;
       }
 

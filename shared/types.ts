@@ -21,11 +21,23 @@ export interface ModelSlot {
   thinkingLevel?: ReasoningEffort;
 }
 
+export interface ProviderAuthFieldInfo {
+  key: string;
+  label: string;
+  placeholder?: string;
+  required?: boolean;
+  secret?: boolean;
+  help?: string;
+}
+
 export interface ProviderAuthMethodInfo {
   id: "api_key" | "oauth" | "local";
   label: string;
   description?: string;
   placeholder?: string;
+  flowType?: "browser" | "device_code";
+  keyOptional?: boolean;
+  fields?: ProviderAuthFieldInfo[];
 }
 
 export type ProviderErrorSource = "tab" | "chat" | "cmd-k" | "verify";
@@ -41,6 +53,7 @@ export interface ConnectProviderInfo {
   name: string;
   authMethods: ProviderAuthMethodInfo[];
   connected: boolean;
+  hasStoredCredential?: boolean;
   authType?: "api_key" | "oauth" | "env" | "local";
   authSource?: string;
   baseUrl?: string;
@@ -64,6 +77,14 @@ export interface MlxDownloadProgress {
   percent: number | null;
   filesDone?: number;
   filesTotal?: number;
+}
+
+export interface ProviderSignInStartResponse {
+  url: string;
+  instructions: string | null;
+  userCode?: string;
+  flowType: "browser" | "device_code";
+  supportsManualCode: boolean;
 }
 
 export interface CatalogModelInfo {

@@ -15,6 +15,10 @@ import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { WorkspaceSettings } from "../shared/types.ts";
 import { discoverLocalCachedMlxModels } from "./hf-cache.ts";
+import {
+  createOpenCodeOAuth,
+  type OpenCodeOAuthOptions,
+} from "./opencode-oauth.ts";
 import type { ResolvedModelConfig } from "./llm.ts";
 import { DEFAULT_MLX_BASE_URL } from "./mlx-manager.ts";
 
@@ -368,16 +372,55 @@ export function registerCustomAnvilProviders(
   );
 }
 
+export function attachOpenCodeOAuth(
+  models: MutableModels,
+  opts?: OpenCodeOAuthOptions,
+): void {
+  const configs = [
+    {
+      id: "opencode-go",
+      name: "OpenCode Go (subscription)",
+      isSubscription: true,
+      loginLabel: "Sign in with OpenCode",
+    },
+    {
+      id: "opencode",
+      name: "OpenCode Console",
+      isSubscription: false,
+      loginLabel: "Sign in with OpenCode",
+    },
+  ] as const;
+
+  for (const cfg of configs) {
+    const existing = models.getProvider(cfg.id);
+    if (!existing) continue;
+    models.setProvider({
+      ...existing,
+      auth: {
+        ...existing.auth,
+        oauth: createOpenCodeOAuth({
+          ...opts,
+          name: cfg.name,
+          isSubscription: cfg.isSubscription,
+          loginLabel: cfg.loginLabel,
+        }),
+      },
+    });
+  }
+}
+
 export function createAnvilModels(options: {
   credentials?: CredentialStore;
   modelsStore?: ModelsStore;
   settings: WorkspaceSettings;
+  openCodeOAuth?: OpenCodeOAuthOptions;
 }): MutableModels {
   ensureOAuthFlowsRegistered();
   const models = builtinModels({
     ...(options.credentials ? { credentials: options.credentials } : {}),
     ...(options.modelsStore ? { modelsStore: options.modelsStore } : {}),
   });
+  attachOpenCodeOAuth(models, options.openCodeOAuth);
   registerCustomAnvilProviders(models, options.settings);
   return models;
 }
