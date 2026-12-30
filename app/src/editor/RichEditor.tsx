@@ -31,7 +31,17 @@ import type {
 } from "../../../shared/types.ts";
 import { CmdKBar } from "../components/CmdKBar.tsx";
 import { SelectionToolbar } from "../components/SelectionToolbar.tsx";
+import { SlashCommandMenu } from "../components/SlashCommandMenu.tsx";
 import { findTextRangeInDoc } from "./diffMapper.ts";
+import {
+  SlashCommandExtension,
+  dismissSlashCommand,
+  isSlashCommandOpen,
+  setSlashCommandSelectedIndex,
+  type SlashCommandItem,
+  type SlashMenuSnapshot,
+  type SlashTrigger,
+} from "./SlashCommandExtension.ts";
 import {
   GhostTextExtension,
   type ActiveGhostSuggestion,
@@ -169,7 +179,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     const [cmdKRunning, setCmdKRunning] = useState(false);
     const [cmdKError, setCmdKError] = useState<string | null>(null);
     const [selectionPos, setSelectionPos] = useState<{ top: number; left: number } | null>(null);
+    const [slashMenu, setSlashMenu] = useState<SlashMenuSnapshot | null>(null);
     const linkEditingRef = useRef(false);
+    const imageInputRef = useRef<HTMLInputElement | null>(null);
 
     const latestRef = useRef({
       postId,
@@ -221,6 +233,33 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     const editorInstanceRef = useRef<import("@tiptap/react").Editor | null>(null);
     const historyRef = useRef<EditDiffEntry[]>([]);
     const openCmdKRef = useRef<() => void>(() => {});
+    const executeSlashCommandRef = useRef<
+      (item: SlashCommandItem, trigger: SlashTrigger) => void
+    >(() => {});
+
+    const insertImageFile = (file: File) => {
+      const ed = editorInstanceRef.current;
+      if (!ed) return;
+      void fileToBase64(file)
+        .then((base64) =>
+          apiUploadAsset(
+            latestRef.current.postId,
+            file.name || "pasted-image.png",
+            base64,
+          ),
+        )
+        .then(({ url }) => {
+          const view = editorInstanceRef.current?.view;
+          if (!view) return;
+          const { schema } = view.state;
+          const node = schema.nodes.image.create({ src: url });
+          const tr = view.state.tr.replaceSelectionWith(node);
+          view.dispatch(tr);
+        })
+        .catch(() => {
+          // Keep editor usable on failed upload
+        });
+    };
 
     const cmdKShortcut = Extension.create({
       name: "anvilCmdKShortcut",
@@ -285,7 +324,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
           inline: false,
         }),
         Placeholder.configure({
-          placeholder: "Start writing… highlight text to format, pause for Tab, or press ⌘K.",
+          placeholder:
+            "Start writing… type / for commands, highlight text to format, pause for Tab, or press ⌘K.",
         }),
         EditHistoryExtension.configure({
           maxEntries: 5,
@@ -294,9 +334,22 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
           },
         }),
         cmdKShortcut,
-        // Shortcut priority: GhostText -> InlineDiff -> NextEdit
+        // Shortcut priority: SlashCommand -> GhostText -> InlineDiff -> NextEdit
+        SlashCommandExtension.configure({
+          onSelect: (item, trigger) => {
+            executeSlashCommandRef.current(item, trigger);
+          },
+          onStateChange: (snapshot) => {
+            setSlashMenu(snapshot);
+          },
+        }),
         GhostTextExtension.configure({
           getCadence: () => latestRef.current.cadence,
+          isSuppressed: () =>
+            Boolean(
+              editorInstanceRef.current &&
+                isSlashCommandOpen(editorInstanceRef.current.state),
+            ),
           requestCompletion: async (ctx, signal, onPartial) => {
             const current = latestRef.current;
             const docMarkdown = editor
@@ -484,23 +537,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
             const file = item.getAsFile();
             if (!file) continue;
             event.preventDefault();
-            void fileToBase64(file)
-              .then((base64) =>
-                apiUploadAsset(
-                  latestRef.current.postId,
-                  file.name || "pasted-image.png",
-                  base64,
-                ),
-              )
-              .then(({ url }) => {
-                const { schema } = view.state;
-                const node = schema.nodes.image.create({ src: url });
-                const tr = view.state.tr.replaceSelectionWith(node);
-                view.dispatch(tr);
-              })
-              .catch(() => {
-                // Keep editor usable on failed upload
-              });
+            insertImageFile(file);
             return true;
           }
           return false;
@@ -563,6 +600,48 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         top: coords.bottom + 8,
         left: coords.left,
       });
+    };
+
+    executeSlashCommandRef.current = (item, trigger) => {
+      if (!editor) return;
+      const range = { from: trigger.from, to: trigger.to };
+      switch (item.id) {
+        case "text":
+          editor.chain().focus().deleteRange(range).setParagraph().run();
+          return;
+        case "heading1":
+          editor.chain().focus().deleteRange(range).setHeading({ level: 1 }).run();
+          return;
+        case "heading2":
+          editor.chain().focus().deleteRange(range).setHeading({ level: 2 }).run();
+          return;
+        case "heading3":
+          editor.chain().focus().deleteRange(range).setHeading({ level: 3 }).run();
+          return;
+        case "bulletList":
+          editor.chain().focus().deleteRange(range).toggleBulletList().run();
+          return;
+        case "orderedList":
+          editor.chain().focus().deleteRange(range).toggleOrderedList().run();
+          return;
+        case "blockquote":
+          editor.chain().focus().deleteRange(range).toggleBlockquote().run();
+          return;
+        case "codeBlock":
+          editor.chain().focus().deleteRange(range).toggleCodeBlock().run();
+          return;
+        case "horizontalRule":
+          editor.chain().focus().deleteRange(range).setHorizontalRule().run();
+          return;
+        case "image":
+          editor.chain().focus().deleteRange(range).run();
+          imageInputRef.current?.click();
+          return;
+        case "askAi":
+          editor.chain().focus().deleteRange(range).run();
+          setTimeout(() => openCmdKRef.current(), 0);
+          return;
+      }
     };
 
     const handleRunCmdK = async (instruction: string) => {
@@ -628,13 +707,31 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     }, [editor, pageFont]);
 
     useEffect(() => {
-      const onScroll = () => {
+      const onScroll = (e: Event) => {
         if (!linkEditingRef.current) {
           setSelectionPos(null);
         }
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.("[data-slash-menu]")) return;
+        const ed = editorInstanceRef.current;
+        if (ed && isSlashCommandOpen(ed.state)) {
+          dismissSlashCommand(ed.view);
+        }
+      };
+      const onMouseDown = (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.("[data-slash-menu]")) return;
+        const ed = editorInstanceRef.current;
+        if (ed && isSlashCommandOpen(ed.state)) {
+          dismissSlashCommand(ed.view);
+        }
       };
       window.addEventListener("scroll", onScroll, true);
-      return () => window.removeEventListener("scroll", onScroll, true);
+      window.addEventListener("mousedown", onMouseDown);
+      return () => {
+        window.removeEventListener("scroll", onScroll, true);
+        window.removeEventListener("mousedown", onMouseDown);
+      };
     }, []);
 
     useEffect(() => {
@@ -705,7 +802,27 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       <div className="relative">
         <EditorContent editor={editor} />
 
-        {editor && selectionPos && !cmdKTarget && !pendingDiff && (
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) insertImageFile(file);
+          }}
+        />
+
+        {editor && slashMenu && !cmdKTarget && !pendingDiff && (
+          <SlashCommandMenu
+            snapshot={slashMenu}
+            onSelect={(item) => executeSlashCommandRef.current(item, slashMenu.trigger)}
+            onHover={(index) => setSlashCommandSelectedIndex(editor.view, index)}
+          />
+        )}
+
+        {editor && selectionPos && !slashMenu && !cmdKTarget && !pendingDiff && (
           <SelectionToolbar
             editor={editor}
             top={selectionPos.top}

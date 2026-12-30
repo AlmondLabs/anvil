@@ -23,6 +23,7 @@ export interface ActiveGhostSuggestion {
 
 export interface GhostTextOptions {
   getCadence: () => CadenceMode;
+  isSuppressed?: () => boolean;
   requestCompletion: (
     ctx: { prefix: string; suffix: string; cursorOffset: number; editableRegionBefore: string },
     signal: AbortSignal,
@@ -109,6 +110,7 @@ export const GhostTextExtension = Extension.create<GhostTextOptions>({
   addOptions() {
     return {
       getCadence: () => "standard",
+      isSuppressed: () => false,
       requestCompletion: async () => null,
       onOutcome: () => {},
       onError: () => {},
@@ -205,10 +207,12 @@ export const GhostTextExtension = Extension.create<GhostTextOptions>({
       cancelPending();
       const cadence = extensionOptions.getCadence();
       if (cadence === "off") return;
+      if (extensionOptions.isSuppressed?.()) return;
       if (!view.hasFocus() || !view.state.selection.empty) return;
 
       const ctx = extractContext(view);
       if (ctx.prefix.trim().length === 0) return;
+      if (/(?:^|\s)\/\S*$/.test(ctx.prefix)) return;
 
       // Suppress mid-word suggestions
       const before = ctx.prefix.slice(-1);
@@ -226,6 +230,7 @@ export const GhostTextExtension = Extension.create<GhostTextOptions>({
 
       timer = setTimeout(async () => {
         if (!view.hasFocus() || view.state.selection.from !== triggerPos) return;
+        if (extensionOptions.isSuppressed?.()) return;
         const controller = new AbortController();
         inFlight = controller;
         const suggestionId = crypto.randomUUID();
