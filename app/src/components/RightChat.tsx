@@ -120,6 +120,9 @@ interface RightChatProps {
   providers: ConnectProviderInfo[];
   chatUsage?: ChatUsageInfo | null;
   projectName?: string;
+  activeDraftTitle?: string;
+  showActiveDraftBanner?: boolean;
+  onJumpToActiveDraft?: () => void;
   draftInput: string;
   onChangeDraftInput: (value: string) => void;
   onChangeEditorialModel: (next: ModelSlot) => void;
@@ -150,7 +153,7 @@ const ACTION_LABELS: Record<ResearchUpdateAction, string> = {
   create_note: "New research note",
   append_note: "Append to note",
   replace_note: "Replace note",
-  update_context_pack: "Update Context Pack",
+  update_context_pack: "Update project notes",
 };
 
 export function RightChat({
@@ -162,6 +165,9 @@ export function RightChat({
   providers,
   chatUsage,
   projectName,
+  activeDraftTitle,
+  showActiveDraftBanner = false,
+  onJumpToActiveDraft,
   draftInput,
   onChangeDraftInput,
   onChangeEditorialModel,
@@ -290,6 +296,26 @@ export function RightChat({
           </span>
         )}
       </div>
+
+      {showActiveDraftBanner && (
+        <div className="flex items-center justify-between gap-2 border-b border-[rgba(55,53,47,0.06)] bg-[#f8f8f7] px-3 py-1.5 text-[11.5px]">
+          <span className="truncate text-[#6f6e69]">
+            Critiquing post:{" "}
+            <strong className="font-medium text-[#37352f]">
+              {activeDraftTitle?.trim() || "Untitled"}
+            </strong>
+          </span>
+          {onJumpToActiveDraft && (
+            <button
+              type="button"
+              onClick={onJumpToActiveDraft}
+              className="shrink-0 rounded-[4px] px-1.5 py-0.5 font-medium text-[#2383e2] hover:bg-[rgba(35,131,226,0.1)]"
+            >
+              Open
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex-1 space-y-4 overflow-y-auto px-4 pb-4 pt-2">
         {messages.length === 0 && (
@@ -577,7 +603,7 @@ export function RightChat({
                                   {applyingId === update.id
                                     ? "Saving…"
                                     : isContextPack
-                                      ? "Update Context Pack"
+                                      ? "Save to project"
                                       : "Save to Research"}
                                 </button>
                                 <button

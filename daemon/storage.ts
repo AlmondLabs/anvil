@@ -4,28 +4,35 @@ import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
-import type {
-  ChatMessage,
-  ChatToolTrace,
-  PinnedSource,
-  PostBundle,
-  PostMeta,
-  PostType,
-  ProjectBundle,
-  ProjectMeta,
-  ProposedEdit,
-  ProposedResearchUpdate,
-  ProposedToolCall,
-  ResearchNote,
-  ResearchNoteMeta,
-  ResearchUpdateAction,
-  SnapshotMeta,
-  TabTelemetryStats,
-  TrajectoryEventInput,
-  TrajectoryLogEntry,
-  TrajectorySettleEntry,
-  TrajectorySettleInput,
-  WorkspaceSettings,
+import {
+  buildCombinedResearchText,
+  deterministicDistill,
+  extractManualContextPackText,
+  upsertProjectResearchDigest,
+} from "./context-pack.ts";
+import {
+  INBOX_PROJECT_ID,
+  type ChatMessage,
+  type ChatToolTrace,
+  type PinnedSource,
+  type PostBundle,
+  type PostMeta,
+  type PostType,
+  type ProjectBundle,
+  type ProjectMeta,
+  type ProposedEdit,
+  type ProposedResearchUpdate,
+  type ProposedToolCall,
+  type ResearchNote,
+  type ResearchNoteMeta,
+  type ResearchUpdateAction,
+  type SnapshotMeta,
+  type TabTelemetryStats,
+  type TrajectoryEventInput,
+  type TrajectoryLogEntry,
+  type TrajectorySettleEntry,
+  type TrajectorySettleInput,
+  type WorkspaceSettings,
 } from "../shared/types.ts";
 
 export function defaultDataDir(): string {
@@ -133,11 +140,13 @@ function readProjectMetaFile(projectDir: string): ProjectMeta | null {
     const parsed = YAML.parse(fs.readFileSync(metaPath, "utf8")) as Partial<ProjectMeta> | null;
     const now = new Date().toISOString();
     const id = parsed?.id || path.basename(projectDir);
+    const isDefault = Boolean(parsed?.isDefault) || id === INBOX_PROJECT_ID;
     return {
       id,
       slug: parsed?.slug || path.basename(projectDir),
-      name: parsed?.name || path.basename(projectDir),
+      name: parsed?.name || (id === INBOX_PROJECT_ID ? "Inbox" : path.basename(projectDir)),
       ...(parsed?.description ? { description: parsed.description } : {}),
+      ...(isDefault ? { isDefault: true } : {}),
       createdAt: parsed?.createdAt || now,
       updatedAt: parsed?.updatedAt || now,
       pinnedSources: Array.isArray(parsed?.pinnedSources) ? parsed.pinnedSources : [],
@@ -274,12 +283,16 @@ export function createPost(
     counter += 1;
   }
   const now = new Date().toISOString();
+  const projectId = input.projectId?.trim() || INBOX_PROJECT_ID;
+  if (projectId === INBOX_PROJECT_ID) {
+    ensureInboxProject(dataDir);
+  }
   const meta: PostMeta = {
     id: slug,
     slug,
     title: input.title.trim() || "Untitled post",
     postType: input.postType,
-    ...(input.projectId?.trim() ? { projectId: input.projectId.trim() } : {}),
+    projectId,
     createdAt: now,
     updatedAt: now,
     pinnedSources: [],
@@ -349,10 +362,13 @@ export function savePostDraft(
   if (!existing) throw new Error(`Post not found: ${postId}`);
   const nextProjectId =
     update.projectId === null
-      ? undefined
+      ? INBOX_PROJECT_ID
       : update.projectId !== undefined
-        ? update.projectId.trim() || undefined
+        ? update.projectId.trim() || INBOX_PROJECT_ID
         : existing.meta.projectId;
+  if (nextProjectId === INBOX_PROJECT_ID) {
+    ensureInboxProject(dataDir);
+  }
   const nextMeta: PostMeta = {
     ...existing.meta,
     title: update.title !== undefined ? update.title : existing.meta.title,
@@ -415,8 +431,45 @@ export function listProjects(dataDir: string): ProjectMeta[] {
     const meta = readProjectMetaFile(path.join(root, entry.name));
     if (meta) projects.push(meta);
   }
-  projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  projects.sort((a, b) => {
+    const aDef = a.isDefault || a.id === INBOX_PROJECT_ID;
+    const bDef = b.isDefault || b.id === INBOX_PROJECT_ID;
+    if (aDef !== bDef) return aDef ? -1 : 1;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
   return projects;
+}
+
+export function ensureInboxProject(dataDir: string): ProjectBundle {
+  const existing = getProject(dataDir, INBOX_PROJECT_ID);
+  if (existing) {
+    const projectDir = resolveProjectDir(dataDir, INBOX_PROJECT_ID);
+    ensureDir(path.join(projectDir, "research"));
+    ensureDir(path.join(projectDir, "assets"));
+    if (!existing.meta.isDefault) {
+      const nextMeta: ProjectMeta = { ...existing.meta, isDefault: true };
+      writeProjectMetaFile(projectDir, nextMeta);
+      return { ...existing, meta: nextMeta };
+    }
+    return existing;
+  }
+  const projectDir = path.join(projectsRoot(dataDir), INBOX_PROJECT_ID);
+  ensureDir(projectDir);
+  ensureDir(path.join(projectDir, "research"));
+  ensureDir(path.join(projectDir, "assets"));
+  const now = new Date().toISOString();
+  const meta: ProjectMeta = {
+    id: INBOX_PROJECT_ID,
+    slug: INBOX_PROJECT_ID,
+    name: "Inbox",
+    isDefault: true,
+    createdAt: now,
+    updatedAt: now,
+    pinnedSources: [],
+  };
+  writeProjectMetaFile(projectDir, meta);
+  fs.writeFileSync(path.join(projectDir, "context-pack.md"), "", "utf8");
+  return { meta, contextPack: "", researchNotes: [] };
 }
 
 export function createProject(
@@ -445,6 +498,7 @@ export function createProject(
   const projectDir = path.join(root, slug);
   ensureDir(projectDir);
   ensureDir(path.join(projectDir, "research"));
+  ensureDir(path.join(projectDir, "assets"));
   writeProjectMetaFile(projectDir, meta);
   const contextPack = input.contextPack ?? "";
   fs.writeFileSync(path.join(projectDir, "context-pack.md"), contextPack, "utf8");
@@ -535,26 +589,111 @@ export function saveProjectContextPack(
   dataDir: string,
   projectId: string,
   contextPack: string,
+  options?: { touchUpdatedAt?: boolean },
 ): ProjectBundle {
   const existing = getProject(dataDir, projectId);
   if (!existing) throw new Error(`Project not found: ${projectId}`);
   const projectDir = resolveProjectDir(dataDir, projectId);
   fs.writeFileSync(path.join(projectDir, "context-pack.md"), contextPack, "utf8");
+  if (options?.touchUpdatedAt === false) {
+    return { ...existing, contextPack };
+  }
   const updated = updateProject(dataDir, projectId, {});
   return { ...updated, contextPack };
 }
 
 export function deleteProject(dataDir: string, projectId: string): boolean {
+  if (safeId(projectId) === INBOX_PROJECT_ID) {
+    throw new Error("Cannot delete the default Inbox project");
+  }
   const projectDir = resolveProjectDir(dataDir, projectId);
   if (!fs.existsSync(projectDir)) return false;
-  // Unassign posts rather than deleting the writer's drafts.
+  ensureInboxProject(dataDir);
+  // Move posts to Inbox rather than deleting the writer's drafts.
   for (const post of listPosts(dataDir)) {
     if (post.projectId === projectId) {
-      savePostDraft(dataDir, post.id, { projectId: null });
+      savePostDraft(dataDir, post.id, { projectId: INBOX_PROJECT_ID });
     }
   }
   fs.rmSync(projectDir, { recursive: true, force: true });
   return true;
+}
+
+export function migrateProjectWorkspace(dataDir: string): void {
+  ensureInboxProject(dataDir);
+
+  // Move any legacy ungrouped posts into Inbox without changing updatedAt order.
+  for (const post of listPosts(dataDir)) {
+    if (post.projectId) continue;
+    const bundle = getPost(dataDir, post.id);
+    if (!bundle) continue;
+    const nextMeta: PostMeta = { ...bundle.meta, projectId: INBOX_PROJECT_ID };
+    const postDir = resolvePostDir(dataDir, post.id);
+    fs.writeFileSync(
+      path.join(postDir, "draft.md"),
+      serializeDraft(nextMeta, bundle.markdown),
+      "utf8",
+    );
+  }
+
+  // Preserve any hand-written legacy Context Pack text as an imported Research note.
+  for (const projMeta of listProjects(dataDir)) {
+    const bundle = getProject(dataDir, projMeta.id);
+    if (!bundle) continue;
+    const manualText = extractManualContextPackText(bundle.contextPack);
+    if (!manualText) continue;
+    createResearchNote(dataDir, projMeta.id, {
+      title: "Imported Context",
+      markdown: manualText,
+      source: "legacy-context-pack",
+    });
+    const notes = listResearchNotesFull(dataDir, projMeta.id);
+    const digest = deterministicDistill(
+      bundle.meta.name,
+      "project research",
+      buildCombinedResearchText(notes),
+    );
+    saveProjectContextPack(
+      dataDir,
+      projMeta.id,
+      upsertProjectResearchDigest("", digest),
+      { touchUpdatedAt: false },
+    );
+  }
+}
+
+export function saveProjectAsset(
+  dataDir: string,
+  projectId: string,
+  filename: string,
+  data: Buffer,
+): { filename: string; url: string } {
+  const existing = getProject(dataDir, projectId);
+  if (!existing) throw new Error(`Project not found: ${projectId}`);
+  const projectDir = resolveProjectDir(dataDir, projectId);
+  const assetsDir = path.join(projectDir, "assets");
+  ensureDir(assetsDir);
+  const ext = path.extname(filename).toLowerCase().replace(/[^a-z0-9.]/g, "") || ".png";
+  const base = slugify(path.basename(filename, path.extname(filename))) || "image";
+  const safeName = `${Date.now()}-${base}${ext}`;
+  fs.writeFileSync(path.join(assetsDir, safeName), data);
+  return {
+    filename: safeName,
+    url: `/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(safeName)}`,
+  };
+}
+
+export function readProjectAssetPath(
+  dataDir: string,
+  projectId: string,
+  filename: string,
+): string | null {
+  const projectDir = resolveProjectDir(dataDir, projectId);
+  const assetsRoot = path.resolve(projectDir, "assets");
+  const candidate = path.resolve(assetsRoot, safeId(filename));
+  if (!candidate.startsWith(`${assetsRoot}${path.sep}`)) return null;
+  if (!fs.existsSync(candidate)) return null;
+  return candidate;
 }
 
 export function getResearchNote(
@@ -1245,10 +1384,12 @@ export function getTrajectoryStats(dataDir: string): TabTelemetryStats {
 }
 
 export function ensureStarterPost(dataDir: string): void {
+  migrateProjectWorkspace(dataDir);
   if (listPosts(dataDir).length > 0) return;
   createPost(dataDir, {
     title: "Writing in the driver's seat",
     postType: "long-form",
+    projectId: INBOX_PROJECT_ID,
     markdown: `## Why high-craft writing needs momentum, not autopilot
 
 Most AI writing tools optimize for generating a whole draft from a prompt. Real essays rarely work that way. You loop back through sections, test a sharper phrasing, cut fluff, and weave in notes from your research.
@@ -1258,10 +1399,13 @@ With **Anvil**, Tab autocomplete stays quiet while you are mid-word and surfaces
 ## How to test your workflow right now
 
 - Open **Settings** to pick a provider (Anthropic, OpenAI-compatible, Gemini, or local MLX HTTP) and tune your core Tab prompt plus \`Long-form\` / \`Short-form\` Voice Profiles.
-- Edit the **Context Pack** in the left pane with key claims or verbatim quotes from your research.
+- Add **Research** notes inside a project — Anvil automatically digests them in the background to ground Tab autocomplete and Editorial Chat.
 - Save a **Snapshot** before making big structural rewrites so you can roll back cleanly at any point.
 `,
-    contextPack: `### Key claims
+  });
+  createResearchNote(dataDir, INBOX_PROJECT_ID, {
+    title: "Starter notes",
+    markdown: `### Key claims
 - Quality-focused writers want in-the-loop speed without losing their voice.
 - Substack launched a reader-facing Pangram "Scan for AI text" check in July 2026.
 
@@ -1269,4 +1413,16 @@ With **Anvil**, Tab autocomplete stays quiet while you are mid-word and surfaces
 - "Cursor Tab reduced the mechanical part of writing while keeping full attention on every line."
 `,
   });
+  const notes = listResearchNotesFull(dataDir, INBOX_PROJECT_ID);
+  const digest = deterministicDistill(
+    "Inbox",
+    "project research",
+    buildCombinedResearchText(notes),
+  );
+  saveProjectContextPack(
+    dataDir,
+    INBOX_PROJECT_ID,
+    upsertProjectResearchDigest("", digest),
+    { touchUpdatedAt: false },
+  );
 }

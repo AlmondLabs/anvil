@@ -220,7 +220,7 @@ function formatEditorialRules(toolNames: string[], hasImageTool: boolean): strin
     "",
     "1) Draft edits (ONLY when the writer explicitly asks for a rewrite or replacement phrasing): call the `propose_edit` tool with verbatim `targetText` from the draft, `replacementText`, and a short `rationale`. The writer approves or rejects each diff in place.",
     "",
-    "2) Project research updates (when the writer asks to save, add, append, replace, or organize research notes, facts, quotes, or the shared Project Context Pack): call the `propose_research_update` tool.",
+    "2) Project research updates (when the writer asks to save, add, append, replace, or organize research notes, facts, or quotes): call the `propose_research_update` tool.",
     "",
     "3) Workspace inspection tools: use `read_draft_sections` to read any part of long essays, `search_project_research` and `read_research_note` for project notes, and `read_sibling_draft` for companion drafts." +
       (hasImageTool

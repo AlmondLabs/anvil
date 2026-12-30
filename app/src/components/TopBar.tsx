@@ -9,7 +9,7 @@ import {
   Download,
   FileText,
   Folder,
-  Layers,
+  Inbox,
   Loader2,
   MoreHorizontal,
   PanelLeft,
@@ -20,13 +20,14 @@ import {
 } from "lucide-react";
 import type { WorkspaceView } from "./LeftBinder.tsx";
 import type { PageFontMode, TabMetrics } from "../editor/RichEditor.tsx";
-import type {
-  CadenceMode,
-  MlxServerStatus,
-  PostBundle,
-  ProjectBundle,
-  ProviderErrorInfo,
-  ResearchNote,
+import {
+  INBOX_PROJECT_ID,
+  type CadenceMode,
+  type MlxServerStatus,
+  type PostBundle,
+  type ProjectBundle,
+  type ProviderErrorInfo,
+  type ResearchNote,
 } from "../../../shared/types.ts";
 
 function formatBytesCompact(bytes: number): string {
@@ -44,12 +45,11 @@ interface TopBarProps {
   activePost: PostBundle;
   activeNote: ResearchNote | null;
   viewProject: ProjectBundle | null;
-  rightPanel: "none" | "chat" | "context";
+  chatOpen: boolean;
   cadence: CadenceMode;
   mlxStatus?: MlxServerStatus | null;
   inlineProvider?: string;
   inlineError?: ProviderErrorInfo | null;
-  staleCount: number;
   pageFont: PageFontMode;
   fullWidth: boolean;
   hasProviderKey: boolean;
@@ -57,9 +57,10 @@ interface TopBarProps {
   tabMetrics: TabMetrics | null;
   copiedLabel: string | null;
   onOpenLeft: () => void;
+  onOpenProjectInSidebar: (projectId: string) => void;
   onBackToDraft: () => void;
   onCycleCadence: () => void;
-  onToggleRightPanel: (panel: "chat" | "context") => void;
+  onToggleChat: () => void;
   onCreateSnapshot: (name: string) => void;
   onRestoreSnapshot: (snapshotId: string) => void;
   onCopyRichHtml: () => void;
@@ -77,12 +78,11 @@ export function TopBar({
   activePost,
   activeNote,
   viewProject,
-  rightPanel,
+  chatOpen,
   cadence,
   mlxStatus,
   inlineProvider,
   inlineError,
-  staleCount,
   pageFont,
   fullWidth,
   hasProviderKey,
@@ -90,9 +90,10 @@ export function TopBar({
   tabMetrics,
   copiedLabel,
   onOpenLeft,
+  onOpenProjectInSidebar,
   onBackToDraft,
   onCycleCadence,
-  onToggleRightPanel,
+  onToggleChat,
   onCreateSnapshot,
   onRestoreSnapshot,
   onCopyRichHtml,
@@ -142,61 +143,64 @@ export function TopBar({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={onOpenLeft}
-          className="hidden items-center gap-1.5 rounded-[5px] px-1.5 py-1 text-[13px] text-[#6f6e69] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f] sm:flex"
-        >
-          {viewProject ? (
-            <>
+        {viewProject && (
+          <button
+            type="button"
+            onClick={() => onOpenProjectInSidebar(viewProject.meta.id)}
+            className="hidden items-center gap-1.5 rounded-[5px] px-1.5 py-1 text-[13px] text-[#6f6e69] transition-colors hover:bg-[rgba(55,53,47,0.06)] hover:text-[#37352f] sm:flex"
+          >
+            {viewProject.meta.isDefault ||
+            viewProject.meta.id === INBOX_PROJECT_ID ? (
+              <Inbox className="h-3.5 w-3.5 text-[#9b9a97]" />
+            ) : (
               <Folder className="h-3.5 w-3.5 text-[#9b9a97]" />
-              <span className="max-w-[160px] truncate">
-                {viewProject.meta.name}
-              </span>
-            </>
-          ) : (
-            <span>Drafts</span>
-          )}
-        </button>
-        <span className="hidden text-[#9b9a97] sm:inline">/</span>
-        <span className="flex min-w-0 items-center gap-1.5 truncate px-1.5 py-1 text-[13px] font-medium text-[#37352f]">
-          {activeView.kind === "research" ? (
-            <>
-              <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
-              <span className="truncate">
-                {activeNote?.title || "Research note"}
-              </span>
-            </>
-          ) : activeView.kind === "project-context" ? (
-            <>
-              <Layers className="h-3.5 w-3.5 shrink-0 text-[#6e56cf]" />
-              <span className="truncate">Context Pack</span>
-            </>
-          ) : (
-            <>
-              <FileText className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
-              <span className="truncate">
-                {activePost.meta.title.trim() || "Untitled"}
-              </span>
-            </>
-          )}
-        </span>
+            )}
+            <span className="max-w-[160px] truncate">
+              {viewProject.meta.name}
+            </span>
+          </button>
+        )}
+        {activeView.kind !== "empty-project" && (
+          <>
+            {viewProject && (
+              <span className="hidden text-[#9b9a97] sm:inline">/</span>
+            )}
+            <span className="flex min-w-0 items-center gap-1.5 truncate px-1.5 py-1 text-[13px] font-medium text-[#37352f]">
+              {activeView.kind === "research" ? (
+                <>
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+                  <span className="truncate">
+                    {activeNote?.title || "Untitled note"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-[#9b9a97]" />
+                  <span className="truncate">
+                    {activePost.meta.title.trim() || "Untitled"}
+                  </span>
+                </>
+              )}
+            </span>
+          </>
+        )}
       </div>
 
       <div
         ref={popoversRef}
         className="anvil-no-drag relative flex shrink-0 items-center gap-0.5"
       >
-        {activeView.kind !== "post" ? (
+        {activeView.kind === "research" ? (
           <button
             type="button"
             onClick={onBackToDraft}
+            title={`Back to ${activePost.meta.title.trim() || "Untitled"}`}
             className="flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[12.5px] font-medium text-[#37352f] transition-colors hover:bg-[rgba(55,53,47,0.06)]"
           >
             <ArrowLeft className="h-3.5 w-3.5 text-[#6f6e69]" />
-            <span>Back to draft</span>
+            <span>Back to post</span>
           </button>
-        ) : (
+        ) : activeView.kind === "empty-project" ? null : (
           <>
             <button
               type="button"
@@ -294,29 +298,10 @@ export function TopBar({
 
         <button
           type="button"
-          onClick={() => onToggleRightPanel("context")}
-          title="Toggle Context & MCP panel"
-          className={`relative flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors ${
-            rightPanel === "context"
-              ? "bg-[rgba(110,86,207,0.1)] text-[#6e56cf]"
-              : "text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#6e56cf]"
-          }`}
-        >
-          <Layers className="h-[15px] w-[15px]" />
-          {staleCount > 0 && (
-            <span
-              title={`${staleCount} pinned source(s) changed`}
-              className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[#cb912f]"
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onToggleRightPanel("chat")}
+          onClick={onToggleChat}
           title="Toggle Editorial Chat (⌘⇧\)"
           className={`flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors ${
-            rightPanel === "chat"
+            chatOpen
               ? "bg-[rgba(110,86,207,0.1)] text-[#6e56cf]"
               : "text-[#6f6e69] hover:bg-[rgba(55,53,47,0.06)] hover:text-[#6e56cf]"
           }`}

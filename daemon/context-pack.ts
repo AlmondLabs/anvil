@@ -177,6 +177,31 @@ export function removePinnedSection(
 const DIGEST_START = "<!-- anvil:project-research start -->";
 const DIGEST_END = "<!-- anvil:project-research end -->";
 
+export function extractManualContextPackText(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(
+      /<!-- anvil:project-research start -->[\s\S]*?<!-- anvil:project-research end -->/g,
+      "",
+    )
+    .replace(
+      /<!-- anvil:source id="([^"]+)" start -->[\s\S]*?<!-- anvil:source id="\1" end -->/g,
+      "",
+    )
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function buildCombinedResearchText(
+  notes: Array<{ title: string; markdown: string }>,
+): string {
+  return notes
+    .filter((n) => n.title.trim() || n.markdown.trim())
+    .map((n) => `## ${n.title}\n${n.markdown}`)
+    .join("\n\n");
+}
+
 export function upsertProjectResearchDigest(
   existingPack: string,
   body: string,
