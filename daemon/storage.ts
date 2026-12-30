@@ -811,6 +811,31 @@ export function readProjectAssetPath(
   return candidate;
 }
 
+function dirHasNonHiddenFile(dir: string): boolean {
+  if (!fs.existsSync(dir)) return false;
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .some((entry) => entry.isFile() && !entry.name.startsWith("."));
+  } catch {
+    return false;
+  }
+}
+
+export function hasProjectOrPostAssets(
+  dataDir: string,
+  projectId: string,
+  postId?: string,
+): boolean {
+  if (dirHasNonHiddenFile(path.join(resolveProjectDir(dataDir, projectId), "assets"))) {
+    return true;
+  }
+  if (postId && dirHasNonHiddenFile(path.join(resolvePostDir(dataDir, postId), "assets"))) {
+    return true;
+  }
+  return false;
+}
+
 export function getResearchNote(
   dataDir: string,
   projectId: string,

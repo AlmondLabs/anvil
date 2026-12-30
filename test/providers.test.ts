@@ -802,8 +802,8 @@ describe("Durable SQLite chat, parked approvals, workspace tools & pi-images", (
     faux.setResponses([
       fauxAssistantMessage(
         [
-          fauxToolCall("read_draft_sections", { fromBlock: 118, toBlock: 120 }, { id: "t1" }),
-          fauxToolCall("search_project_research", { query: "benchmark" }, { id: "t2" }),
+          fauxToolCall("read_document", { kind: "post", fromBlock: 118, toBlock: 120 }, { id: "t1" }),
+          fauxToolCall("search_project", { query: "benchmark" }, { id: "t2" }),
         ],
         { stopReason: "toolUse" },
       ),
