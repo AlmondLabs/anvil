@@ -702,6 +702,30 @@ export async function apiStopMlxServer(): Promise<{ status: MlxServerStatus }> {
   });
 }
 
+export async function apiWarmMlxPrefix(
+  body: {
+    postId: string;
+    contextPack?: string;
+    projectContextPack?: string;
+    prefix?: string;
+    suffix?: string;
+  },
+  signal?: AbortSignal,
+): Promise<{
+  ok: boolean;
+  tokens?: number;
+  source?: string;
+  prefillMs?: number;
+  skipped?: string;
+  error?: string;
+}> {
+  return jsonRequest("/api/mlx/warm", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
 export async function apiUpdateChatProposalStatus(
   postId: string,
   proposalId: string,

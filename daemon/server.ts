@@ -53,7 +53,11 @@ import {
   upsertPinnedSection,
   upsertProjectResearchDigest,
 } from "./context-pack.ts";
-import { completeTab, streamTabCompletion } from "./tab-engine.ts";
+import {
+  buildWarmPrefixPayload,
+  completeTab,
+  streamTabCompletion,
+} from "./tab-engine.ts";
 import { predictNextEdit, runCmdKEdit } from "./edit-engine.ts";
 import {
   compactPostChat,
@@ -1751,13 +1755,84 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       }
 
       if (pathname === "/api/mlx/warm" && method === "POST") {
-        const body = await readJsonBody<{
+        type WarmBody = {
           baseUrl?: string;
           prompt?: string;
           messages?: Array<{ role: string; content: string }>;
           chatTemplateKwargs?: Record<string, unknown>;
-        }>(req).catch(() => ({}));
-        const result = await mlxManager.warmPrefix(body);
+          postId?: string;
+          contextPack?: string;
+          projectContextPack?: string;
+          prefix?: string;
+          suffix?: string;
+        };
+        const body: WarmBody = await readJsonBody<WarmBody>(req).catch(
+          (): WarmBody => ({}),
+        );
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+
+        if (
+          body.postId &&
+          body.prompt === undefined &&
+          body.messages === undefined
+        ) {
+          const { resolved } = await loadSettingsWithSecrets(
+            dataDir,
+            await getSecrets(),
+          );
+          const post = getPost(dataDir, body.postId);
+          if (!post) {
+            sendJson(res, 200, { ok: false, error: "post_not_found" });
+            return;
+          }
+          const project = post.meta.projectId
+            ? getProject(dataDir, post.meta.projectId)
+            : null;
+          const warmReq: TabCompletionRequest = {
+            postId: post.meta.id,
+            postType: post.meta.postType,
+            docMarkdown: post.markdown,
+            prefix: body.prefix ?? post.markdown,
+            suffix: body.suffix ?? "",
+            cursorOffset: (body.prefix ?? post.markdown).length,
+            contextPack: body.contextPack ?? post.contextPack,
+            projectName: project?.meta.name,
+            projectContextPack: body.projectContextPack ?? project?.contextPack,
+            recentChatTurns: [],
+            recentEdits: [],
+            cadence: "standard",
+          };
+          const payload = buildWarmPrefixPayload(warmReq, resolved);
+          if (!payload) {
+            sendJson(res, 200, { ok: false, skipped: "not_mlx_local" });
+            return;
+          }
+          const result = await mlxManager.warmPrefix({
+            baseUrl: body.baseUrl ?? payload.baseUrl,
+            ...(payload.mode === "base"
+              ? { prompt: payload.prompt }
+              : {
+                  messages: payload.messages,
+                  ...(payload.chatTemplateKwargs
+                    ? { chatTemplateKwargs: payload.chatTemplateKwargs }
+                    : {}),
+                }),
+            signal: controller.signal,
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+
+        const result = await mlxManager.warmPrefix({
+          baseUrl: body.baseUrl,
+          prompt: body.prompt,
+          messages: body.messages,
+          chatTemplateKwargs: body.chatTemplateKwargs,
+          signal: controller.signal,
+        });
         sendJson(res, 200, result);
         return;
       }
