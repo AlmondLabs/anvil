@@ -1,19 +1,16 @@
 import { spawnSync } from "node:child_process";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const STAMP_VERSION = 1;
+const STAMP_VERSION = 2;
 
 interface DevAppStamp {
   version: number;
@@ -28,6 +25,18 @@ function runTool(cmd: string, args: string[]): void {
     const detail = (res.stderr || res.stdout || "").trim();
     throw new Error(`${cmd} failed (exit ${res.status}): ${detail}`);
   }
+}
+
+function cloneAppBundle(src: string, dst: string): void {
+  mkdirSync(dirname(dst), { recursive: true });
+  // Prefer APFS copy-on-write cloning (instant, zero extra disk usage on macOS).
+  const cloned = spawnSync("cp", ["-Rc", src, dst], {
+    stdio: "pipe",
+    encoding: "utf8",
+  });
+  if (cloned.status === 0) return;
+  rmSync(dst, { recursive: true, force: true });
+  runTool("cp", ["-R", src, dst]);
 }
 
 function buildIcns(pngPath: string, icnsPath: string): void {
@@ -65,9 +74,11 @@ function buildIcns(pngPath: string, icnsPath: string): void {
 /**
  * On macOS, `bun run start` / `bun run dev` otherwise launch the stock
  * `Electron.app` binary, causing the Dock tooltip and app menu to say
- * "Electron". This helper maintains a tiny symlinked `Anvil.app` wrapper in
+ * "Electron". This helper maintains an APFS-cloned `Anvil.app` wrapper in
  * git-ignored `desktop/release/dev/` with `Info.plist` branded as Anvil and a
- * generated `anvil.icns`.
+ * generated `anvil.icns`, while keeping `CFBundleExecutable = "Electron"` so
+ * Electron's Helper apps and `default_app.asar` work cleanly without symlink
+ * or code-signing crashes.
  */
 export function ensureMacDevAppBundle(
   root: string,
@@ -90,7 +101,7 @@ export function ensureMacDevAppBundle(
 
     const devAppDir = join(root, "desktop", "release", "dev", "Anvil.app");
     const devContents = join(devAppDir, "Contents");
-    const devExecutable = join(devContents, "MacOS", "Anvil");
+    const devExecutable = join(devContents, "MacOS", "Electron");
     const stampPath = join(devContents, ".anvil-dev-stamp.json");
 
     const nextStamp: DevAppStamp = {
@@ -117,40 +128,14 @@ export function ensureMacDevAppBundle(
     }
 
     rmSync(devAppDir, { recursive: true, force: true });
-    mkdirSync(join(devContents, "MacOS"), { recursive: true });
-    mkdirSync(join(devContents, "Resources"), { recursive: true });
-
-    symlinkSync(
-      join(stockContents, "Frameworks"),
-      join(devContents, "Frameworks"),
-    );
-
-    const stockPkgInfo = join(stockContents, "PkgInfo");
-    if (existsSync(stockPkgInfo)) {
-      cpSync(stockPkgInfo, join(devContents, "PkgInfo"));
-    }
-
-    const devPlist = join(devContents, "Info.plist");
-    cpSync(join(stockContents, "Info.plist"), devPlist);
-    cpSync(stockElectronBin, devExecutable, { preserveTimestamps: true });
-
-    const stockResources = join(stockContents, "Resources");
-    if (existsSync(stockResources)) {
-      for (const entry of readdirSync(stockResources)) {
-        if (entry === "electron.icns") continue;
-        symlinkSync(
-          join(stockResources, entry),
-          join(devContents, "Resources", entry),
-        );
-      }
-    }
+    cloneAppBundle(stockAppDir, devAppDir);
 
     buildIcns(iconPng, join(devContents, "Resources", "anvil.icns"));
 
+    const devPlist = join(devContents, "Info.plist");
     const plistUpdates: Array<[string, string]> = [
       ["CFBundleName", "Anvil"],
       ["CFBundleDisplayName", "Anvil"],
-      ["CFBundleExecutable", "Anvil"],
       ["CFBundleIdentifier", "app.anvil.desktop.dev"],
       ["CFBundleIconFile", "anvil.icns"],
     ];
