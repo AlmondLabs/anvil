@@ -131,7 +131,17 @@ describe("desktop/windows & desktop/menus", () => {
     const anvilMenu = template[0].submenu as Array<{ label?: string; click?: () => void }>;
     const settingsItem = anvilMenu.find((item) => item.label === "Settings…");
     settingsItem?.click?.();
-    expect(emitted).toEqual(["open-settings"]);
+
+    const editMenu = template[2].submenu as Array<{
+      label?: string;
+      accelerator?: string;
+      click?: () => void;
+    }>;
+    const searchItem = editMenu.find((item) => item.label === "Quick Search…");
+    expect(searchItem?.accelerator).toBe("CommandOrControl+K");
+    searchItem?.click?.();
+
+    expect(emitted).toEqual(["open-settings", "open-search"]);
   });
 });
 

@@ -81,7 +81,7 @@ interface ProvidersSectionProps {
 function errorSourceLabel(source: ProviderErrorSource): string {
   if (source === "tab") return "Tab";
   if (source === "chat") return "Chat";
-  if (source === "cmd-k") return "⌘K";
+  if (source === "cmd-k") return "⌘J";
   return "Verify";
 }
 
@@ -432,7 +432,7 @@ export function ProvidersSection({
             </h3>
             <p className="text-[12.5px] text-[#6f6e69]">
               Route Tab autocomplete to an ultra-fast model and give Editorial
-              Chat, ⌘K, and background research indexing a stronger reasoning model.
+              Chat, ⌘J, and background research indexing a stronger reasoning model.
             </p>
           </div>
           <button
@@ -460,7 +460,7 @@ export function ProvidersSection({
           {renderSlotCard(
             "editorial",
             "Editorial",
-            "Right Chat (pi-durable SQLite), ⌘K rewrites & background research indexing",
+            "Right Chat (pi-durable SQLite), ⌘J rewrites & background research indexing",
             draft.editorialModel,
             true,
           )}
@@ -470,7 +470,7 @@ export function ProvidersSection({
           <div className="rounded-[6px] border border-[rgba(203,145,47,0.28)] bg-[#fbf3db]/60 px-3 py-2 text-[11.5px] text-[#8f6216]">
             Local MLX keeps one model loaded at a time. Using different local
             models for Fast Inline and Editorial will reload the server when
-            switching between Tab and Chat/⌘K — pick the same model for both, or
+            switching between Tab and Chat/⌘J — pick the same model for both, or
             use a hosted model for Editorial, for instant responses.
           </div>
         )}
@@ -478,7 +478,7 @@ export function ProvidersSection({
         {draft.editorialModel.provider === "mlx-local" &&
           isMlxBaseModelId(draft.editorialModel.model) && (
             <div className="rounded-[6px] border border-[rgba(203,145,47,0.28)] bg-[#fbf3db]/60 px-3 py-2 text-[11.5px] text-[#8f6216]">
-              Editorial Chat and ⌘K need an Instruct or hosted model — Base
+              Editorial Chat and ⌘J need an Instruct or hosted model — Base
               models (like Gemma 4 E2B Base) are designed for Fast Inline Tab
               autocomplete.
             </div>

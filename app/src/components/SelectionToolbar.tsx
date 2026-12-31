@@ -109,7 +109,7 @@ export function SelectionToolbar({
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>Ask AI</span>
-                <span className="font-mono text-[10px] text-ink-muted">⌘K</span>
+                <span className="font-mono text-[10px] text-ink-muted">⌘J</span>
               </button>
 
               <span className="mx-1 h-4 w-px bg-[rgba(55,53,47,0.1)]" />

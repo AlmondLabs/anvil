@@ -33,6 +33,8 @@ import type {
   ResearchNote,
   ResearchNoteMeta,
   ResearchUpdateAction,
+  SearchResponse,
+  SearchResultKind,
   SettingsEnvelope,
   SnapshotMeta,
   SyncConflict,
@@ -116,6 +118,25 @@ async function jsonRequest<T>(
 export async function apiListPosts(): Promise<PostMeta[]> {
   const data = await jsonRequest<{ posts: PostMeta[] }>("/api/posts");
   return data.posts;
+}
+
+export async function apiSearchWorkspace(
+  params: {
+    q: string;
+    type?: SearchResultKind;
+    projectId?: string;
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<SearchResponse> {
+  const searchParams = new URLSearchParams();
+  searchParams.set("q", params.q);
+  if (params.type) searchParams.set("type", params.type);
+  if (params.projectId) searchParams.set("projectId", params.projectId);
+  if (params.limit !== undefined) searchParams.set("limit", String(params.limit));
+  return jsonRequest<SearchResponse>(`/api/search?${searchParams.toString()}`, {
+    signal,
+  });
 }
 
 export async function apiCreatePost(input: {

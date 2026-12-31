@@ -2,6 +2,7 @@ import type { MenuItemConstructorOptions } from "electron";
 
 export type AnvilMenuAction =
   | "open-settings"
+  | "open-search"
   | "reveal-data-dir"
   | "new-post"
   | "save-snapshot"
@@ -70,6 +71,12 @@ export function buildMacMenuTemplate(
         { role: "paste" },
         { role: "pasteAndMatchStyle" },
         { role: "selectAll" },
+        { type: "separator" },
+        {
+          label: "Quick Search…",
+          accelerator: "CommandOrControl+K",
+          click: () => emit("open-search"),
+        },
       ],
     },
     {

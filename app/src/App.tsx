@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BookOpen, Folder, Inbox, Plus } from "lucide-react";
+import { GlobalSearchModal } from "./components/GlobalSearchModal.tsx";
 import { LeftBinder, type SidebarMode } from "./components/LeftBinder.tsx";
 import { ResearchCanvas } from "./components/ResearchCanvas.tsx";
 import { RightChat } from "./components/RightChat.tsx";
@@ -66,6 +67,7 @@ export function App() {
   });
   const sidebarInitializedRef = useRef(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("providers");
@@ -171,7 +173,7 @@ export function App() {
     });
   }, [ws.loadWorkspace]);
 
-  // Skip web keydown bindings for the 4 shortcuts already bound in Electron's native macOS menu.
+  // Skip web keydown bindings for shortcuts already bound in Electron's native macOS menu.
   useEffect(() => {
     if (isMacDesktop()) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -180,6 +182,9 @@ export function App() {
       if (e.shiftKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         cycleCadence();
+      } else if (!e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
       } else if (!e.shiftKey && e.key === ",") {
         e.preventDefault();
         openSettings("providers");
@@ -276,6 +281,7 @@ export function App() {
 
   const menuActionsRef = useRef({
     openSettings: () => openSettings("providers"),
+    toggleSearch: () => setSearchOpen((v) => !v),
     revealDataDir: () => void invokeDesktop("reveal_data_dir"),
     newPost: () => void ws.handleCreatePost("Untitled", activeProjectId),
     saveSnapshot: () => {
@@ -294,6 +300,7 @@ export function App() {
   });
   menuActionsRef.current = {
     openSettings: () => openSettings("providers"),
+    toggleSearch: () => setSearchOpen((v) => !v),
     revealDataDir: () => void invokeDesktop("reveal_data_dir"),
     newPost: () => void ws.handleCreatePost("Untitled", activeProjectId),
     saveSnapshot: () => {
@@ -317,6 +324,7 @@ export function App() {
       if (typeof action !== "string") return;
       const actions = menuActionsRef.current;
       if (action === "open-settings") actions.openSettings();
+      else if (action === "open-search") actions.toggleSearch();
       else if (action === "reveal-data-dir") actions.revealDataDir();
       else if (action === "new-post") actions.newPost();
       else if (action === "save-snapshot") actions.saveSnapshot();
@@ -478,6 +486,7 @@ export function App() {
             onDeleteChatThread={ws.handleDeleteChatThread}
             onJumpToHeading={(pos) => editorRef.current?.focusHeading(pos)}
             onOpenSettings={openSettings}
+            onOpenSearch={() => setSearchOpen(true)}
           />
         )}
 
@@ -526,6 +535,7 @@ export function App() {
             onChangePageFont={setPageFont}
             onToggleFullWidth={() => setFullWidth((v) => !v)}
             onOpenSettings={() => openSettings("providers")}
+            onOpenSearch={() => setSearchOpen(true)}
           />
 
           {daemonStatus?.state === "error" && (
@@ -900,6 +910,60 @@ export function App() {
             onClose={() => setSettingsOpen(false)}
           />
         )}
+
+        <GlobalSearchModal
+          open={searchOpen}
+          onOpenChange={setSearchOpen}
+          posts={ws.posts}
+          projects={ws.projects}
+          projectBundles={ws.projectBundles}
+          activeProjectId={activeProjectId}
+          activeView={ws.activeView}
+          cadence={cadence}
+          leftOpen={leftOpen}
+          chatOpen={chatOpen}
+          onSelectPost={(postId, projectId) => {
+            const targetProjectId =
+              projectId ??
+              ws.posts.find((p) => p.id === postId)?.projectId ??
+              INBOX_PROJECT_ID;
+            setSidebarMode({ kind: "project", projectId: targetProjectId });
+            void ws.handleSelectPost(postId);
+          }}
+          onSelectResearchNote={(projectId, noteId) => {
+            setSidebarMode({ kind: "project", projectId });
+            void ws.handleSelectResearchNote(projectId, noteId);
+          }}
+          onSelectProject={(projectId) => handleEnterProject(projectId)}
+          onSelectChatThread={(projectId, threadId) => {
+            setSidebarMode({ kind: "project", projectId });
+            setChatOpen(true);
+            void (async () => {
+              await ws.handleSelectChatThread(projectId, threadId);
+              if (projectId !== activeProjectId) {
+                await ws.handleEnterProject(projectId);
+              }
+            })();
+          }}
+          onCreatePost={(title) => {
+            setSidebarMode({ kind: "project", projectId: activeProjectId });
+            void ws.handleCreatePost(title || "Untitled", activeProjectId);
+          }}
+          onCreateResearchNote={() => {
+            setSidebarMode({ kind: "project", projectId: activeProjectId });
+            void ws.handleCreateResearchNote(activeProjectId, "Untitled note");
+          }}
+          onCreateChat={() => {
+            setChatOpen(true);
+            void ws.handleCreateChatThread(activeProjectId);
+          }}
+          onToggleLeft={() => setLeftOpen((v) => !v)}
+          onToggleChat={() => setChatOpen((v) => !v)}
+          onCycleCadence={cycleCadence}
+          onSaveSnapshot={() => menuActionsRef.current.saveSnapshot()}
+          onExportMarkdown={handleDownloadMarkdown}
+          onOpenSettings={openSettings}
+        />
 
         <Toaster />
       </div>

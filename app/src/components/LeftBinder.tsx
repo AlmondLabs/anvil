@@ -99,6 +99,7 @@ interface LeftBinderProps {
   onDeleteChatThread: (projectId: string, threadId: string) => Promise<void>;
   onJumpToHeading: (pos: number) => void;
   onOpenSettings: (section?: SettingsSection) => void;
+  onOpenSearch: () => void;
 }
 
 function isDefaultProject(proj: ProjectMeta): boolean {
@@ -140,6 +141,7 @@ export function LeftBinder({
   onDeleteChatThread,
   onJumpToHeading,
   onOpenSettings,
+  onOpenSearch,
 }: LeftBinderProps) {
   // Separate search strings for Level 1 (Projects) vs Level 2 (Active Project)
   const [projectsSearch, setProjectsSearch] = useState("");
@@ -412,7 +414,7 @@ export function LeftBinder({
                 placeholder="Search projects, posts, notes…"
                 className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink placeholder:text-ink-muted outline-none select-text"
               />
-              {projectsSearch && (
+              {projectsSearch ? (
                 <button
                   type="button"
                   onClick={() => setProjectsSearch("")}
@@ -420,6 +422,15 @@ export function LeftBinder({
                   className="text-ink-muted hover:text-ink"
                 >
                   <X className="h-3 w-3" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenSearch}
+                  title="Global Search (⌘K)"
+                  className="shrink-0 rounded border border-border bg-white/80 px-1 py-0.5 font-mono text-[10px] leading-none text-ink-muted transition-colors hover:border-border-strong hover:text-ink"
+                >
+                  ⌘K
                 </button>
               )}
             </div>
@@ -850,7 +861,7 @@ export function LeftBinder({
               placeholder={`Search in ${activeProject.name}…`}
               className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink placeholder:text-ink-muted outline-none select-text"
             />
-            {projectSearch && (
+            {projectSearch ? (
               <button
                 type="button"
                 onClick={() => setProjectSearch("")}
@@ -858,6 +869,15 @@ export function LeftBinder({
                 className="text-ink-muted hover:text-ink"
               >
                 <X className="h-3 w-3" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                title="Global Search (⌘K)"
+                className="shrink-0 rounded border border-border bg-white/80 px-1 py-0.5 font-mono text-[10px] leading-none text-ink-muted transition-colors hover:border-border-strong hover:text-ink"
+              >
+                ⌘K
               </button>
             )}
           </div>

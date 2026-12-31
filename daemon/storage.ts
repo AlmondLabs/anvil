@@ -393,6 +393,38 @@ export function listPosts(dataDir: string): PostMeta[] {
   return posts;
 }
 
+export function listPostsWithBodies(
+  dataDir: string,
+): Array<{ meta: PostMeta; markdown: string }> {
+  const root = postsRoot(dataDir);
+  if (!fs.existsSync(root)) return [];
+  const entries = fs.readdirSync(root, { withFileTypes: true });
+  const posts: Array<{ meta: PostMeta; markdown: string }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const draftPath = path.join(root, entry.name, "draft.md");
+    if (!fs.existsSync(draftPath)) continue;
+    const { meta, body } = parseFrontmatter(fs.readFileSync(draftPath, "utf8"));
+    const now = new Date().toISOString();
+    posts.push({
+      meta: {
+        id: meta.id || entry.name,
+        slug: meta.slug || entry.name,
+        title: meta.title || entry.name,
+        ...(typeof meta.projectId === "string" && meta.projectId.trim()
+          ? { projectId: meta.projectId.trim() }
+          : {}),
+        createdAt: meta.createdAt || now,
+        updatedAt: meta.updatedAt || now,
+        pinnedSources: Array.isArray(meta.pinnedSources) ? meta.pinnedSources : [],
+      },
+      markdown: body,
+    });
+  }
+  posts.sort((a, b) => b.meta.updatedAt.localeCompare(a.meta.updatedAt));
+  return posts;
+}
+
 export function createPost(
   dataDir: string,
   input: {

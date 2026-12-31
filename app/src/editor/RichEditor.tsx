@@ -272,7 +272,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       name: "anvilCmdKShortcut",
       addKeyboardShortcuts() {
         return {
-          "Mod-k": () => {
+          "Mod-j": () => {
             if (latestRef.current.isResearch) return false;
             openCmdKRef.current();
             return true;
@@ -334,7 +334,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         Placeholder.configure({
           placeholder:
             placeholder ??
-            "Start writing… type / for commands, highlight text to format, pause for Tab, or press ⌘K.",
+            "Start writing… type / for commands, highlight text to format, pause for Tab, or press ⌘J.",
         }),
         EditHistoryExtension.configure({
           maxEntries: 5,
@@ -866,7 +866,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
             <div className="max-w-[260px] truncate text-[12.5px] text-[#37352f]">
               <span className="mr-1.5 rounded bg-[rgba(110,86,207,0.09)] px-1.5 py-0.5 text-[10.5px] font-medium text-[#6e56cf]">
                 {pendingDiff.source === "cmd_k"
-                  ? "⌘K"
+                  ? "⌘J"
                   : pendingDiff.source === "next_edit"
                     ? "Next-Edit"
                     : "Chat"}
