@@ -85,6 +85,41 @@ export function App() {
   const editorRef = useRef<RichEditorHandle | null>(null);
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const lastExternalRevisionRef = useRef(ws.externalDocRevision);
+  const pendingFocusPostIdRef = useRef<string | null>(null);
+  const [focusResearchNoteId, setFocusResearchNoteId] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (ws.activeView.kind !== "post" || !ws.activePost) return;
+    if (ws.activePost.meta.id !== pendingFocusPostIdRef.current) return;
+    pendingFocusPostIdRef.current = null;
+    const raf = requestAnimationFrame(() => {
+      titleRef.current?.focus();
+      titleRef.current?.select();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [ws.activeView.kind, ws.activePost?.meta.id]);
+
+  const createAndFocusPost = useCallback(
+    async (title: string, projectId: string) => {
+      const created = await ws.handleCreatePost(title, projectId);
+      if (created) {
+        pendingFocusPostIdRef.current = created.meta.id;
+      }
+    },
+    [ws.handleCreatePost],
+  );
+
+  const createAndFocusResearchNote = useCallback(
+    async (projectId: string, title = "Untitled") => {
+      const note = await ws.handleCreateResearchNote(projectId, title);
+      if (note) {
+        setFocusResearchNoteId(note.id);
+      }
+    },
+    [ws.handleCreateResearchNote],
+  );
 
   useEffect(() => {
     if (ws.externalDocRevision === lastExternalRevisionRef.current) return;
@@ -283,7 +318,7 @@ export function App() {
     openSettings: () => openSettings("providers"),
     toggleSearch: () => setSearchOpen((v) => !v),
     revealDataDir: () => void invokeDesktop("reveal_data_dir"),
-    newPost: () => void ws.handleCreatePost("Untitled", activeProjectId),
+    newPost: () => void createAndFocusPost("Untitled", activeProjectId),
     saveSnapshot: () => {
       if (!ws.activePost) return;
       const md = editorRef.current?.getMarkdown() ?? ws.activePost.markdown;
@@ -302,7 +337,7 @@ export function App() {
     openSettings: () => openSettings("providers"),
     toggleSearch: () => setSearchOpen((v) => !v),
     revealDataDir: () => void invokeDesktop("reveal_data_dir"),
-    newPost: () => void ws.handleCreatePost("Untitled", activeProjectId),
+    newPost: () => void createAndFocusPost("Untitled", activeProjectId),
     saveSnapshot: () => {
       if (!ws.activePost) return;
       const md = editorRef.current?.getMarkdown() ?? ws.activePost.markdown;
@@ -461,8 +496,9 @@ export function App() {
             onSelectPost={(id) => void ws.handleSelectPost(id)}
             onCreatePost={(title, projId) => {
               setSidebarMode({ kind: "project", projectId: projId });
-              void ws.handleCreatePost(title, projId);
+              void createAndFocusPost(title, projId);
             }}
+            onRenamePost={ws.handleRenamePost}
             onDeletePost={(id) => void ws.handleDeletePost(id)}
             onMovePostToProject={handleMovePost}
             onCreateProject={handleCreateProject}
@@ -471,7 +507,7 @@ export function App() {
             onSelectResearchNote={(pid, nid) =>
               void ws.handleSelectResearchNote(pid, nid)
             }
-            onCreateResearchNote={ws.handleCreateResearchNote}
+            onCreateResearchNote={createAndFocusResearchNote}
             onRenameResearchNote={ws.handleRenameResearchNote}
             onDeleteResearchNote={ws.handleDeleteResearchNote}
             onSelectChatThread={(pid, tid) => {
@@ -646,7 +682,7 @@ export function App() {
                           variant="primary"
                           size="md"
                           onClick={() =>
-                            void ws.handleCreatePost("Untitled", proj.meta.id)
+                            void createAndFocusPost("Untitled", proj.meta.id)
                           }
                         >
                           <Plus className="h-3.5 w-3.5" />
@@ -656,9 +692,9 @@ export function App() {
                           variant="secondary"
                           size="md"
                           onClick={() =>
-                            void ws.handleCreateResearchNote(
+                            void createAndFocusResearchNote(
                               proj.meta.id,
-                              "Untitled note",
+                              "Untitled",
                             )
                           }
                         >
@@ -678,6 +714,8 @@ export function App() {
                   fullWidth={fullWidth}
                   pageFont={pageFont}
                   externalRevision={ws.externalDocRevision}
+                  autoFocusTitle={ws.activeNote.id === focusResearchNoteId}
+                  onDidAutoFocusTitle={() => setFocusResearchNoteId(null)}
                   onChangeTitle={(title) =>
                     ws.handleChangeResearchNote(
                       ws.activeView.kind === "research"

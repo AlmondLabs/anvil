@@ -713,18 +713,21 @@ export function useWorkspace() {
   const handleCreatePost = async (
     title: string,
     projectId: string = INBOX_PROJECT_ID,
-  ) => {
+  ): Promise<PostBundle | null> => {
     try {
       await flushAllSaves();
       const created = await apiCreatePost({ title, projectId });
+      postUpdatedAtRef.current[created.meta.id] = created.meta.updatedAt;
       const updatedList = await apiListPosts();
       setPosts(updatedList);
       setActivePost(created);
       setActiveNote(null);
       setActiveView({ kind: "post", postId: created.meta.id });
       void refreshProjectBundle(created.meta.projectId ?? projectId);
+      return created;
     } catch (err) {
       reportError("Could not create post", err);
+      return null;
     }
   };
 
@@ -862,15 +865,21 @@ export function useWorkspace() {
     }
   };
 
-  const handleCreateResearchNote = async (projectId: string, title: string) => {
+  const handleCreateResearchNote = async (
+    projectId: string,
+    title: string,
+  ): Promise<ResearchNote | null> => {
     try {
       await flushAllSaves();
       const note = await apiCreateResearchNote(projectId, { title, markdown: "" });
+      noteUpdatedAtRef.current[`note:${projectId}:${note.id}`] = note.updatedAt;
       await refreshProjectBundle(projectId);
       setActiveNote(note);
       setActiveView({ kind: "research", projectId, noteId: note.id });
+      return note;
     } catch (err) {
       reportError("Could not create note", err);
+      return null;
     }
   };
 
@@ -1146,6 +1155,26 @@ export function useWorkspace() {
       prev ? { ...prev, meta: { ...prev.meta, title } } : prev,
     );
     scheduleDraftSave(activePost.meta.id, { title });
+  };
+
+  const handleRenamePost = async (postId: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    try {
+      await flushAllSaves();
+      const saved = await apiSaveDraft(postId, { title: trimmed });
+      postUpdatedAtRef.current[saved.meta.id] = saved.meta.updatedAt;
+      setPosts((prev) =>
+        prev.map((p) => (p.id === saved.meta.id ? saved.meta : p)),
+      );
+      setActivePost((prev) =>
+        prev && prev.meta.id === saved.meta.id
+          ? { ...prev, meta: saved.meta }
+          : prev,
+      );
+    } catch (err) {
+      reportError("Could not rename post", err);
+    }
   };
 
   const handleMovePostToProject = async (
@@ -1973,6 +2002,7 @@ export function useWorkspace() {
     handleRenameResearchNote,
     handleDeleteResearchNote,
     handleTitleChange,
+    handleRenamePost,
     handleMovePostToProject,
     handleMarkdownChange,
     handleCreateSnapshot,

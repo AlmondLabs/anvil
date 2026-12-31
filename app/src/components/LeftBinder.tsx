@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   BookOpen,
@@ -20,10 +20,12 @@ import {
 } from "lucide-react";
 import {
   INBOX_PROJECT_ID,
+  type ChatThreadMeta,
   type OutlineHeading,
   type PostMeta,
   type ProjectBundle,
   type ProjectMeta,
+  type ResearchNoteMeta,
 } from "../../../shared/types.ts";
 import { cn } from "../lib/utils.ts";
 import type { SettingsSection } from "./SettingsModal.tsx";
@@ -76,6 +78,7 @@ interface LeftBinderProps {
   onEnterProject: (projectId: string) => void;
   onSelectPost: (postId: string) => void;
   onCreatePost: (title: string, projectId: string) => void;
+  onRenamePost: (postId: string, title: string) => Promise<void>;
   onDeletePost: (postId: string) => void;
   onMovePostToProject: (postId: string, projectId: string) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
@@ -109,6 +112,28 @@ function isDefaultProject(proj: ProjectMeta): boolean {
 const SEARCH_BOX_CLASS =
   "flex h-8 items-center gap-2 rounded-[7px] border border-transparent bg-[rgba(55,53,47,0.045)] px-2 text-[13px] text-ink-secondary transition-colors hover:bg-[rgba(55,53,47,0.065)] focus-within:border-accent/40 focus-within:bg-white";
 
+const SIDEBAR_WIDTH_STORAGE_KEY = "anvil.sidebarWidth";
+const DEFAULT_SIDEBAR_WIDTH = 256;
+const MIN_SIDEBAR_WIDTH = 210;
+const MAX_SIDEBAR_WIDTH = 440;
+
+function clampSidebarWidth(raw: number): number {
+  const viewportMax =
+    typeof window !== "undefined"
+      ? Math.max(MIN_SIDEBAR_WIDTH, window.innerWidth - 420)
+      : MAX_SIDEBAR_WIDTH;
+  const upper = Math.min(MAX_SIDEBAR_WIDTH, viewportMax);
+  return Math.round(Math.min(upper, Math.max(MIN_SIDEBAR_WIDTH, raw)));
+}
+
+function readStoredSidebarWidth(): number {
+  try {
+    const val = Number(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(val) && val > 0) return clampSidebarWidth(val);
+  } catch {}
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
 export function LeftBinder({
   projects,
   projectBundles,
@@ -126,6 +151,7 @@ export function LeftBinder({
   onEnterProject,
   onSelectPost,
   onCreatePost,
+  onRenamePost,
   onDeletePost,
   onMovePostToProject,
   onCreateProject,
@@ -143,6 +169,71 @@ export function LeftBinder({
   onOpenSettings,
   onOpenSearch,
 }: LeftBinderProps) {
+  // Resizable sidebar width
+  const [sidebarWidth, setSidebarWidth] = useState<number>(readStoredSidebarWidth);
+  const [resizing, setResizing] = useState(false);
+
+  useEffect(() => {
+    const onResize = () => {
+      setSidebarWidth((prev) => clampSidebarWidth(prev));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const startResize = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = sidebarWidth;
+      setResizing(true);
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      let latestWidth = startWidth;
+      const onMove = (ev: MouseEvent) => {
+        latestWidth = clampSidebarWidth(startWidth + (ev.clientX - startX));
+        setSidebarWidth(latestWidth);
+      };
+      const onUp = () => {
+        setResizing(false);
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        try {
+          localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(latestWidth));
+        } catch {}
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [sidebarWidth],
+  );
+
+  const renderResizeHandle = () => (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sidebar"
+      onMouseDown={startResize}
+      onDoubleClick={() => {
+        setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+        try {
+          localStorage.setItem(
+            SIDEBAR_WIDTH_STORAGE_KEY,
+            String(DEFAULT_SIDEBAR_WIDTH),
+          );
+        } catch {}
+      }}
+      title="Drag to resize (double-click to reset)"
+      className={cn(
+        "anvil-no-drag absolute bottom-0 right-0 top-0 z-20 w-1.5 translate-x-1/2 cursor-col-resize transition-colors",
+        resizing ? "bg-accent/60" : "hover:bg-accent/35",
+      )}
+    />
+  );
+
   // Separate search strings for Level 1 (Projects) vs Level 2 (Active Project)
   const [projectsSearch, setProjectsSearch] = useState("");
   const [projectSearch, setProjectSearch] = useState("");
@@ -150,13 +241,6 @@ export function LeftBinder({
   // Level 1: create project
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
-
-  // Level 2: create post / research note
-  const [showNewPost, setShowNewPost] = useState(false);
-  const [newPostTitle, setNewPostTitle] = useState("");
-
-  const [showNewNote, setShowNewNote] = useState(false);
-  const [newNoteTitle, setNewNoteTitle] = useState("");
 
   // Section collapse state inside Level 2
   const [researchOpen, setResearchOpen] = useState(true);
@@ -173,34 +257,34 @@ export function LeftBinder({
   const [renamingNoteId, setRenamingNoteId] = useState<string | null>(null);
   const [renameNoteValue, setRenameNoteValue] = useState("");
 
+  const [renamingPostId, setRenamingPostId] = useState<string | null>(null);
+  const [renamePostValue, setRenamePostValue] = useState("");
+
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
   const [renameChatValue, setRenameChatValue] = useState("");
 
-  // Delete confirmation dialogs (Radix AlertDialog) & inline note confirm
+  // Delete confirmation dialogs (Radix AlertDialog)
   const [pendingDeleteProject, setPendingDeleteProject] =
     useState<ProjectMeta | null>(null);
+  const [pendingDeleteNote, setPendingDeleteNote] = useState<{
+    projectId: string;
+    note: ResearchNoteMeta;
+  } | null>(null);
   const [pendingDeletePost, setPendingDeletePost] = useState<PostMeta | null>(
     null,
   );
-  const [confirmInlineDeleteKey, setConfirmInlineDeleteKey] = useState<
-    string | null
-  >(null);
+  const [pendingDeleteChat, setPendingDeleteChat] = useState<{
+    projectId: string;
+    thread: ChatThreadMeta;
+  } | null>(null);
 
   useEffect(() => {
-    setShowNewPost(false);
-    setShowNewNote(false);
     setProjectSearch("");
-    setConfirmInlineDeleteKey(null);
     setRenamingNoteId(null);
+    setRenamingPostId(null);
     setRenamingChatId(null);
     setRenamingProjectId(null);
   }, [sidebarMode.kind === "project" ? sidebarMode.projectId : "__projects__"]);
-
-  useEffect(() => {
-    if (!confirmInlineDeleteKey) return;
-    const timer = setTimeout(() => setConfirmInlineDeleteKey(null), 3000);
-    return () => clearTimeout(timer);
-  }, [confirmInlineDeleteKey]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,6 +312,14 @@ export function LeftBinder({
     setRenamingNoteId(null);
     if (trimmed && trimmed !== originalTitle) {
       await onRenameResearchNote(projectId, noteId, trimmed);
+    }
+  };
+
+  const commitRenamePost = async (post: PostMeta) => {
+    const trimmed = renamePostValue.trim();
+    setRenamingPostId(null);
+    if (trimmed && trimmed !== post.title) {
+      await onRenamePost(post.id, trimmed);
     }
   };
 
@@ -298,6 +390,39 @@ export function LeftBinder({
         </AlertDialog>
 
         <AlertDialog
+          open={Boolean(pendingDeleteNote)}
+          onOpenChange={(open) => {
+            if (!open) setPendingDeleteNote(null);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Delete “{pendingDeleteNote?.note.title || "Untitled"}”?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                This permanently removes this research note from the project.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant="danger"
+                onClick={() => {
+                  const target = pendingDeleteNote;
+                  setPendingDeleteNote(null);
+                  if (target) {
+                    void onDeleteResearchNote(target.projectId, target.note.id);
+                  }
+                }}
+              >
+                Delete note
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog
           open={Boolean(pendingDeletePost)}
           onOpenChange={(open) => {
             if (!open) setPendingDeletePost(null);
@@ -323,6 +448,40 @@ export function LeftBinder({
                 }}
               >
                 Delete post
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog
+          open={Boolean(pendingDeleteChat)}
+          onOpenChange={(open) => {
+            if (!open) setPendingDeleteChat(null);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Delete “{pendingDeleteChat?.thread.title || "New chat"}”?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                This permanently removes this chat thread and its message
+                history.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant="danger"
+                onClick={() => {
+                  const target = pendingDeleteChat;
+                  setPendingDeleteChat(null);
+                  if (target) {
+                    void onDeleteChatThread(target.projectId, target.thread.id);
+                  }
+                }}
+              >
+                Delete chat
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
@@ -374,7 +533,11 @@ export function LeftBinder({
 
     return (
       <>
-        <aside className="group/sidebar flex h-screen w-[256px] shrink-0 flex-col border-r border-border bg-surface-sidebar text-ink select-none">
+        <aside
+          style={{ width: sidebarWidth }}
+          className="group/sidebar relative flex h-screen shrink-0 flex-col border-r border-border bg-surface-sidebar text-ink select-none"
+        >
+          {renderResizeHandle()}
           {/* Window titlebar strip */}
           <div
             className={cn(
@@ -720,28 +883,15 @@ export function LeftBinder({
     q ? p.title.toLowerCase().includes(q) : true,
   );
 
-  const handleCreatePostSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    onCreatePost(newPostTitle.trim() || "Untitled", activeProject.id);
-    setNewPostTitle("");
-    setShowNewPost(false);
-    setPostsOpen(true);
-  };
-
-  const handleCreateNoteSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = newNoteTitle.trim() || "Untitled note";
-    setNewNoteTitle("");
-    setShowNewNote(false);
-    setResearchOpen(true);
-    await onCreateResearchNote(activeProject.id, title);
-  };
-
   const moveTargets = projects.filter((p) => p.id !== activeProject.id);
 
   return (
     <>
-      <aside className="group/sidebar flex h-screen w-[256px] shrink-0 flex-col border-r border-border bg-surface-sidebar text-ink select-none">
+      <aside
+        style={{ width: sidebarWidth }}
+        className="group/sidebar relative flex h-screen shrink-0 flex-col border-r border-border bg-surface-sidebar text-ink select-none"
+      >
+        {renderResizeHandle()}
         {/* Window titlebar strip — clean drag area clear of macOS traffic lights */}
         <div className="anvil-drag flex h-11 shrink-0 items-center justify-end pr-2.5">
           <SimpleTooltip label="Close sidebar" shortcut="⌘\">
@@ -910,8 +1060,7 @@ export function LeftBinder({
                   type="button"
                   onClick={() => {
                     setResearchOpen(true);
-                    setShowNewNote((v) => !v);
-                    setNewNoteTitle("");
+                    void onCreateResearchNote(activeProject.id, "Untitled");
                   }}
                   aria-label="New research note"
                   className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
@@ -923,35 +1072,7 @@ export function LeftBinder({
 
             {researchOpen && (
               <div className="mt-0.5 space-y-0.5">
-                {showNewNote && (
-                  <form
-                    onSubmit={(e) => void handleCreateNoteSubmit(e)}
-                    className="mb-1.5 space-y-1.5 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-white p-2"
-                  >
-                    <input
-                      type="text"
-                      value={newNoteTitle}
-                      onChange={(e) => setNewNoteTitle(e.target.value)}
-                      placeholder="Note title…"
-                      autoFocus
-                      className="w-full rounded px-1.5 py-1 text-[12.5px] text-ink placeholder:text-ink-muted outline-none select-text"
-                    />
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => setShowNewNote(false)}
-                      >
-                        Cancel
-                      </Button>
-                      <Button type="submit" variant="primary" size="xs">
-                        Create
-                      </Button>
-                    </div>
-                  </form>
-                )}
-
-                {visibleNotes.length === 0 && !showNewNote && (
+                {visibleNotes.length === 0 && (
                   <p className="px-2 py-1 text-[11.5px] text-ink-muted">
                     {q ? "No matching notes." : "No research notes yet."}
                   </p>
@@ -963,7 +1084,6 @@ export function LeftBinder({
                     activeView.projectId === activeProject.id &&
                     activeView.noteId === note.id;
                   const isRenaming = renamingNoteId === note.id;
-                  const delKey = `note:${note.id}`;
 
                   if (isRenaming) {
                     return (
@@ -1031,45 +1151,51 @@ export function LeftBinder({
                           )}
                         />
                         <span className="truncate text-[13px]">
-                          {note.title || "Untitled note"}
+                          {note.title || "Untitled"}
                         </span>
                       </button>
                       <div className="flex shrink-0 items-center gap-0.5">
-                        {confirmInlineDeleteKey === delKey ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmInlineDeleteKey(null);
-                              void onDeleteResearchNote(activeProject.id, note.id);
-                            }}
-                            onBlur={() => setConfirmInlineDeleteKey(null)}
-                            className="rounded bg-danger-solid px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#b83b37]"
-                          >
-                            Delete?
-                          </button>
-                        ) : (
-                          <>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label="Research note actions"
+                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted outline-none hover:bg-active hover:text-ink data-[state=open]:flex data-[state=open]:bg-active data-[state=open]:text-ink group-hover/note:flex"
+                            >
+                              <MoreHorizontal className="h-3.5 w-3.5" />
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="w-44"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <DropdownMenuItem
+                              onSelect={() => {
                                 setRenamingNoteId(note.id);
                                 setRenameNoteValue(note.title);
                               }}
-                              title="Rename note"
-                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-ink group-hover/note:flex"
+                              className="justify-start py-1.5 text-[12px]"
                             >
-                              <Pencil className="h-2.5 w-2.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmInlineDeleteKey(delKey)}
-                              title="Delete note"
-                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-danger-solid group-hover/note:flex"
+                              <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
+                              <span>Rename</span>
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              onSelect={() =>
+                                setPendingDeleteNote({
+                                  projectId: activeProject.id,
+                                  note,
+                                })
+                              }
+                              className="justify-start py-1.5 text-[12px] text-danger data-[highlighted]:bg-danger-bg data-[highlighted]:text-danger"
                             >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </>
-                        )}
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete note</span>
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </div>
                   );
@@ -1103,8 +1229,7 @@ export function LeftBinder({
                   type="button"
                   onClick={() => {
                     setPostsOpen(true);
-                    setShowNewPost((v) => !v);
-                    setNewPostTitle("");
+                    onCreatePost("Untitled", activeProject.id);
                   }}
                   aria-label="New post"
                   className="flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink"
@@ -1115,150 +1240,160 @@ export function LeftBinder({
             </div>
 
             {postsOpen && (
-              <div className="mt-1 space-y-1">
-                {showNewPost && (
-                  <form
-                    onSubmit={handleCreatePostSubmit}
-                    className="mb-1 space-y-1.5 rounded-[8px] border border-[rgba(55,53,47,0.12)] bg-white p-2"
-                  >
-                    <input
-                      type="text"
-                      value={newPostTitle}
-                      onChange={(e) => setNewPostTitle(e.target.value)}
-                      placeholder="Untitled…"
-                      autoFocus
-                      className="w-full rounded px-1.5 py-1 text-[13px] text-ink placeholder:text-ink-muted outline-none select-text"
-                    />
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => setShowNewPost(false)}
-                      >
-                        Cancel
-                      </Button>
-                      <Button type="submit" variant="primary" size="xs">
-                        Create
-                      </Button>
-                    </div>
-                  </form>
+              <div className="mt-0.5 space-y-0.5">
+                {visiblePosts.length === 0 && (
+                  <p className="px-2 py-1 text-[11.5px] text-ink-muted">
+                    {q ? "No matching posts." : "No posts yet."}
+                  </p>
                 )}
 
-                <div className="space-y-0.5">
-                  {visiblePosts.length === 0 && !showNewPost && (
-                    <p className="px-2 py-1 text-[11.5px] text-ink-muted">
-                      {q ? "No matching posts." : "No posts yet."}
-                    </p>
-                  )}
+                {visiblePosts.map((post) => {
+                  const isActive =
+                    activeView.kind === "post" && activeView.postId === post.id;
+                  const isRenaming = renamingPostId === post.id;
 
-                  {visiblePosts.map((post) => {
-                    const isActive =
-                      activeView.kind === "post" && activeView.postId === post.id;
-                    const hasMenu = moveTargets.length > 0 || posts.length > 1;
-
+                  if (isRenaming) {
                     return (
                       <div
                         key={post.id}
-                        className={cn(
-                          "group/post flex h-7 items-center justify-between gap-1 rounded-[6px] px-2 transition-colors",
-                          isActive
-                            ? "bg-active font-medium text-ink"
-                            : "text-[#57544d] hover:bg-[rgba(55,53,47,0.055)]",
-                        )}
+                        className="flex h-7 items-center gap-2 rounded-[6px] px-2"
                       >
-                        <button
-                          type="button"
-                          onClick={() => onSelectPost(post.id)}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        >
-                          <FileText
-                            className={cn(
-                              "h-[13.5px] w-[13.5px] shrink-0",
-                              isActive ? "text-ink" : "text-ink-muted",
-                            )}
-                          />
-                          <span className="truncate text-[13px]">
-                            {post.title || "Untitled"}
-                          </span>
-                        </button>
-
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          {hasMenu && (
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={(e) => e.stopPropagation()}
-                                  aria-label="Post actions"
-                                  className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted outline-none hover:bg-active hover:text-ink data-[state=open]:flex data-[state=open]:bg-active data-[state=open]:text-ink group-hover/post:flex"
-                                >
-                                  <MoreHorizontal className="h-3.5 w-3.5" />
-                                </button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent
-                                align="end"
-                                className="w-48"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {moveTargets.length > 0 && (
-                                  <DropdownMenuSub>
-                                    <DropdownMenuSubTrigger className="py-1.5 text-[12px]">
-                                      <span className="flex items-center gap-2">
-                                        <FolderInput className="h-3.5 w-3.5 text-ink-secondary" />
-                                        <span>Move to project</span>
-                                      </span>
-                                    </DropdownMenuSubTrigger>
-                                    <DropdownMenuSubContent className="max-h-56 overflow-y-auto">
-                                      {moveTargets.map((target) => {
-                                        const targetInbox =
-                                          isDefaultProject(target);
-                                        return (
-                                          <DropdownMenuItem
-                                            key={target.id}
-                                            onSelect={() => {
-                                              void onMovePostToProject(
-                                                post.id,
-                                                target.id,
-                                              );
-                                            }}
-                                            className="justify-start py-1.5 text-[12px]"
-                                          >
-                                            {targetInbox ? (
-                                              <Inbox className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                                            ) : (
-                                              <Folder className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                                            )}
-                                            <span className="truncate">
-                                              {target.name}
-                                            </span>
-                                          </DropdownMenuItem>
-                                        );
-                                      })}
-                                    </DropdownMenuSubContent>
-                                  </DropdownMenuSub>
-                                )}
-
-                                {moveTargets.length > 0 && posts.length > 1 && (
-                                  <DropdownMenuSeparator />
-                                )}
-
-                                {posts.length > 1 && (
-                                  <DropdownMenuItem
-                                    onSelect={() => setPendingDeletePost(post)}
-                                    className="justify-start py-1.5 text-[12px] text-danger data-[highlighted]:bg-danger-bg data-[highlighted]:text-danger"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                    <span>Delete post</span>
-                                  </DropdownMenuItem>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          )}
-                        </div>
+                        <FileText className="h-[13.5px] w-[13.5px] shrink-0 text-ink-muted" />
+                        <input
+                          type="text"
+                          value={renamePostValue}
+                          onChange={(e) => setRenamePostValue(e.target.value)}
+                          onBlur={() => void commitRenamePost(post)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitRenamePost(post);
+                            } else if (e.key === "Escape") {
+                              setRenamingPostId(null);
+                            }
+                          }}
+                          autoFocus
+                          className="min-w-0 flex-1 rounded bg-white px-1.5 py-0.5 text-[13px] text-ink ring-1 ring-accent outline-none select-text"
+                        />
                       </div>
                     );
-                  })}
-                </div>
+                  }
+
+                  return (
+                    <div
+                      key={post.id}
+                      className={cn(
+                        "group/post flex h-7 items-center justify-between gap-1 rounded-[6px] px-2 transition-colors",
+                        isActive
+                          ? "bg-active font-medium text-ink"
+                          : "text-[#57544d] hover:bg-[rgba(55,53,47,0.055)]",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectPost(post.id)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingPostId(post.id);
+                          setRenamePostValue(post.title);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <FileText
+                          className={cn(
+                            "h-[13.5px] w-[13.5px] shrink-0",
+                            isActive ? "text-ink" : "text-ink-muted",
+                          )}
+                        />
+                        <span className="truncate text-[13px]">
+                          {post.title || "Untitled"}
+                        </span>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button
+                              type="button"
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label="Post actions"
+                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted outline-none hover:bg-active hover:text-ink data-[state=open]:flex data-[state=open]:bg-active data-[state=open]:text-ink group-hover/post:flex"
+                            >
+                              <MoreHorizontal className="h-3.5 w-3.5" />
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="w-48"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <DropdownMenuItem
+                              onSelect={() => {
+                                setRenamingPostId(post.id);
+                                setRenamePostValue(post.title);
+                              }}
+                              className="justify-start py-1.5 text-[12px]"
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
+                              <span>Rename</span>
+                            </DropdownMenuItem>
+
+                            {moveTargets.length > 0 && (
+                              <DropdownMenuSub>
+                                <DropdownMenuSubTrigger className="py-1.5 text-[12px]">
+                                  <span className="flex items-center gap-2">
+                                    <FolderInput className="h-3.5 w-3.5 text-ink-secondary" />
+                                    <span>Move to project</span>
+                                  </span>
+                                </DropdownMenuSubTrigger>
+                                <DropdownMenuSubContent className="max-h-56 overflow-y-auto">
+                                  {moveTargets.map((target) => {
+                                    const targetInbox =
+                                      isDefaultProject(target);
+                                    return (
+                                      <DropdownMenuItem
+                                        key={target.id}
+                                        onSelect={() => {
+                                          void onMovePostToProject(
+                                            post.id,
+                                            target.id,
+                                          );
+                                        }}
+                                        className="justify-start py-1.5 text-[12px]"
+                                      >
+                                        {targetInbox ? (
+                                          <Inbox className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                                        ) : (
+                                          <Folder className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                                        )}
+                                        <span className="truncate">
+                                          {target.name}
+                                        </span>
+                                      </DropdownMenuItem>
+                                    );
+                                  })}
+                                </DropdownMenuSubContent>
+                              </DropdownMenuSub>
+                            )}
+
+                            {posts.length > 1 && (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  onSelect={() => setPendingDeletePost(post)}
+                                  className="justify-start py-1.5 text-[12px] text-danger data-[highlighted]:bg-danger-bg data-[highlighted]:text-danger"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <span>Delete post</span>
+                                </DropdownMenuItem>
+                              </>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1309,7 +1444,6 @@ export function LeftBinder({
                 {visibleChats.map((thread) => {
                   const isActive = chatOpen && activeChatThreadId === thread.id;
                   const isRenaming = renamingChatId === thread.id;
-                  const delKey = `chat:${thread.id}`;
 
                   if (isRenaming) {
                     return (
@@ -1381,41 +1515,47 @@ export function LeftBinder({
                         </span>
                       </button>
                       <div className="flex shrink-0 items-center gap-0.5">
-                        {confirmInlineDeleteKey === delKey ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmInlineDeleteKey(null);
-                              void onDeleteChatThread(activeProject.id, thread.id);
-                            }}
-                            onBlur={() => setConfirmInlineDeleteKey(null)}
-                            className="rounded bg-danger-solid px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#b83b37]"
-                          >
-                            Delete?
-                          </button>
-                        ) : (
-                          <>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label="Chat actions"
+                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted outline-none hover:bg-active hover:text-ink data-[state=open]:flex data-[state=open]:bg-active data-[state=open]:text-ink group-hover/chat:flex"
+                            >
+                              <MoreHorizontal className="h-3.5 w-3.5" />
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="w-44"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <DropdownMenuItem
+                              onSelect={() => {
                                 setRenamingChatId(thread.id);
                                 setRenameChatValue(thread.title);
                               }}
-                              title="Rename chat"
-                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-ink group-hover/chat:flex"
+                              className="justify-start py-1.5 text-[12px]"
                             >
-                              <Pencil className="h-2.5 w-2.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmInlineDeleteKey(delKey)}
-                              title="Delete chat"
-                              className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active hover:text-danger-solid group-hover/chat:flex"
+                              <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
+                              <span>Rename</span>
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              onSelect={() =>
+                                setPendingDeleteChat({
+                                  projectId: activeProject.id,
+                                  thread,
+                                })
+                              }
+                              className="justify-start py-1.5 text-[12px] text-danger data-[highlighted]:bg-danger-bg data-[highlighted]:text-danger"
                             >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </>
-                        )}
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete chat</span>
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </div>
                   );
