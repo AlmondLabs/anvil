@@ -120,8 +120,10 @@ function extractResourceText(result: unknown): string {
     .join("\n\n");
 }
 
-function safeSegment(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24) || "mcp";
+const MAX_TOOL_CALL_NAME = 64;
+
+function safeSegment(raw: string, maxLen = 24, fallback = "mcp"): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, maxLen) || fallback;
 }
 
 export class McpClientManager {
@@ -462,12 +464,15 @@ export class McpClientManager {
       if (!status.connected) continue;
       const server = serverById.get(status.id);
       if (!server) continue;
-      const prefix = safeSegment(server.id);
+      const prefix = safeSegment(server.id, 24, "mcp");
       for (const tool of status.tools) {
-        let callName = `${prefix}__${tool.name}`.slice(0, 64);
+        const safeName = safeSegment(tool.name, MAX_TOOL_CALL_NAME, "tool");
+        const base = `${prefix}__${safeName}`;
+        let callName = base.slice(0, MAX_TOOL_CALL_NAME);
         let suffix = 2;
         while (byCallName.has(callName)) {
-          callName = `${prefix}__${tool.name}_${suffix}`.slice(0, 64);
+          const tag = `_${suffix}`;
+          callName = `${base.slice(0, MAX_TOOL_CALL_NAME - tag.length)}${tag}`;
           suffix += 1;
         }
         const readOnly = tool.readOnly === true;
