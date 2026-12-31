@@ -631,9 +631,23 @@ export async function apiCreateProjectChat(
 export async function apiGetProjectChat(
   projectId: string,
   threadId: string,
-): Promise<{ thread: ChatThreadBundle; usage: ChatUsageInfo }> {
+): Promise<{
+  thread: ChatThreadBundle;
+  usage: ChatUsageInfo | null;
+  offline?: boolean;
+}> {
   return jsonRequest(
     `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}`,
+  );
+}
+
+export async function apiMoveProjectChat(
+  projectId: string,
+  threadId: string,
+): Promise<{ thread: ChatThreadBundle; usage: ChatUsageInfo }> {
+  return jsonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(threadId)}/move`,
+    { method: "POST" },
   );
 }
 

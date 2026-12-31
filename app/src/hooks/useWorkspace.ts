@@ -25,6 +25,7 @@ import {
   apiListProjects,
   apiListProviders,
   apiListSyncConflicts,
+  apiMoveProjectChat,
   apiRenameProjectChat,
   apiResolveProjectChatToolCall,
   apiResolveSyncConflict,
@@ -166,6 +167,7 @@ export function useWorkspace() {
     readStoredActiveChatMap,
   );
   const [sendingChat, setSendingChat] = useState(false);
+  const [movingChat, setMovingChat] = useState(false);
   const [streamingReply, setStreamingReply] = useState<StreamingChatReply | null>(null);
   const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
   const [activeDocConflict, setActiveDocConflict] = useState<ActiveDocConflict | null>(null);
@@ -184,6 +186,8 @@ export function useWorkspace() {
   activePostRef.current = activePost;
   const activeNoteRef = useRef<ResearchNote | null>(null);
   activeNoteRef.current = activeNote;
+  const activeChatThreadRef = useRef<ChatThreadBundle | null>(null);
+  activeChatThreadRef.current = activeChatThread;
   const activeViewRef = useRef<WorkspaceView>(activeView);
   activeViewRef.current = activeView;
   const postUpdatedAtRef = useRef<Record<string, string>>({});
@@ -573,10 +577,10 @@ export function useWorkspace() {
   useEffect(() => {
     if (loading) return;
     return apiSubscribeWorkspaceEvents((ev) => {
-      if (ev.type !== "workspace_changed") return;
+      if (ev.type !== "workspace_changed" && ev.type !== "peers_changed") return;
       void (async () => {
         try {
-          if (ev.settings) {
+          if (ev.type === "workspace_changed" && ev.settings) {
             const env = await apiGetSettings();
             setSettings(env.settings);
             setSecretStatus(env.secretStatus);
@@ -599,6 +603,21 @@ export function useWorkspace() {
           }
           setProjectBundles(bundleMap);
 
+          if (ev.type === "peers_changed" || ev.chats) {
+            const curChat = activeChatThreadRef.current;
+            if (curChat) {
+              const refreshed = await apiGetProjectChat(
+                curChat.meta.projectId,
+                curChat.meta.id,
+              ).catch(() => null);
+              if (refreshed) {
+                setActiveChatThread(refreshed.thread);
+                setChatUsage(refreshed.usage);
+              }
+            }
+          }
+
+          if (ev.type !== "workspace_changed") return;
           const view = activeViewRef.current;
           if (ev.docs && view.kind === "post") {
             const cur = activePostRef.current;
@@ -1206,6 +1225,26 @@ export function useWorkspace() {
     chatAbortRef.current?.abort();
     chatAbortRef.current = null;
   }, []);
+
+  const handleMoveChatToThisMac = useCallback(async () => {
+    const cur = activeChatThreadRef.current;
+    if (!cur) return;
+    setMovingChat(true);
+    try {
+      const { thread, usage } = await apiMoveProjectChat(
+        cur.meta.projectId,
+        cur.meta.id,
+      );
+      setActiveChatThread(thread);
+      setChatUsage(usage);
+      upsertProjectChatMeta(thread.meta.projectId, thread.meta);
+      showToast("Moved chat to this Mac");
+    } catch (err) {
+      reportError("Could not move chat", err);
+    } finally {
+      setMovingChat(false);
+    }
+  }, [reportError, showToast, upsertProjectChatMeta]);
 
   const buildActiveDocumentContext = useCallback((): ChatActiveDocumentContext => {
     if (activeView.kind === "research" && activeNote) {
@@ -1898,6 +1937,7 @@ export function useWorkspace() {
     chatUsage,
     activeChatThread,
     sendingChat,
+    movingChat,
     streamingReply,
     showToast,
     loading,
@@ -1944,6 +1984,7 @@ export function useWorkspace() {
     handleSendChat,
     handleRetryChat,
     handleCancelChat,
+    handleMoveChatToThisMac,
     handleUpdateChatProposalStatus,
     handleApprovePostCreation,
     handleUndoResearchWrite,

@@ -282,6 +282,9 @@ interface RightChatProps {
   projectThreads: ChatThreadMeta[];
   activeThreadId?: string;
   activeThreadTitle?: string;
+  activeThreadMeta?: ChatThreadMeta;
+  movingChat?: boolean;
+  onMoveThreadToThisMac?: () => void;
   activeDocument: ChatActiveDocumentContext;
   projectResearchNotes: ResearchNoteMeta[];
   messages: ChatMessage[];
@@ -323,6 +326,9 @@ export function RightChat({
   projectThreads,
   activeThreadId,
   activeThreadTitle,
+  activeThreadMeta,
+  movingChat = false,
+  onMoveThreadToThisMac,
   activeDocument,
   projectResearchNotes,
   messages,
@@ -1167,6 +1173,17 @@ export function RightChat({
                     <span className="flex min-w-0 items-center gap-1.5">
                       <MessageSquare className="h-3 w-3 shrink-0 text-ink-muted" />
                       <span className="truncate">{t.title || "New chat"}</span>
+                      {t.isRemote && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] bg-surface-subtle px-1 py-0.5 text-[9.5px] font-medium text-ink-muted">
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full",
+                              t.reachable ? "bg-success" : "bg-ink-muted/50",
+                            )}
+                          />
+                          {t.homeMacName || "Remote"}
+                        </span>
+                      )}
                     </span>
                     {t.id === activeThreadId && (
                       <Check className="h-3 w-3 shrink-0 text-accent" />
@@ -1250,7 +1267,7 @@ export function RightChat({
             </div>
           </SimpleTooltip>
 
-          {onCompactChat && (
+          {onCompactChat && !activeThreadMeta?.isRemote && (
             <SimpleTooltip label="Compact thread context">
               <button
                 type="button"
@@ -1273,7 +1290,25 @@ export function RightChat({
           onScroll={handleScroll}
           className="h-full space-y-4 overflow-y-auto px-4 pb-4 pt-3"
         >
-          {messages.length === 0 && !sending && (
+          {messages.length === 0 && !sending && activeThreadMeta?.isRemote && (
+            <div className="pt-8 text-center">
+              <div className="mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-full bg-surface-subtle">
+                <MessageSquare className="h-4 w-4 text-ink-muted" />
+              </div>
+              <h3 className="text-[13.5px] font-semibold text-ink">
+                {activeThreadMeta.reachable
+                  ? `No messages yet on ${activeThreadMeta.homeMacName || "paired Mac"}`
+                  : `On ${activeThreadMeta.homeMacName || "paired Mac"} (offline)`}
+              </h3>
+              <p className="mx-auto mt-1 max-w-[240px] text-[12px] leading-relaxed text-ink-secondary">
+                {activeThreadMeta.reachable
+                  ? "Move this chat to this Mac to continue the conversation here."
+                  : "Connect that Mac to Tailscale to view or move this chat."}
+              </p>
+            </div>
+          )}
+
+          {messages.length === 0 && !sending && !activeThreadMeta?.isRemote && (
             <div className="pt-6">
               <div className="mb-2 flex h-9 w-9 items-center justify-center rounded-full bg-[rgba(110,86,207,0.09)]">
                 <Sparkles className="h-4 w-4 text-ai" />
@@ -1472,7 +1507,7 @@ export function RightChat({
                       {copiedMsgId === msg.id ? "Copied" : "Copy"}
                     </button>
                   )}
-                  {onRetry && (
+                  {onRetry && !activeThreadMeta?.isRemote && (
                     <button
                       type="button"
                       disabled={sending}
@@ -1538,7 +1573,46 @@ export function RightChat({
         )}
       </div>
 
-      {/* Composer with attachment tray, vision warning, auto-grow textarea, and bottom control row */}
+      {/* Composer (or read-only remote chat banner with Move to this Mac) */}
+      {activeThreadMeta?.isRemote ? (
+        <div className="shrink-0 p-3 pt-2">
+          <div className="flex items-center justify-between gap-3 rounded-[12px] border border-[rgba(55,53,47,0.12)] bg-surface-subtle/60 px-3.5 py-2.5 text-[12px]">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 font-medium text-ink">
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    activeThreadMeta.reachable ? "bg-success" : "bg-ink-muted/50",
+                  )}
+                />
+                <span className="truncate">
+                  {activeThreadMeta.reachable
+                    ? `Read-only · Lives on ${activeThreadMeta.homeMacName || "paired Mac"}`
+                    : `On ${activeThreadMeta.homeMacName || "paired Mac"} (offline)`}
+                </span>
+              </div>
+              {!activeThreadMeta.reachable && (
+                <div className="mt-0.5 text-[11px] text-ink-muted">
+                  Connect it to Tailscale to view or move this chat.
+                </div>
+              )}
+            </div>
+            {activeThreadMeta.reachable && onMoveThreadToThisMac && (
+              <Button
+                variant="primary"
+                size="xs"
+                disabled={movingChat}
+                onClick={onMoveThreadToThisMac}
+              >
+                {movingChat ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : null}
+                Move to this Mac
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : (
       <form onSubmit={handleSubmit} className="shrink-0 p-3 pt-2">
         <div className="rounded-[14px] border border-[rgba(55,53,47,0.14)] bg-white p-2 shadow-[0_1px_2px_rgba(15,15,15,0.04)] transition-colors focus-within:border-accent">
           {pendingAttachments.length > 0 && (
@@ -1679,6 +1753,7 @@ export function RightChat({
           </div>
         </div>
       </form>
+      )}
 
       {/* Lightbox for viewing attached images at full size */}
       <Dialog

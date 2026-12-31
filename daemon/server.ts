@@ -87,9 +87,11 @@ import { DEFAULT_MLX_BASE_URL, MlxManager } from "./mlx-manager.ts";
 import { createAnvilModels, registerCustomAnvilProviders } from "./pi-models.ts";
 import { AnvilProviders, deviceIdIn } from "./providers.ts";
 import { AnvilPeering, type AnvilPeeringOptions } from "./peering.ts";
+import { ChatDirectory } from "./chat-directory.ts";
+import { ChatMoveCoordinator } from "./chat-moves.ts";
 import { DocSync, type DocSyncOptions } from "./doc-sync.ts";
 import { WorkspaceEventBus } from "./events.ts";
-import { PeerSyncCoordinator } from "./peer-sync.ts";
+import { PeerSyncCoordinator, PeerSyncError } from "./peer-sync.ts";
 import { SettingsSync } from "./settings-sync.ts";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import {
@@ -732,6 +734,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
     options?.mcpManager ?? new McpClientManager({ fetchImpl: options?.mcpFetch });
 
   const eventBus = new WorkspaceEventBus();
+  const chatDirectory = new ChatDirectory(dataDir);
+  const chatMoves = new ChatMoveCoordinator(dataDir);
   const settingsSync = new SettingsSync({
     dataDir,
     deviceId: getDeviceId,
@@ -751,11 +755,39 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
     peering,
     docSync,
     settingsSync,
+    chatDirectory,
+    chatMoves,
+    harnessManager,
+    ensureModels,
     eventBus,
     mcpManager,
     getSecrets,
     disablePeriodicSync: options?.disablePeriodicSync,
   });
+
+  const guardLocalChatWrite = (
+    res: http.ServerResponse,
+    projectId: string,
+    threadId: string,
+  ): boolean => {
+    if (chatMoves.isHeld(projectId, threadId)) {
+      sendJson(res, 409, {
+        error: "This chat is currently being moved to another Mac.",
+        moving: true,
+      });
+      return false;
+    }
+    const owner = peerSync.resolveChatOwner(projectId, threadId);
+    if (owner.kind === "remote") {
+      sendJson(res, 409, {
+        error: `This chat lives on ${owner.macName}. Move it to this Mac to continue.`,
+        remote: true,
+        homeMacName: owner.macName,
+      });
+      return false;
+    }
+    return true;
+  };
 
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? "GET";
@@ -830,7 +862,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             sendJson(res, 404, { error: "Project not found" });
             return;
           }
-          sendJson(res, 200, { project });
+          sendJson(res, 200, {
+            project: {
+              ...project,
+              chatThreads: peerSync.listMergedProjectThreads(projectId),
+            },
+          });
           return;
         }
         if (method === "PUT") {
@@ -992,7 +1029,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             sendJson(res, 404, { error: "Project not found" });
             return;
           }
-          sendJson(res, 200, { threads: listProjectChatThreads(dataDir, projectId) });
+          sendJson(res, 200, {
+            threads: peerSync.listMergedProjectThreads(projectId),
+          });
           return;
         }
         if (method === "POST") {
@@ -1004,9 +1043,52 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             return;
           }
           const thread = createProjectChatThread(dataDir, projectId, body);
-          sendJson(res, 201, { thread });
+          peerSync.notifyLocalChatsChanged();
+          sendJson(res, 201, {
+            thread: {
+              ...thread,
+              meta: {
+                ...thread.meta,
+                homeMacId: getDeviceId().toLowerCase(),
+                homeMacName: peering.selfName(),
+                reachable: true,
+                isRemote: false,
+              },
+            },
+          });
           return;
         }
+      }
+
+      const projChatMoveMatch = pathname.match(
+        /^\/api\/projects\/([^/]+)\/chats\/([^/]+)\/move$/,
+      );
+      if (projChatMoveMatch && method === "POST") {
+        const projectId = decodeURIComponent(projChatMoveMatch[1]);
+        const threadId = decodeURIComponent(projChatMoveMatch[2]);
+        try {
+          const thread = await peerSync.moveChatToHere(projectId, threadId);
+          const rt = await ensureModels();
+          const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+          const usage = await getPostChatUsage(
+            harnessManager,
+            `${projectId}:${threadId}`,
+            projectChatSqlitePath(dataDir, projectId, threadId),
+            resolved,
+            rt.models,
+            thread.messages,
+          );
+          sendJson(res, 200, { thread, usage });
+        } catch (err) {
+          if (err instanceof PeerSyncError) {
+            sendJson(res, err.status, { error: err.message });
+          } else {
+            sendJson(res, 500, {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        return;
       }
 
       const projChatMatch = pathname.match(
@@ -1017,6 +1099,52 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const threadId = decodeURIComponent(projChatMatch[2]);
         const threadKey = `${projectId}:${threadId}`;
         if (method === "GET") {
+          const owner = peerSync.resolveChatOwner(projectId, threadId);
+          if (owner.kind === "remote") {
+            if (!owner.reachable) {
+              const fallbackMeta = owner.meta ?? {
+                id: threadId,
+                projectId,
+                title: "Remote chat",
+                createdAt: new Date(0).toISOString(),
+                updatedAt: new Date(0).toISOString(),
+                messageCount: 0,
+                homeMacId: owner.macId,
+                homeMacName: owner.macName,
+                reachable: false,
+                isRemote: true,
+              };
+              sendJson(res, 200, {
+                thread: { meta: fallbackMeta, messages: [] },
+                usage: null,
+                offline: true,
+              });
+              return;
+            }
+            const remote = await peerSync.fetchRemoteChat(
+              owner.macId,
+              projectId,
+              threadId,
+            );
+            if (!remote) {
+              sendJson(res, 404, { error: "Chat thread not found" });
+              return;
+            }
+            sendJson(res, 200, {
+              thread: {
+                meta: {
+                  ...remote.meta,
+                  homeMacId: owner.macId,
+                  homeMacName: owner.macName,
+                  reachable: true,
+                  isRemote: true,
+                },
+                messages: remote.messages,
+              },
+              usage: null,
+            });
+            return;
+          }
           const rt = await ensureModels();
           const thread = await harnessManager.getProjectThread(
             dataDir,
@@ -1036,18 +1164,34 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             rt.models,
             thread.messages,
           );
-          sendJson(res, 200, { thread, usage });
+          sendJson(res, 200, {
+            thread: {
+              ...thread,
+              meta: {
+                ...thread.meta,
+                homeMacId: getDeviceId().toLowerCase(),
+                homeMacName: peering.selfName(),
+                reachable: true,
+                isRemote: false,
+              },
+            },
+            usage,
+          });
           return;
         }
         if (method === "PATCH") {
+          if (!guardLocalChatWrite(res, projectId, threadId)) return;
           const body = await readJsonBody<{ title?: string }>(req);
           const meta = updateProjectChatThread(dataDir, projectId, threadId, body);
+          peerSync.notifyLocalChatsChanged();
           sendJson(res, 200, { meta });
           return;
         }
         if (method === "DELETE") {
+          if (!guardLocalChatWrite(res, projectId, threadId)) return;
           await harnessManager.closePost(threadKey);
           const ok = deleteProjectChatThread(dataDir, projectId, threadId);
+          if (ok) peerSync.notifyLocalChatsChanged();
           sendJson(res, ok ? 200 : 404, { ok });
           return;
         }
@@ -1061,15 +1205,33 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const threadId = decodeURIComponent(projChatAttachMatch[2]);
         const filename = decodeURIComponent(projChatAttachMatch[3]);
         const filePath = readChatAttachmentPath(dataDir, projectId, threadId, filename);
-        if (!filePath) {
-          sendJson(res, 404, { error: "Attachment not found" });
+        if (filePath) {
+          const ext = path.extname(filePath).toLowerCase();
+          res.writeHead(200, {
+            "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
+          });
+          fs.createReadStream(filePath).pipe(res);
           return;
         }
-        const ext = path.extname(filePath).toLowerCase();
-        res.writeHead(200, {
-          "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
-        });
-        fs.createReadStream(filePath).pipe(res);
+        const owner = peerSync.resolveChatOwner(projectId, threadId);
+        if (owner.kind === "remote" && owner.reachable) {
+          const remoteAtt = await peerSync.fetchRemoteAttachment(
+            owner.macId,
+            projectId,
+            threadId,
+            filename,
+          );
+          if (remoteAtt) {
+            const ext = path.extname(filename).toLowerCase();
+            res.writeHead(200, {
+              "content-type": MIME_TYPES[ext] ?? remoteAtt.contentType,
+              "content-length": String(remoteAtt.data.byteLength),
+            });
+            res.end(remoteAtt.data);
+            return;
+          }
+        }
+        sendJson(res, 404, { error: "Attachment not found" });
         return;
       }
 
@@ -1079,6 +1241,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (projChatStreamMatch && method === "POST") {
         const projectId = decodeURIComponent(projChatStreamMatch[1]);
         const threadId = decodeURIComponent(projChatStreamMatch[2]);
+        if (!guardLocalChatWrite(res, projectId, threadId)) return;
         const rt = await ensureModels();
         const thread = await harnessManager.getProjectThread(
           dataDir,
@@ -1245,6 +1408,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         );
         const updatedProject =
           appliedResearchWrites.length > 0 ? getProject(dataDir, projectId) : undefined;
+        peerSync.notifyLocalChatsChanged();
         writeSse({
           type: "done",
           userMessage,
@@ -1263,6 +1427,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (projChatRetryMatch && method === "POST") {
         const projectId = decodeURIComponent(projChatRetryMatch[1]);
         const threadId = decodeURIComponent(projChatRetryMatch[2]);
+        if (!guardLocalChatWrite(res, projectId, threadId)) return;
         const body = await readJsonBody<{
           messageId: string;
           activeDocument?: ChatActiveDocumentContext;
@@ -1424,6 +1589,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (projChatCompactMatch && method === "POST") {
         const projectId = decodeURIComponent(projChatCompactMatch[1]);
         const threadId = decodeURIComponent(projChatCompactMatch[2]);
+        if (!guardLocalChatWrite(res, projectId, threadId)) return;
         const rt = await ensureModels();
         const thread = await harnessManager.getProjectThread(
           dataDir,
@@ -1511,6 +1677,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const projectId = decodeURIComponent(projChatProposalMatch[1]);
         const threadId = decodeURIComponent(projChatProposalMatch[2]);
         const proposalId = decodeURIComponent(projChatProposalMatch[3]);
+        if (!guardLocalChatWrite(res, projectId, threadId)) return;
         const body = await readJsonBody<{
           status:
             | "pending"
@@ -1547,6 +1714,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const projectId = decodeURIComponent(projChatApprovePostMatch[1]);
         const threadId = decodeURIComponent(projChatApprovePostMatch[2]);
         const proposalId = decodeURIComponent(projChatApprovePostMatch[3]);
+        if (!guardLocalChatWrite(res, projectId, threadId)) return;
         await ensureModels();
         const proposal = await harnessManager.findProjectPostCreation(
           dataDir,
@@ -1586,6 +1754,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const projectId = decodeURIComponent(projChatUndoWriteMatch[1]);
         const threadId = decodeURIComponent(projChatUndoWriteMatch[2]);
         const writeId = decodeURIComponent(projChatUndoWriteMatch[3]);
+        if (!guardLocalChatWrite(res, projectId, threadId)) return;
         await ensureModels();
         const result = await harnessManager.undoProjectResearchWrite(
           dataDir,
@@ -1613,6 +1782,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const projectId = decodeURIComponent(projChatToolResolveMatch[1]);
         const threadId = decodeURIComponent(projChatToolResolveMatch[2]);
         const callId = decodeURIComponent(projChatToolResolveMatch[3]);
+        if (!guardLocalChatWrite(res, projectId, threadId)) return;
         await ensureModels();
         const thread = await harnessManager.getProjectThread(
           dataDir,

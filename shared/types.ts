@@ -280,6 +280,10 @@ export interface ChatThreadMeta {
   originPostId?: string;
   hidden?: boolean;
   movedTo?: string;
+  homeMacId?: string;
+  homeMacName?: string;
+  reachable?: boolean;
+  isRemote?: boolean;
 }
 
 export interface ExportedChatEntry {
@@ -714,6 +718,7 @@ export type WorkspaceEvent =
       docs?: boolean;
       assets?: boolean;
       settings?: boolean;
+      chats?: boolean;
       conflicts?: number;
     }
   | {

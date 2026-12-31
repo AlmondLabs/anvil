@@ -50,6 +50,7 @@ export interface AnvilPeeringOptions {
   onPeerFrame?: PeerFrameHandler;
   onPeerPush?: (macId: string, frame: Record<string, unknown>) => void;
   onReachabilityChange?: (macId: string, reachable: boolean) => void;
+  onPeerUnpaired?: (macId: string) => void;
 }
 
 export class AnvilPeering {
@@ -71,6 +72,7 @@ export class AnvilPeering {
   private cachedPeerKeys: PeerKeys | null = null;
   private onPeerPushCb?: (macId: string, frame: Record<string, unknown>) => void;
   private onReachabilityChangeCb?: (macId: string, reachable: boolean) => void;
+  private onPeerUnpairedCb?: (macId: string) => void;
 
   constructor(options: AnvilPeeringOptions) {
     this.deviceId = options.deviceId;
@@ -87,6 +89,7 @@ export class AnvilPeering {
     this.awakeGuard = options.awakeGuard ?? new AwakeGuard();
     this.onPeerPushCb = options.onPeerPush;
     this.onReachabilityChangeCb = options.onReachabilityChange;
+    this.onPeerUnpairedCb = options.onPeerUnpaired;
 
     this.peerServer = new PeerServer({
       peerStore: this.peerStore,
@@ -101,6 +104,7 @@ export class AnvilPeering {
       onUnpaired: (macId) => {
         this.links.disconnectPeer(macId);
         this.stopServerIfIdle();
+        this.onPeerUnpairedCb?.(macId);
       },
       onPeerFrame: options.onPeerFrame,
       onPeerHttp: options.onPeerHttp,
@@ -126,6 +130,7 @@ export class AnvilPeering {
     onPeerFrame?: PeerFrameHandler;
     onPeerPush?: (macId: string, frame: Record<string, unknown>) => void;
     onReachabilityChange?: (macId: string, reachable: boolean) => void;
+    onPeerUnpaired?: (macId: string) => void;
   }): void {
     if ("onPeerHttp" in handlers) {
       this.peerServer.setHttpHandler(handlers.onPeerHttp);
@@ -139,6 +144,13 @@ export class AnvilPeering {
     if ("onReachabilityChange" in handlers) {
       this.onReachabilityChangeCb = handlers.onReachabilityChange;
     }
+    if ("onPeerUnpaired" in handlers) {
+      this.onPeerUnpairedCb = handlers.onPeerUnpaired;
+    }
+  }
+
+  selfName(): string {
+    return this.macNameFn();
   }
 
   async getOutboundAuth(
@@ -369,6 +381,7 @@ export class AnvilPeering {
     const removed = this.peerStore.forget(peer.macId, true);
     await peerKeys.delete(peer.macId);
     this.stopServerIfIdle();
+    if (removed) this.onPeerUnpairedCb?.(peer.macId);
     return removed;
   }
 
