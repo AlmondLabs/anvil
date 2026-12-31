@@ -12,7 +12,6 @@ import type {
   CmdKRequest,
   CmdKResponse,
   ConnectProviderInfo,
-  ContextPackStaleStatus,
   McpServerStatus,
   MlxServerStatus,
   NextEditRequest,
@@ -20,7 +19,6 @@ import type {
   PairingCodeInfo,
   PeerSummary,
   PeersStatusResponse,
-  PinnedSource,
   PostBundle,
   PostMeta,
   ProjectBundle,
@@ -217,32 +215,6 @@ export async function apiDeleteProject(projectId: string): Promise<void> {
   });
 }
 
-export async function apiSaveProjectContextPack(
-  projectId: string,
-  contextPack: string,
-  options?: { keepalive?: boolean },
-): Promise<ProjectBundle> {
-  const data = await jsonRequest<{ project: ProjectBundle }>(
-    `/api/projects/${encodeURIComponent(projectId)}/context-pack`,
-    {
-      method: "PUT",
-      body: JSON.stringify({ contextPack }),
-      ...(options?.keepalive ? { keepalive: true } : {}),
-    },
-  );
-  return data.project;
-}
-
-export async function apiDistillProjectContextPack(
-  projectId: string,
-): Promise<ProjectBundle> {
-  const data = await jsonRequest<{ project: ProjectBundle }>(
-    `/api/projects/${encodeURIComponent(projectId)}/context-pack/distill`,
-    { method: "POST" },
-  );
-  return data.project;
-}
-
 export async function apiListResearchNotes(
   projectId: string,
 ): Promise<ResearchNoteMeta[]> {
@@ -336,119 +308,6 @@ export async function apiApplyResearchUpdate(
       body: JSON.stringify(input),
     },
   );
-}
-
-export async function apiProjectContextPackStatus(
-  projectId: string,
-): Promise<ContextPackStaleStatus> {
-  return jsonRequest<ContextPackStaleStatus>(
-    `/api/projects/${encodeURIComponent(projectId)}/context-pack/status`,
-  );
-}
-
-export async function apiPinProjectMcpSource(
-  projectId: string,
-  input: {
-    kind: "mcp-resource" | "mcp-tool";
-    title: string;
-    serverId: string;
-    resourceUri?: string;
-    toolName?: string;
-    toolArgs?: Record<string, unknown>;
-    rawText?: string;
-  },
-): Promise<{ project: ProjectBundle; pinned: PinnedSource }> {
-  return jsonRequest(
-    `/api/projects/${encodeURIComponent(projectId)}/context-pack/pin`,
-    {
-      method: "POST",
-      body: JSON.stringify(input),
-    },
-  );
-}
-
-export async function apiUnpinProjectMcpSource(
-  projectId: string,
-  sourceId: string,
-): Promise<{ project: ProjectBundle }> {
-  return jsonRequest(
-    `/api/projects/${encodeURIComponent(projectId)}/context-pack/unpin`,
-    {
-      method: "POST",
-      body: JSON.stringify({ sourceId }),
-    },
-  );
-}
-
-export async function apiRefreshProjectContextPack(
-  projectId: string,
-): Promise<{ project: ProjectBundle; refreshedIds: string[] }> {
-  return jsonRequest(
-    `/api/projects/${encodeURIComponent(projectId)}/context-pack/refresh`,
-    { method: "POST" },
-  );
-}
-
-export async function apiSaveContextPack(
-  postId: string,
-  contextPack: string,
-  options?: { keepalive?: boolean },
-): Promise<PostBundle> {
-  const data = await jsonRequest<{ post: PostBundle }>(
-    `/api/posts/${encodeURIComponent(postId)}/context-pack`,
-    {
-      method: "PUT",
-      body: JSON.stringify({ contextPack }),
-      ...(options?.keepalive ? { keepalive: true } : {}),
-    },
-  );
-  return data.post;
-}
-
-export async function apiContextPackStatus(
-  postId: string,
-): Promise<ContextPackStaleStatus> {
-  return jsonRequest<ContextPackStaleStatus>(
-    `/api/posts/${encodeURIComponent(postId)}/context-pack/status`,
-  );
-}
-
-export async function apiPinMcpSource(
-  postId: string,
-  input: {
-    kind: "mcp-resource" | "mcp-tool";
-    title: string;
-    serverId: string;
-    resourceUri?: string;
-    toolName?: string;
-    toolArgs?: Record<string, unknown>;
-    rawText?: string;
-  },
-): Promise<{ post: PostBundle; pinned: PinnedSource }> {
-  return jsonRequest(`/api/posts/${encodeURIComponent(postId)}/context-pack/pin`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export async function apiUnpinMcpSource(
-  postId: string,
-  sourceId: string,
-): Promise<{ post: PostBundle }> {
-  return jsonRequest(`/api/posts/${encodeURIComponent(postId)}/context-pack/unpin`, {
-    method: "POST",
-    body: JSON.stringify({ sourceId }),
-  });
-}
-
-export async function apiRefreshContextPack(
-  postId: string,
-  sourceIds?: string[],
-): Promise<{ post: PostBundle; refreshedIds: string[]; errors?: string[] }> {
-  return jsonRequest(`/api/posts/${encodeURIComponent(postId)}/context-pack/refresh`, {
-    method: "POST",
-    body: JSON.stringify({ sourceIds }),
-  });
 }
 
 export async function apiMcpStatus(): Promise<{ servers: McpServerStatus[] }> {
@@ -1067,8 +926,7 @@ export async function apiStopMlxServer(): Promise<{ status: MlxServerStatus }> {
 export async function apiWarmMlxPrefix(
   body: {
     postId: string;
-    contextPack?: string;
-    projectContextPack?: string;
+    projectResearchDigest?: string;
     prefix?: string;
     suffix?: string;
   },

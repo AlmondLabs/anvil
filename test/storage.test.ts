@@ -15,7 +15,6 @@ import {
   getTrajectoryStats,
   listPosts,
   restoreSnapshot,
-  saveContextPack,
   savePostDraft,
   saveSettings,
   updateChatProposalStatus,
@@ -51,7 +50,6 @@ describe("storage", () => {
     expect(list).toHaveLength(2);
 
     savePostDraft(tempDir, created.meta.id, { markdown: "Updated body." });
-    saveContextPack(tempDir, created.meta.id, "- Fact 1\n- Quote 2");
     appendChatMessage(tempDir, created.meta.id, {
       role: "assistant",
       content: "Check section 1",
@@ -69,7 +67,6 @@ describe("storage", () => {
 
     const loaded = getPost(tempDir, created.meta.id);
     expect(loaded?.markdown).toBe("Updated body.");
-    expect(loaded?.contextPack).toBe("- Fact 1\n- Quote 2");
     expect(loaded?.chatMessages).toHaveLength(1);
     expect(loaded?.chatMessages[0].toolTraces?.[0].tool).toBe("memory_search");
     expect(loaded?.chatMessages[0].proposedEdits?.[0].replacementText).toBe("Sharper body.");
@@ -174,7 +171,7 @@ describe("storage", () => {
       kind: "tab",
       timestamp: "2026-12-27T00:00:00.000Z",
       docSnapshot: "# Draft\n\nBody",
-      contextPack: "- Note",
+      researchDigest: "- Note",
       recentEdits: [],
       editableRegionBefore: "Writing is ",
       cursorOffset: 11,
@@ -191,7 +188,7 @@ describe("storage", () => {
       kind: "tab",
       timestamp: "2026-12-27T00:00:05.000Z",
       docSnapshot: "# Draft\n\nBody",
-      contextPack: "- Note",
+      researchDigest: "- Note",
       recentEdits: [],
       editableRegionBefore: "Writing is ",
       cursorOffset: 11,
@@ -407,7 +404,6 @@ describe("daemon HTTP API", () => {
           prefix: "Draft 1 ",
           suffix: "",
           cursorOffset: 8,
-          contextPack: "",
           recentChatTurns: [],
           recentEdits: [],
           cadence: "standard",
@@ -427,7 +423,6 @@ describe("daemon HTTP API", () => {
           prefix: "Draft 1 ",
           suffix: "",
           cursorOffset: 8,
-          contextPack: "",
           recentChatTurns: [],
           recentEdits: [],
           cadence: "standard",
@@ -460,7 +455,6 @@ describe("daemon HTTP API", () => {
           blocks: [{ blockIndex: 0, type: "paragraph", text: "Only one." }],
           activeBlockIndex: 0,
           recentEdits: [],
-          contextPack: "",
         }),
       });
       const nextEditJson = (await nextEditRes.json()) as { suggestion: null };
@@ -474,7 +468,6 @@ describe("daemon HTTP API", () => {
           instruction: "Tighten",
           selectedText: "Draft 1",
           docMarkdown: "Draft 1",
-          contextPack: "",
           recentChatTurns: [],
         }),
       });
@@ -490,7 +483,7 @@ describe("daemon HTTP API", () => {
           kind: "tab",
           timestamp: new Date().toISOString(),
           docSnapshot: "Draft 1",
-          contextPack: "",
+          researchDigest: "",
           recentEdits: [],
           editableRegionBefore: "Draft 1",
           cursorOffset: 7,

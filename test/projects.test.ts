@@ -19,14 +19,13 @@ import {
   readProjectAssetPath,
   savePostDraft,
   saveProjectAsset,
-  saveProjectContextPack,
+  saveProjectResearchDigest,
   saveResearchNote,
 } from "../daemon/storage.ts";
 import {
-  extractManualContextPackText,
-  upsertPinnedSection,
-  upsertProjectResearchDigest,
-} from "../daemon/context-pack.ts";
+  extractLegacyManualContextText,
+  formatProjectResearchDigest,
+} from "../daemon/research-digest.ts";
 import { parseChatProposals } from "../daemon/chat-engine.ts";
 import { buildTabPrompt } from "../daemon/tab-engine.ts";
 import { createMemorySecrets } from "../daemon/secrets.ts";
@@ -49,7 +48,7 @@ describe("projects & research storage", () => {
     const proj = createProject(tempDir, {
       name: "AI Writing Series",
       description: "Essays and social posts",
-      contextPack: "- Key stat: July 2026 Pangram launch.",
+      researchDigest: "- Key stat: July 2026 Pangram launch.",
     });
     expect(proj.meta.slug).toBe("ai-writing-series");
     expect(listProjects(tempDir)).toHaveLength(1);
@@ -77,7 +76,7 @@ describe("projects & research storage", () => {
     expect(getProject(tempDir, INBOX_PROJECT_ID)).not.toBeNull();
   });
 
-  it("migrates ungrouped posts to Inbox and imports legacy manual Context Pack idempotently", () => {
+  it("migrates ungrouped posts to Inbox and imports legacy context-pack.md idempotently", () => {
     // Simulate legacy ungrouped post on disk without projectId
     const postDir = path.join(tempDir, "posts", "legacy-essay");
     fs.mkdirSync(postDir, { recursive: true });
@@ -88,21 +87,24 @@ describe("projects & research storage", () => {
       "utf8",
     );
 
-    // Simulate legacy project with hand-written manual notes + managed pinned block
+    // Simulate legacy project with hand-written manual notes + managed pinned block in context-pack.md
     const proj = createProject(tempDir, { name: "Legacy Project" });
-    let legacyPack = "### Thesis\n- Writers stay in the driver's seat.\n";
-    legacyPack = upsertPinnedSection(
-      legacyPack,
-      "src-1",
-      "Survey",
-      "mcp",
+    const legacyPackPath = path.join(tempDir, "projects", proj.meta.id, "context-pack.md");
+    const legacyPack = [
+      "### Thesis",
+      "- Writers stay in the driver's seat.",
+      "",
+      '<!-- anvil:source id="src-1" start -->',
+      "### Survey (mcp)",
       "- 71% prefer quiet inline cues.",
-    );
-    saveProjectContextPack(tempDir, proj.meta.id, legacyPack);
-    expect(extractManualContextPackText(legacyPack)).toContain(
+      '<!-- anvil:source id="src-1" end -->',
+      "",
+    ].join("\n");
+    fs.writeFileSync(legacyPackPath, legacyPack, "utf8");
+    expect(extractLegacyManualContextText(legacyPack)).toContain(
       "Writers stay in the driver's seat.",
     );
-    expect(extractManualContextPackText(legacyPack)).not.toContain("71%");
+    expect(extractLegacyManualContextText(legacyPack)).not.toContain("71%");
 
     migrateProjectWorkspace(tempDir);
 
@@ -117,9 +119,11 @@ describe("projects & research storage", () => {
     const imported = getResearchNote(tempDir, proj.meta.id, notes[0].id);
     expect(imported?.markdown).toContain("Writers stay in the driver's seat.");
 
+    // Legacy context-pack.md removed and research-digest.md generated
+    expect(fs.existsSync(legacyPackPath)).toBe(false);
     const updatedProj = getProject(tempDir, proj.meta.id);
-    expect(updatedProj?.contextPack).toContain("<!-- anvil:project-research start -->");
-    expect(extractManualContextPackText(updatedProj?.contextPack ?? "")).toBe("");
+    expect(updatedProj?.researchDigest).toContain("### Project Research Digest");
+    expect(updatedProj?.researchDigest).toContain("Writers stay in the driver's seat.");
 
     // Running migration a second time does not duplicate Imported Context
     migrateProjectWorkspace(tempDir);
@@ -176,26 +180,13 @@ describe("projects & research storage", () => {
       content: "- Updated synthesis.",
     });
     expect(replaced.note?.markdown).toBe("- Updated synthesis.");
-
-    // update_context_pack
-    const updatedCtx = applyResearchUpdate(tempDir, proj.meta.id, {
-      action: "update_context_pack",
-      title: "Core findings",
-      content: "- Keep essays concrete.",
-    });
-    expect(updatedCtx.project.contextPack).toContain("Keep essays concrete.");
   });
 
-  it("upserts project research digest without overwriting manual notes", () => {
-    const base = "Manual thesis note.\n";
-    const first = upsertProjectResearchDigest(base, "- Claim A");
-    expect(first).toContain("Manual thesis note.");
-    expect(first).toContain("Claim A");
-
-    const second = upsertProjectResearchDigest(first, "- Claim B");
-    expect(second).toContain("Manual thesis note.");
-    expect(second).toContain("Claim B");
-    expect(second).not.toContain("Claim A");
+  it("formats project research digest cleanly", () => {
+    expect(formatProjectResearchDigest("  ")).toBe("");
+    const formatted = formatProjectResearchDigest("- Claim A");
+    expect(formatted).toContain("### Project Research Digest");
+    expect(formatted).toContain("- Claim A");
   });
 
   it("parses both anvil-edit and anvil-research proposals from chat responses", () => {
@@ -217,7 +208,7 @@ describe("projects & research storage", () => {
     expect(parsed.content).toBe("Good catch on that stat.");
   });
 
-  it("shares byte-identical Tier 1 Project Context Pack prefix across sibling drafts", () => {
+  it("shares byte-identical Tier 1 Project Research prefix across sibling drafts", () => {
     const sharedPack = "- Shared fact: Tab stays under 300ms warm.";
     const longDraftPrompt = buildTabPrompt(
       {
@@ -227,8 +218,7 @@ describe("projects & research storage", () => {
         suffix: "",
         cursorOffset: 11,
         projectName: "Speed Series",
-        projectContextPack: sharedPack,
-        contextPack: "",
+        projectResearchDigest: sharedPack,
         recentChatTurns: [],
         recentEdits: [],
         cadence: "standard",
@@ -243,8 +233,7 @@ describe("projects & research storage", () => {
         suffix: "",
         cursorOffset: 14,
         projectName: "Speed Series",
-        projectContextPack: sharedPack,
-        contextPack: "",
+        projectResearchDigest: sharedPack,
         recentChatTurns: [],
         recentEdits: [],
         cadence: "standard",
@@ -314,8 +303,8 @@ describe("projects & research storage", () => {
 
       await new Promise((r) => setTimeout(r, 120));
       const afterCreate = getProject(tempDir, pid);
-      expect(afterCreate?.contextPack).toContain("Project Research Digest");
-      expect(afterCreate?.contextPack).toContain("22%");
+      expect(afterCreate?.researchDigest).toContain("Project Research Digest");
+      expect(afterCreate?.researchDigest).toContain("22%");
 
       // Updating research note updates digest automatically
       const updateNoteRes = await fetch(
@@ -331,7 +320,7 @@ describe("projects & research storage", () => {
       expect(updateNoteRes.status).toBe(200);
       await new Promise((r) => setTimeout(r, 120));
       const afterUpdate = getProject(tempDir, pid);
-      expect(afterUpdate?.contextPack).toContain("37%");
+      expect(afterUpdate?.researchDigest).toContain("37%");
 
       // Deleting last research note clears digest automatically
       const delNoteRes = await fetch(
@@ -340,7 +329,7 @@ describe("projects & research storage", () => {
       );
       expect(delNoteRes.status).toBe(200);
       await new Promise((r) => setTimeout(r, 120));
-      expect(getProject(tempDir, pid)?.contextPack).toBe("");
+      expect(getProject(tempDir, pid)?.researchDigest).toBe("");
 
       // Apply endpoint still works and triggers digest
       const applyRes = await fetch(`${base}/api/projects/${pid}/research/apply`, {
@@ -354,7 +343,7 @@ describe("projects & research storage", () => {
       });
       expect(applyRes.status).toBe(200);
       await new Promise((r) => setTimeout(r, 120));
-      expect(getProject(tempDir, pid)?.contextPack).toContain("64%");
+      expect(getProject(tempDir, pid)?.researchDigest).toContain("64%");
 
       // Assign a draft and verify project listing keeps Inbox first
       const draft = createPost(tempDir, {

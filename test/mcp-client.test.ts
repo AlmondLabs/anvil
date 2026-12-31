@@ -1,11 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import {
-  checkPinnedStaleness,
-  deterministicDistill,
-  hashContent,
-  removePinnedSection,
-  upsertPinnedSection,
-} from "../daemon/context-pack.ts";
+import { deterministicDistill } from "../daemon/research-digest.ts";
 import { McpClientManager, type FetchFn } from "../daemon/mcp-client.ts";
 import type { McpServerConfig } from "../shared/types.ts";
 
@@ -125,14 +119,13 @@ const serverB: McpServerConfig = {
   url: "http://127.0.0.1:41002/mcp",
 };
 
-describe("generic MCP client & context pack", () => {
-  it("lists tools and resources, namespaces tools across servers, and detects hash staleness", async () => {
-    let resourceText = "Initial note v1.";
+describe("generic MCP client & research distillation", () => {
+  it("lists tools and resources and namespaces tools across servers", async () => {
     const fetchImpl = makeStubMcpFetch({
       [serverA.url!]: {
         tools: [{ name: "search", description: "Search notes", inputSchema: { type: "object" } }],
         resources: [{ uri: "note://intro", name: "Intro Note" }],
-        readResource: () => ({ contents: [{ uri: "note://intro", text: resourceText }] }),
+        readResource: () => ({ contents: [{ uri: "note://intro", text: "Initial note v1." }] }),
         callTool: () => ({ content: [{ type: "text", text: "Hit 1: 42% gain" }] }),
       },
       [serverB.url!]: {
@@ -157,44 +150,6 @@ describe("generic MCP client & context pack", () => {
       "notes__search",
       "research__search",
     ]);
-
-    // Hash-based staleness: fresh initially, stale after content changes
-    const initialHash = hashContent(resourceText);
-    const fresh = await checkPinnedStaleness(
-      [
-        {
-          id: "res:notes:1",
-          kind: "mcp-resource",
-          title: "Intro Note",
-          serverId: "notes",
-          serverName: "Notes",
-          resourceUri: "note://intro",
-          sourceHash: initialHash,
-        },
-      ],
-      [serverA],
-      manager,
-    );
-    expect(fresh.reachable).toBe(true);
-    expect(fresh.staleIds).toEqual([]);
-
-    resourceText = "Updated note v2 with new stats.";
-    const stale = await checkPinnedStaleness(
-      [
-        {
-          id: "res:notes:1",
-          kind: "mcp-resource",
-          title: "Intro Note",
-          serverId: "notes",
-          serverName: "Notes",
-          resourceUri: "note://intro",
-          sourceHash: initialHash,
-        },
-      ],
-      [serverA],
-      manager,
-    );
-    expect(stale.staleIds).toEqual(["res:notes:1"]);
   });
 
   it("reports offline, 401, and 404 statuses cleanly", async () => {
@@ -236,7 +191,7 @@ describe("generic MCP client & context pack", () => {
     expect(missing.error).toMatch(/404|not found/i);
   });
 
-  it("distills deterministically and upserts/removes pinned sections without clobbering manual notes", () => {
+  it("distills research notes deterministically", () => {
     const raw = [
       "# Findings",
       "Writers keep full attention when Tab fills short clauses.",
@@ -247,31 +202,6 @@ describe("generic MCP client & context pack", () => {
     expect(distilled).toContain("Key claims");
     expect(distilled).toContain("Verbatim quotes & stats");
     expect(distilled).toContain("18%");
-
-    const manual = "My handwritten thesis note.";
-    const afterAdd = upsertPinnedSection(
-      manual,
-      "res:notes:abc",
-      "Findings",
-      "Notes resource",
-      distilled,
-    );
-    expect(afterAdd).toContain("My handwritten thesis note.");
-    expect(afterAdd).toContain('anvil:source id="res:notes:abc" start');
-
-    const afterUpdate = upsertPinnedSection(
-      afterAdd,
-      "res:notes:abc",
-      "Findings",
-      "Notes resource",
-      "#### Key claims\n- Updated claim.",
-    );
-    expect(afterUpdate).toContain("My handwritten thesis note.");
-    expect(afterUpdate).toContain("Updated claim.");
-    expect(afterUpdate.match(/anvil:source id="res:notes:abc" start/g)).toHaveLength(1);
-
-    const afterRemove = removePinnedSection(afterUpdate, "res:notes:abc");
-    expect(afterRemove.trim()).toBe("My handwritten thesis note.");
   });
 
   it("pools MCP sessions, reconnects on config changes, propagates readOnly, and closes cleanly", async () => {

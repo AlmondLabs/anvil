@@ -645,8 +645,7 @@ export function McpServersSection({
               Remove MCP server “{pendingRemove?.name ?? ""}”?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This server will be removed when you save changes. Existing pinned
-              snippets stay in your Context Packs.
+              This server will be removed when you save changes.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

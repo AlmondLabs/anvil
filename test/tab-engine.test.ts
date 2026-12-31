@@ -38,7 +38,7 @@ function makeRequest(overrides?: Partial<TabCompletionRequest>): TabCompletionRe
     prefix: "High-craft writing stays ",
     suffix: "",
     cursorOffset: 25,
-    contextPack: "- Substack added Pangram AI scan in July 2026.",
+    projectResearchDigest: "- Substack added Pangram AI scan in July 2026.",
     recentChatTurns: [
       {
         id: "c1",
@@ -349,7 +349,6 @@ describe("tab-engine", () => {
         blocks: [{ blockIndex: 0, type: "paragraph", text: "Only one block." }],
         activeBlockIndex: 0,
         recentEdits: [{ timestamp: "2026-12-27T00:00:00Z", before: "a", after: "b" }],
-        contextPack: "",
       },
       DEFAULT_SETTINGS,
     );
@@ -362,7 +361,6 @@ describe("tab-engine", () => {
         instruction: "Tighten",
         selectedText: "Some draft sentence.",
         docMarkdown: "Some draft sentence.",
-        contextPack: "",
         recentChatTurns: [],
       },
       DEFAULT_SETTINGS,
@@ -545,7 +543,6 @@ describe("tab-engine", () => {
       settings,
       postTitle: "Test",
       markdown: "Body",
-      contextPack: "",
       history: [],
       userContent: "Search, refine, and clean up",
       mcpManager: fakeMcp,

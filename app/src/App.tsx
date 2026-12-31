@@ -783,8 +783,7 @@ export function App() {
                     postId={activePost.meta.id}
                     initialMarkdown={activePost.markdown}
                     projectName={activeProject?.meta.name}
-                    projectContextPack={activeProject?.contextPack}
-                    contextPack={activePost.contextPack}
+                    projectResearchDigest={activeProject?.researchDigest}
                     recentChatTurns={(ws.activeChatThread?.messages ?? []).filter(
                       (m) => m.kind !== "compaction",
                     )}

@@ -540,11 +540,10 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       postId: postA.meta.id,
       postTitle: postA.meta.title,
       markdown: postA.markdown,
-      contextPack: "",
       project: {
         id: projA.meta.id,
         name: projA.meta.name,
-        contextPack: "",
+        researchDigest: "",
         researchNotes: [noteA],
         siblingDrafts: [],
         posts: [{ id: postA.meta.id, title: postA.meta.title }],
@@ -634,11 +633,10 @@ describe("chat engine project sandbox & multimodal attachments", () => {
         postId: postA1.meta.id,
         postTitle: postA1.meta.title,
         markdown: postA1.markdown,
-        contextPack: "",
         project: {
           id: projA.meta.id,
           name: projA.meta.name,
-          contextPack: "",
+          researchDigest: "",
           researchNotes: [noteA],
           siblingDrafts: [{ id: postA2.meta.id, title: postA2.meta.title }],
           posts: [
@@ -742,7 +740,6 @@ describe("chat engine project sandbox & multimodal attachments", () => {
         settings: DEFAULT_SETTINGS,
         postTitle: "Vision Test",
         markdown: "Body",
-        contextPack: "",
         history: [],
         userContent: "Describe this image",
         attachments: [imgAtt],

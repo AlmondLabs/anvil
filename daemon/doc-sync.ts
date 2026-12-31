@@ -11,13 +11,12 @@ const DEFAULT_EXCLUDE_RULES = [
   "!posts/",
   "!posts/*/",
   "!posts/*/draft.md",
-  "!posts/*/context-pack.md",
   "!posts/*/snapshots/",
   "!posts/*/snapshots/*.md",
   "!projects/",
   "!projects/*/",
   "!projects/*/project.yaml",
-  "!projects/*/context-pack.md",
+  "!projects/*/research-digest.md",
   "!projects/*/research/",
   "!projects/*/research/*.md",
   "",
@@ -88,7 +87,7 @@ function describeConflictPath(
   const titleFromContent =
     parseTitleFromMarkdown(localContent) ?? parseTitleFromMarkdown(remoteContent);
 
-  const postMatch = normalized.match(/^posts\/([^/]+)\/(draft|context-pack)\.md$/);
+  const postMatch = normalized.match(/^posts\/([^/]+)\/draft\.md$/);
   if (postMatch) {
     return {
       entityKind: "post",
@@ -107,7 +106,7 @@ function describeConflictPath(
     };
   }
 
-  const projectMatch = normalized.match(/^projects\/([^/]+)\/(project\.yaml|context-pack\.md)$/);
+  const projectMatch = normalized.match(/^projects\/([^/]+)\/(project\.yaml|research-digest\.md)$/);
   if (projectMatch) {
     return {
       entityKind: "project",

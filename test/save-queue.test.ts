@@ -64,10 +64,10 @@ describe("EntitySaveQueue", () => {
     const queue = new EntitySaveQueue();
 
     queue.enqueue(
-      "context:p1",
-      { contextPack: "saved-on-unload" },
+      "draft:p1",
+      { markdown: "saved-on-unload" },
       async (merged, keepalive) => {
-        calls.push({ keepalive, value: merged.contextPack });
+        calls.push({ keepalive, value: merged.markdown });
       },
       5000,
     );

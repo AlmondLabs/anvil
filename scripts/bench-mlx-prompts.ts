@@ -92,7 +92,7 @@ Good editing feels less like painting on a blank canvas and more like tightening
 Excerpt 2:
 When a tool tries to write the whole page for you, it steals the exact friction that tells you what you actually think. I do not want an intern handing me a polished memo full of opinions I never earned. I want a fast thumb on the spacebar that keeps my sentences moving while my attention stays on the argument.`;
 
-const LONG_FORM_CONTEXT_PACK = `### Key Facts & Sources (Pinned from Loki)
+const LONG_FORM_RESEARCH_DIGEST = `### Key Facts & Sources (Pinned from Loki)
 - **Substack Pangram scan (July 2026):** Substack shipped a reader-facing "Scan for AI text" button powered by Pangram. Early newsletter audits showed readers immediately punish generic synthetic phrasing—especially predictable transition triads and balanced "not just X, it's Y" contrasts.
 - **Latency threshold:** Anvil's product spec targets **< 300 ms** perceived Tab ghost-text latency after the ~300 ms typing-pause debounce on steady typing with a warm prompt cache.
 - **Zed Zeta2 finding:** Trimming redundant prompt tokens and isolating a cache-stable prefix cut TTFT by ~50 ms and reduced prompt tokens by 1.3x.
@@ -179,7 +179,7 @@ const LONG_FORM_EDITS: EditDiffEntry[] = [
   },
 ];
 
-const SHORT_FORM_CONTEXT_PACK = `### Research Notes (Pinned)
+const SHORT_FORM_RESEARCH_DIGEST = `### Research Notes (Pinned)
 - Substack launched reader-facing Pangram AI text scans in July 2026.
 - Target Tab latency on Apple M4 (24 GB): < 300 ms perceived after pause.
 - Core angle: writers do not need another full-article button; they need fast local inline tools that preserve human rhythm.`;
@@ -214,7 +214,7 @@ function buildSuite(): BenchmarkPromptSuite {
     suffix: LONG_FORM_ESSAY_TAIL,
     cursorOffset: lfBlock1.length,
     editableRegionBefore: lfBlock1,
-    contextPack: LONG_FORM_CONTEXT_PACK,
+    projectResearchDigest: LONG_FORM_RESEARCH_DIGEST,
     recentChatTurns: LONG_FORM_CHAT,
     recentEdits: LONG_FORM_EDITS,
     cadence: "standard",
@@ -274,7 +274,7 @@ function buildSuite(): BenchmarkPromptSuite {
       built.voiceProfile.excerpts.trim(),
       "",
       "### Research Notes",
-      req.contextPack.trim(),
+      (req.projectResearchDigest ?? "").trim(),
       "",
       "### Draft",
       req.prefix,
@@ -312,7 +312,7 @@ function buildSuite(): BenchmarkPromptSuite {
     suffix: "",
     cursorOffset: sfBlock1.length,
     editableRegionBefore: sfBlock1,
-    contextPack: SHORT_FORM_CONTEXT_PACK,
+    projectResearchDigest: SHORT_FORM_RESEARCH_DIGEST,
     recentChatTurns: [],
     recentEdits: SHORT_FORM_EDITS,
     cadence: "standard",
@@ -352,7 +352,7 @@ function buildSuite(): BenchmarkPromptSuite {
       built.voiceProfile.excerpts.trim(),
       "",
       "### Research Notes",
-      req.contextPack.trim(),
+      (req.projectResearchDigest ?? "").trim(),
       "",
       "### Draft",
       req.prefix,
