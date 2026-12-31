@@ -21,6 +21,7 @@ interface ResearchCanvasProps {
   note: ResearchNote;
   fullWidth: boolean;
   pageFont?: PageFontMode;
+  externalRevision?: number;
   onChangeTitle: (title: string) => void;
   onChangeMarkdown: (markdown: string) => void;
   onOutlineChange: (headings: OutlineHeading[]) => void;
@@ -34,6 +35,7 @@ export function ResearchCanvas({
   note,
   fullWidth,
   pageFont = "default",
+  externalRevision = 0,
   onChangeTitle,
   onChangeMarkdown,
   onOutlineChange,
@@ -43,7 +45,14 @@ export function ResearchCanvas({
 }: ResearchCanvasProps) {
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const editorRef = useRef<RichEditorHandle | null>(null);
+  const lastRevisionRef = useRef(externalRevision);
   const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
+
+  useEffect(() => {
+    if (externalRevision === lastRevisionRef.current) return;
+    lastRevisionRef.current = externalRevision;
+    editorRef.current?.resetDocument(note.markdown, false);
+  }, [externalRevision, note.markdown]);
 
   useEffect(() => {
     setConfirmDeleteNote(false);

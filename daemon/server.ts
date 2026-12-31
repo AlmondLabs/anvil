@@ -94,6 +94,10 @@ import { DEFAULT_MLX_BASE_URL, MlxManager } from "./mlx-manager.ts";
 import { createAnvilModels, registerCustomAnvilProviders } from "./pi-models.ts";
 import { AnvilProviders, deviceIdIn } from "./providers.ts";
 import { AnvilPeering, type AnvilPeeringOptions } from "./peering.ts";
+import { DocSync, type DocSyncOptions } from "./doc-sync.ts";
+import { WorkspaceEventBus } from "./events.ts";
+import { PeerSyncCoordinator } from "./peer-sync.ts";
+import { SettingsSync } from "./settings-sync.ts";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import {
   INBOX_PROJECT_ID,
@@ -290,6 +294,8 @@ export interface AnvilServerOptions {
   digestDebounceMs?: number;
   peering?: AnvilPeering;
   peeringOptions?: Partial<AnvilPeeringOptions>;
+  docSyncOptions?: Partial<DocSyncOptions>;
+  disablePeriodicSync?: boolean;
 }
 
 interface ContextPackTarget {
@@ -732,6 +738,32 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
   const mcpManager =
     options?.mcpManager ?? new McpClientManager({ fetchImpl: options?.mcpFetch });
 
+  const eventBus = new WorkspaceEventBus();
+  const settingsSync = new SettingsSync({
+    dataDir,
+    deviceId: getDeviceId,
+  });
+  let peerSync!: PeerSyncCoordinator;
+  const docSync = new DocSync({
+    dataDir,
+    ...options?.docSyncOptions,
+    onCommitted: (head) => {
+      options?.docSyncOptions?.onCommitted?.(head);
+      peerSync.notifyLocalDocsCommitted(head);
+    },
+  });
+  peerSync = new PeerSyncCoordinator({
+    dataDir,
+    localMacId: getDeviceId,
+    peering,
+    docSync,
+    settingsSync,
+    eventBus,
+    mcpManager,
+    getSecrets,
+    disablePeriodicSync: options?.disablePeriodicSync,
+  });
+
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? "GET";
     const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -767,6 +799,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           markdown: body.markdown,
           contextPack: body.contextPack,
         });
+        peerSync.notifyLocalDocsChanged(`Create post: ${created.meta.title}`);
         sendJson(res, 201, { post: created });
         return;
       }
@@ -790,6 +823,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           description: body.description,
           contextPack: body.contextPack,
         });
+        peerSync.notifyLocalDocsChanged(`Create project: ${project.meta.name}`);
         sendJson(res, 201, { project });
         return;
       }
@@ -813,6 +847,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             pinnedSources?: PinnedSource[];
           }>(req);
           const project = updateProject(dataDir, projectId, body);
+          peerSync.notifyLocalDocsChanged(`Update project: ${project.meta.name}`);
           sendJson(res, 200, { project });
           return;
         }
@@ -825,6 +860,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           }
           await harnessManager.closePrefix(`${projectId}:`);
           const ok = deleteProject(dataDir, projectId);
+          if (ok) peerSync.notifyLocalDocsChanged(`Delete project: ${projectId}`);
           sendJson(res, ok ? 200 : 404, { ok });
           return;
         }
@@ -1623,6 +1659,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           body.filename || "image.png",
           data,
         );
+        peerSync.notifyLocalAssetAdded();
         sendJson(res, 201, saved);
         return;
       }
@@ -1651,6 +1688,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const projectId = decodeURIComponent(projPackMatch[1]);
         const body = await readJsonBody<{ contextPack: string }>(req);
         const project = saveProjectContextPack(dataDir, projectId, body.contextPack ?? "");
+        peerSync.notifyLocalDocsChanged(`Update project context: ${projectId}`);
         sendJson(res, 200, { project });
         return;
       }
@@ -1708,6 +1746,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             source: body.source,
           });
           scheduleProjectDigestRefresh(projectId);
+          peerSync.notifyLocalDocsChanged(`Create research note: ${note.title}`);
           sendJson(res, 201, { note });
           return;
         }
@@ -1733,6 +1772,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           source: body.source,
         });
         scheduleProjectDigestRefresh(projectId);
+        peerSync.notifyLocalDocsChanged(`Apply research update: ${body.title}`);
         sendJson(res, 200, applied);
         return;
       }
@@ -1753,15 +1793,34 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           return;
         }
         if (method === "PUT") {
-          const body = await readJsonBody<{ title?: string; markdown?: string }>(req);
+          const body = await readJsonBody<{
+            title?: string;
+            markdown?: string;
+            expectedUpdatedAt?: string;
+          }>(req);
+          if (body.expectedUpdatedAt) {
+            const existing = getResearchNote(dataDir, projectId, noteId);
+            if (existing && existing.updatedAt !== body.expectedUpdatedAt) {
+              sendJson(res, 409, {
+                error: "This research note was updated on another Mac.",
+                conflict: true,
+                note: existing,
+              });
+              return;
+            }
+          }
           const note = saveResearchNote(dataDir, projectId, noteId, body);
           scheduleProjectDigestRefresh(projectId);
+          peerSync.notifyLocalDocsChanged(`Update research note: ${note.title}`);
           sendJson(res, 200, { note });
           return;
         }
         if (method === "DELETE") {
           const ok = deleteResearchNote(dataDir, projectId, noteId);
-          if (ok) scheduleProjectDigestRefresh(projectId);
+          if (ok) {
+            scheduleProjectDigestRefresh(projectId);
+            peerSync.notifyLocalDocsChanged(`Delete research note: ${noteId}`);
+          }
           sendJson(res, ok ? 200 : 404, { ok });
           return;
         }
@@ -1820,6 +1879,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         if (method === "DELETE") {
           await harnessManager.closePost(postId);
           const ok = deletePost(dataDir, postId);
+          if (ok) peerSync.notifyLocalDocsChanged(`Delete post: ${postId}`);
           sendJson(res, ok ? 200 : 404, { ok });
           return;
         }
@@ -1833,8 +1893,21 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           projectId?: string | null;
           markdown?: string;
           pinnedSources?: PostMeta["pinnedSources"];
+          expectedUpdatedAt?: string;
         }>(req);
+        if (body.expectedUpdatedAt) {
+          const existing = getPost(dataDir, postId);
+          if (existing && existing.meta.updatedAt !== body.expectedUpdatedAt) {
+            sendJson(res, 409, {
+              error: "This post was updated on another Mac.",
+              conflict: true,
+              post: existing,
+            });
+            return;
+          }
+        }
         const post = savePostDraft(dataDir, postId, body);
+        peerSync.notifyLocalDocsChanged(`Update post: ${post.meta.title}`);
         sendJson(res, 200, { post });
         return;
       }
@@ -1844,6 +1917,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const postId = decodeURIComponent(contextPackMatch[1]);
         const body = await readJsonBody<{ contextPack: string }>(req);
         const post = saveContextPack(dataDir, postId, body.contextPack ?? "");
+        peerSync.notifyLocalDocsChanged(`Update post context: ${postId}`);
         sendJson(res, 200, { post });
         return;
       }
@@ -1936,6 +2010,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         if (method === "POST") {
           const body = await readJsonBody<{ name?: string }>(req);
           const snapshot = createSnapshot(dataDir, postId, body.name ?? "Checkpoint");
+          peerSync.notifyLocalDocsChanged(`Create snapshot: ${snapshot.name}`);
           sendJson(res, 201, { snapshot });
           return;
         }
@@ -1948,6 +2023,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const postId = decodeURIComponent(restoreMatch[1]);
         const snapshotId = decodeURIComponent(restoreMatch[2]);
         const post = restoreSnapshot(dataDir, postId, snapshotId);
+        peerSync.notifyLocalDocsChanged(`Restore snapshot: ${snapshotId}`);
         sendJson(res, 200, { post });
         return;
       }
@@ -2352,6 +2428,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         );
         const data = Buffer.from(body.base64, "base64");
         const saved = saveAsset(dataDir, postId, body.filename || "image.png", data);
+        peerSync.notifyLocalAssetAdded();
         sendJson(res, 201, saved);
         return;
       }
@@ -2579,11 +2656,17 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           Partial<WorkspaceSettings> & { clearSecrets?: ClearSecretsInput }
         >(req);
         const { clearSecrets, ...settingsPatch } = body;
+        const secrets = await getSecrets();
+        const prevBundle = await loadSettingsWithSecrets(dataDir, secrets);
         const bundle = await saveSettingsWithSecrets(
           dataDir,
-          await getSecrets(),
+          secrets,
           settingsPatch,
           clearSecrets,
+        );
+        peerSync.notifyLocalSettingsChanged(
+          prevBundle.publicSettings,
+          bundle.publicSettings,
         );
         const rt = await ensureModels();
         rt.credentials.invalidate();
@@ -3062,6 +3145,52 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         return;
       }
 
+      if (pathname === "/api/peers/sync" && method === "POST") {
+        const results = await peerSync.syncAllReachable();
+        sendJson(res, 200, { ok: true, results });
+        return;
+      }
+
+      if (pathname === "/api/events" && method === "GET") {
+        eventBus.addClient(req, res);
+        return;
+      }
+
+      if (pathname === "/api/sync/conflicts" && method === "GET") {
+        sendJson(res, 200, { conflicts: docSync.listConflicts() });
+        return;
+      }
+
+      const conflictResolveMatch = pathname.match(
+        /^\/api\/sync\/conflicts\/([^/]+)\/resolve$/,
+      );
+      if (conflictResolveMatch && method === "POST") {
+        const id = decodeURIComponent(conflictResolveMatch[1]);
+        const body = await readJsonBody<{
+          resolution?: "keep_local" | "use_remote";
+        }>(req);
+        if (body.resolution !== "keep_local" && body.resolution !== "use_remote") {
+          sendJson(res, 400, {
+            error: "resolution must be 'keep_local' or 'use_remote'.",
+          });
+          return;
+        }
+        const resolvedConflict = docSync.resolveConflict(id, body.resolution);
+        if (!resolvedConflict) {
+          sendJson(res, 404, { error: "Conflict not found" });
+          return;
+        }
+        const conflicts = docSync.listConflicts();
+        eventBus.broadcast({
+          type: "workspace_changed",
+          reason: "local",
+          docs: body.resolution === "use_remote",
+          conflicts: conflicts.length,
+        });
+        sendJson(res, 200, { ok: true, conflicts });
+        return;
+      }
+
       if (pathname.startsWith("/api/")) {
         sendJson(res, 404, { error: `Unknown endpoint: ${method} ${pathname}` });
         return;
@@ -3094,6 +3223,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
     digestTimers.clear();
     digestDirty.clear();
     void mlxManager.stop();
+    peerSync.close();
+    docSync.dispose();
+    eventBus.closeAll();
     void peering.close();
     void harnessManager.closeAll();
     void mcpManager.closeAll();

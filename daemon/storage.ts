@@ -241,7 +241,11 @@ function parseFrontmatter(raw: string): { meta: Partial<PostMeta>; body: string 
   }
 }
 
-function serializeDraft(meta: PostMeta, markdown: string): string {
+function serializeDraft(
+  meta: PostMeta,
+  markdown: string,
+  extraFrontmatter?: Record<string, unknown>,
+): string {
   const cleanMeta: Record<string, unknown> = {
     id: meta.id,
     slug: meta.slug,
@@ -249,6 +253,7 @@ function serializeDraft(meta: PostMeta, markdown: string): string {
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
     pinnedSources: meta.pinnedSources,
+    ...extraFrontmatter,
   };
   if (meta.projectId) cleanMeta.projectId = meta.projectId;
   const frontmatter = YAML.stringify(cleanMeta).trimEnd();
@@ -273,15 +278,83 @@ function readChatMessages(chatPath: string): ChatMessage[] {
   return messages;
 }
 
-function readSnapshotsIndex(snapshotsDir: string): SnapshotMeta[] {
-  const indexPath = path.join(snapshotsDir, "index.json");
-  if (!fs.existsSync(indexPath)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(indexPath, "utf8")) as SnapshotMeta[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+function parseSnapshotFrontmatter(raw: string): {
+  meta: Partial<PostMeta> & {
+    snapshotName?: string;
+    snapshotCreatedAt?: string;
+  };
+  body: string;
+} {
+  if (!raw.startsWith("---\n") && !raw.startsWith("---\r\n")) {
+    return { meta: {}, body: raw };
   }
+  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n){0,2}([\s\S]*)$/);
+  if (!match) return { meta: {}, body: raw };
+  try {
+    const parsed = YAML.parse(match[1]) as Record<string, unknown> | null;
+    return {
+      meta: parsed && typeof parsed === "object" ? parsed : {},
+      body: match[2] ?? "",
+    };
+  } catch {
+    return { meta: {}, body: raw };
+  }
+}
+
+function readSnapshotsIndex(snapshotsDir: string): SnapshotMeta[] {
+  const byId = new Map<string, SnapshotMeta>();
+  const indexPath = path.join(snapshotsDir, "index.json");
+  if (fs.existsSync(indexPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(indexPath, "utf8")) as SnapshotMeta[];
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item.id === "string" && item.id) {
+            byId.set(item.id, item);
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt index.json and rely on snapshot files on disk.
+    }
+  }
+
+  if (fs.existsSync(snapshotsDir)) {
+    try {
+      for (const entry of fs.readdirSync(snapshotsDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+        const id = path.basename(entry.name, ".md");
+        const fullPath = path.join(snapshotsDir, entry.name);
+        const { meta } = parseSnapshotFrontmatter(fs.readFileSync(fullPath, "utf8"));
+        const existing = byId.get(id);
+        const stampMatch = id.match(/^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-(.+)$/);
+        const fallbackIso = stampMatch
+          ? `${stampMatch[1]}T${stampMatch[2]}:${stampMatch[3]}:${stampMatch[4]}.${stampMatch[5]}Z`
+          : undefined;
+        const fallbackName = stampMatch
+          ? stampMatch[6].replace(/-/g, " ")
+          : meta.title || id;
+        const createdAt =
+          (typeof meta.snapshotCreatedAt === "string" && meta.snapshotCreatedAt) ||
+          existing?.createdAt ||
+          fallbackIso ||
+          (typeof meta.updatedAt === "string" && meta.updatedAt) ||
+          new Date(0).toISOString();
+        const name =
+          (typeof meta.snapshotName === "string" && meta.snapshotName.trim()) ||
+          existing?.name ||
+          fallbackName ||
+          "Checkpoint";
+        byId.set(id, { id, name, createdAt });
+      }
+    } catch {
+      // Keep whatever was read from index.json.
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt),
+  );
 }
 
 function writeSnapshotsIndex(snapshotsDir: string, list: SnapshotMeta[]): void {
@@ -509,14 +582,14 @@ export function ensureInboxProject(dataDir: string): ProjectBundle {
   ensureDir(projectDir);
   ensureDir(path.join(projectDir, "research"));
   ensureDir(path.join(projectDir, "assets"));
-  const now = new Date().toISOString();
+  const epoch = "1970-01-01T00:00:00.000Z";
   const meta: ProjectMeta = {
     id: INBOX_PROJECT_ID,
     slug: INBOX_PROJECT_ID,
     name: "Inbox",
     isDefault: true,
-    createdAt: now,
-    updatedAt: now,
+    createdAt: epoch,
+    updatedAt: epoch,
     pinnedSources: [],
   };
   writeProjectMetaFile(projectDir, meta);
@@ -1021,14 +1094,23 @@ export function createSnapshot(
   const snapshotsDir = path.join(postDir, "snapshots");
   ensureDir(snapshotsDir);
   const now = new Date();
-  const stamp = now.toISOString().replace(/[:.]/g, "-");
-  const id = `${stamp}-${slugify(name)}`;
+  const createdAt = now.toISOString();
+  const cleanName = name.trim() || "Checkpoint";
+  const stamp = createdAt.replace(/[:.]/g, "-");
+  const id = `${stamp}-${slugify(cleanName)}`;
   const filePath = path.join(snapshotsDir, `${id}.md`);
-  fs.writeFileSync(filePath, serializeDraft(existing.meta, existing.markdown), "utf8");
+  fs.writeFileSync(
+    filePath,
+    serializeDraft(existing.meta, existing.markdown, {
+      snapshotName: cleanName,
+      snapshotCreatedAt: createdAt,
+    }),
+    "utf8",
+  );
   const snapshot: SnapshotMeta = {
     id,
-    name: name.trim() || "Checkpoint",
-    createdAt: now.toISOString(),
+    name: cleanName,
+    createdAt,
   };
   const current = readSnapshotsIndex(snapshotsDir);
   writeSnapshotsIndex(snapshotsDir, [snapshot, ...current]);

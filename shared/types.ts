@@ -660,3 +660,42 @@ export interface PeersStatusResponse {
   listening: boolean;
   peerError: string | null;
 }
+
+// ---------------------------------------------------------------------------
+// Multi-Mac Document, Asset & Settings Sync (Phase 2)
+// ---------------------------------------------------------------------------
+
+export interface SyncConflict {
+  id: string;
+  path: string;
+  entityKind: "post" | "research" | "project" | "other";
+  postId?: string;
+  projectId?: string;
+  noteId?: string;
+  title: string;
+  fromMacId: string;
+  fromMacName: string;
+  createdAt: string;
+  localContent: string;
+  remoteContent: string;
+}
+
+export interface AssetManifestEntry {
+  scope: "post" | "project";
+  ownerId: string;
+  filename: string;
+  sizeBytes: number;
+}
+
+export type WorkspaceEvent =
+  | {
+      type: "workspace_changed";
+      reason: "sync" | "local";
+      docs?: boolean;
+      assets?: boolean;
+      settings?: boolean;
+      conflicts?: number;
+    }
+  | {
+      type: "peers_changed";
+    };

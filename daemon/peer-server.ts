@@ -23,6 +23,12 @@ export type PeerFrameHandler = (
   send: (reply: Record<string, unknown>) => void,
 ) => void | Promise<void>;
 
+export type PeerHttpHandler = (
+  peerId: string,
+  req: Request,
+  url: URL,
+) => Response | null | Promise<Response | null>;
+
 export interface PeerServerOptions {
   peerStore: PeerStore;
   getPeerKeys: () => Promise<PeerKeys>;
@@ -32,6 +38,7 @@ export interface PeerServerOptions {
   onPaired?: (hello: PeerHello) => void;
   onUnpaired?: (macId: string) => void;
   onPeerFrame?: PeerFrameHandler;
+  onPeerHttp?: PeerHttpHandler;
 }
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -138,6 +145,19 @@ export class PeerServer {
           return jsonResponse(400, { error: "WebSocket upgrade failed." });
         }
 
+        if (url.pathname.startsWith("/peer/") && this.options.onPeerHttp) {
+          const bearer = extractBearerToken(req);
+          if (!bearer) {
+            return jsonResponse(401, { error: "Missing peer authentication token." });
+          }
+          const peer = this.options.peerStore.verify(bearer);
+          if (!peer) {
+            return jsonResponse(401, { error: "Invalid peer authentication token." });
+          }
+          const handled = await this.options.onPeerHttp(peer.macId, req, url);
+          if (handled) return handled;
+        }
+
         return jsonResponse(404, { error: `Unknown peer endpoint: ${method} ${url.pathname}` });
       },
       websocket: {
@@ -208,6 +228,14 @@ export class PeerServer {
     this.server = server;
     this.boundHost = hostname;
     this.boundPort = server.port ?? port;
+  }
+
+  setHttpHandler(handler: PeerHttpHandler | undefined): void {
+    this.options.onPeerHttp = handler;
+  }
+
+  setFrameHandler(handler: PeerFrameHandler | undefined): void {
+    this.options.onPeerFrame = handler;
   }
 
   sendToPeer(peerId: string, frame: Record<string, unknown>): boolean {

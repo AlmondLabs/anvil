@@ -82,6 +82,15 @@ export function App() {
 
   const editorRef = useRef<RichEditorHandle | null>(null);
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastExternalRevisionRef = useRef(ws.externalDocRevision);
+
+  useEffect(() => {
+    if (ws.externalDocRevision === lastExternalRevisionRef.current) return;
+    lastExternalRevisionRef.current = ws.externalDocRevision;
+    if (ws.activeView.kind === "post" && ws.activePost) {
+      editorRef.current?.resetDocument(ws.activePost.markdown, false);
+    }
+  }, [ws.externalDocRevision, ws.activeView.kind, ws.activePost]);
 
   // Drill into the initial active post's project once workspace finishes loading.
   useEffect(() => {
@@ -533,6 +542,69 @@ export function App() {
             </div>
           )}
 
+          {ws.activeDocConflict && (
+            <div className="flex items-center justify-between gap-3 border-b border-[rgba(202,138,4,0.25)] bg-warning-bg px-4 py-1.5 text-[12px] text-warning">
+              <span className="truncate">
+                “{ws.activeDocConflict.title}” was updated on another Mac while
+                you had unsaved edits.
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => void ws.handleReloadRemoteDoc()}
+                >
+                  Reload synced version
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void ws.handleKeepLocalDoc()}
+                >
+                  Keep mine
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {ws.syncConflicts.length > 0 && !ws.activeDocConflict && (
+            <div className="flex items-center justify-between gap-3 border-b border-[rgba(202,138,4,0.25)] bg-warning-bg px-4 py-1.5 text-[12px] text-warning">
+              <span className="truncate">
+                Sync conflict on “{ws.syncConflicts[0].title}” (from{" "}
+                {ws.syncConflicts[0].fromMacName})
+                {ws.syncConflicts.length > 1
+                  ? ` +${ws.syncConflicts.length - 1} more`
+                  : ""}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() =>
+                    void ws.handleResolveSyncConflict(
+                      ws.syncConflicts[0].id,
+                      "keep_local",
+                    )
+                  }
+                >
+                  Keep mine
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() =>
+                    void ws.handleResolveSyncConflict(
+                      ws.syncConflicts[0].id,
+                      "use_remote",
+                    )
+                  }
+                >
+                  Use other Mac’s
+                </Button>
+              </div>
+            </div>
+          )}
+
           <main className="flex min-h-0 flex-1 overflow-hidden">
             <div className="flex-1 overflow-y-auto bg-white">
               {ws.activeView.kind === "empty-project" &&
@@ -595,6 +667,7 @@ export function App() {
                   note={ws.activeNote}
                   fullWidth={fullWidth}
                   pageFont={pageFont}
+                  externalRevision={ws.externalDocRevision}
                   onChangeTitle={(title) =>
                     ws.handleChangeResearchNote(
                       ws.activeView.kind === "research"
