@@ -816,6 +816,9 @@ export function App() {
                 projectThreads={viewProject?.chatThreads ?? []}
                 activeThreadId={ws.activeChatThread?.meta.id}
                 activeThreadTitle={ws.activeChatThread?.meta.title}
+                activeThreadMeta={ws.activeChatThread?.meta}
+                movingChat={ws.movingChat}
+                onMoveThreadToThisMac={() => void ws.handleMoveChatToThisMac()}
                 activeDocument={
                   ws.activeView.kind === "research" && ws.activeNote
                     ? {
