@@ -694,3 +694,34 @@ export type WorkspaceEvent =
   | {
       type: "peers_changed";
     };
+
+// ---------------------------------------------------------------------------
+// Global Search (⌘K)
+// ---------------------------------------------------------------------------
+
+export type SearchResultKind = "post" | "research" | "project" | "chat";
+
+export interface SearchResultItem {
+  kind: SearchResultKind;
+  id: string;
+  title: string;
+  projectId: string;
+  projectName: string;
+  updatedAt: string;
+  snippet?: string;
+  matchedIn: "title" | "body" | "both";
+  score: number;
+  isRemote?: boolean;
+  homeMacName?: string;
+  reachable?: boolean;
+  messageCount?: number;
+  description?: string;
+  isDefault?: boolean;
+  source?: string;
+}
+
+export interface SearchResponse {
+  query: string;
+  results: SearchResultItem[];
+  total: number;
+}

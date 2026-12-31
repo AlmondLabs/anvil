@@ -87,6 +87,7 @@ import { DocSync, type DocSyncOptions } from "./doc-sync.ts";
 import { WorkspaceEventBus } from "./events.ts";
 import { PeerSyncCoordinator, PeerSyncError } from "./peer-sync.ts";
 import { SettingsSync } from "./settings-sync.ts";
+import { searchWorkspace } from "./search.ts";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import {
   INBOX_PROJECT_ID,
@@ -99,6 +100,7 @@ import {
   type ModelSlotRole,
   type NextEditRequest,
   type ResearchUpdateAction,
+  type SearchResultKind,
   type TabCompletionRequest,
   type TrajectoryEventInput,
   type TrajectorySettleInput,
@@ -626,6 +628,36 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
 
       if (pathname === "/api/health" && method === "GET") {
         sendJson(res, 200, { ok: true, dataDir });
+        return;
+      }
+
+      if (pathname === "/api/search" && method === "GET") {
+        const q = parsedUrl.searchParams.get("q") ?? "";
+        const projectId = parsedUrl.searchParams.get("projectId")?.trim() || undefined;
+        const rawType = parsedUrl.searchParams.get("type")?.trim() || "";
+        const validKinds = new Set<SearchResultKind>([
+          "post",
+          "research",
+          "project",
+          "chat",
+        ]);
+        const types = rawType
+          ? rawType
+              .split(",")
+              .map((s) => s.trim() as SearchResultKind)
+              .filter((k) => validKinds.has(k))
+          : [];
+        const rawLimit = Number(parsedUrl.searchParams.get("limit"));
+        const limit =
+          Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : undefined;
+        const response = searchWorkspace(dataDir, {
+          query: q,
+          types: types.length > 0 ? types : undefined,
+          projectId,
+          limit,
+          getProjectThreads: (pid) => peerSync.listMergedProjectThreads(pid),
+        });
+        sendJson(res, 200, response);
         return;
       }
 

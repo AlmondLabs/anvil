@@ -14,6 +14,7 @@ import {
   MoreHorizontal,
   PanelLeft,
   RotateCcw,
+  Search,
   Settings,
   Share,
   Sparkles,
@@ -83,6 +84,7 @@ interface TopBarProps {
   onChangePageFont: (font: PageFontMode) => void;
   onToggleFullWidth: () => void;
   onOpenSettings: () => void;
+  onOpenSearch: () => void;
 }
 
 export function TopBar({
@@ -116,6 +118,7 @@ export function TopBar({
   onChangePageFont,
   onToggleFullWidth,
   onOpenSettings,
+  onOpenSearch,
 }: TopBarProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [snapshotName, setSnapshotName] = useState("");
@@ -417,6 +420,17 @@ export function TopBar({
             </DropdownMenu>
           </>
         )}
+
+        <SimpleTooltip label="Quick Search" shortcut="⌘K">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onOpenSearch}
+            aria-label="Quick Search"
+          >
+            <Search className="h-[15px] w-[15px]" />
+          </Button>
+        </SimpleTooltip>
 
         <SimpleTooltip label="Toggle Editorial Chat" shortcut="⌘⇧\">
           <Button

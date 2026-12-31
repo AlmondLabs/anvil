@@ -135,10 +135,10 @@ export const SLASH_COMMANDS: readonly SlashCommandItem[] = [
   {
     id: "askAi",
     label: "Ask AI",
-    description: "Rewrite current paragraph with ⌘K",
+    description: "Rewrite current paragraph with ⌘J",
     group: "Media & AI",
-    keywords: ["ai", "edit", "rewrite", "cmdk", "sparkle"],
-    shortcut: "⌘K",
+    keywords: ["ai", "edit", "rewrite", "cmdj", "cmdk", "sparkle"],
+    shortcut: "⌘J",
   },
 ];
 

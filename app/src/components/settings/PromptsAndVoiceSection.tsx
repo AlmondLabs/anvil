@@ -38,7 +38,7 @@ export function VoiceSection({
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-ink-secondary">
-        Applied to Tab completions, Next-Edit suggestions, and ⌘K rewrites
+        Applied to Tab completions, Next-Edit suggestions, and ⌘J rewrites
         across your posts.
       </p>
 
