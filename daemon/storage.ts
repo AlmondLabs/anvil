@@ -412,7 +412,6 @@ export function listPostsWithBodies(
           : {}),
         createdAt: meta.createdAt || now,
         updatedAt: meta.updatedAt || now,
-        pinnedSources: Array.isArray(meta.pinnedSources) ? meta.pinnedSources : [],
       },
       markdown: body,
     });

@@ -13,6 +13,16 @@ import {
   type RichEditorHandle,
 } from "../editor/RichEditor.tsx";
 import { cn } from "../lib/utils.ts";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
 import { SimpleTooltip } from "./ui/tooltip.tsx";
 
@@ -22,6 +32,8 @@ interface ResearchCanvasProps {
   fullWidth: boolean;
   pageFont?: PageFontMode;
   externalRevision?: number;
+  autoFocusTitle?: boolean;
+  onDidAutoFocusTitle?: () => void;
   onChangeTitle: (title: string) => void;
   onChangeMarkdown: (markdown: string) => void;
   onOutlineChange: (headings: OutlineHeading[]) => void;
@@ -36,6 +48,8 @@ export function ResearchCanvas({
   fullWidth,
   pageFont = "default",
   externalRevision = 0,
+  autoFocusTitle = false,
+  onDidAutoFocusTitle,
   onChangeTitle,
   onChangeMarkdown,
   onOutlineChange,
@@ -46,7 +60,7 @@ export function ResearchCanvas({
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const editorRef = useRef<RichEditorHandle | null>(null);
   const lastRevisionRef = useRef(externalRevision);
-  const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   useEffect(() => {
     if (externalRevision === lastRevisionRef.current) return;
@@ -55,8 +69,18 @@ export function ResearchCanvas({
   }, [externalRevision, note.markdown]);
 
   useEffect(() => {
-    setConfirmDeleteNote(false);
+    setConfirmDeleteOpen(false);
   }, [project.meta.id, note.id]);
+
+  useEffect(() => {
+    if (!autoFocusTitle) return;
+    const raf = requestAnimationFrame(() => {
+      titleRef.current?.focus();
+      titleRef.current?.select();
+    });
+    onDidAutoFocusTitle?.();
+    return () => cancelAnimationFrame(raf);
+  }, [autoFocusTitle, note.id, onDidAutoFocusTitle]);
 
   useEffect(() => {
     const el = titleRef.current;
@@ -116,41 +140,47 @@ export function ResearchCanvas({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {confirmDeleteNote ? (
-            <div className="flex items-center gap-1">
-              <Button
-                variant="danger"
-                size="xs"
-                onClick={() => {
-                  setConfirmDeleteNote(false);
-                  onDeleteNote();
-                }}
-              >
-                Confirm delete
-              </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => setConfirmDeleteNote(false)}
-              >
-                Cancel
-              </Button>
-            </div>
-          ) : (
-            <SimpleTooltip label="Delete research note">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Delete research note"
-                onClick={() => setConfirmDeleteNote(true)}
-                className="text-ink-muted hover:text-danger-solid"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
-            </SimpleTooltip>
-          )}
+          <SimpleTooltip label="Delete research note">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Delete research note"
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="text-ink-muted hover:text-danger-solid"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          </SimpleTooltip>
         </div>
       </div>
+
+      <AlertDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Delete “{note.title || "Untitled"}”?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes this research note from the project.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="danger"
+              onClick={() => {
+                setConfirmDeleteOpen(false);
+                onDeleteNote();
+              }}
+            >
+              Delete note
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <textarea
         ref={titleRef}
@@ -170,7 +200,7 @@ export function ResearchCanvas({
             editorRef.current?.focusStart();
           }
         }}
-        placeholder="Untitled note"
+        placeholder="Untitled"
         aria-label="Research note title"
         className={cn(
           "mb-4 w-full resize-none overflow-hidden bg-transparent text-[40px] font-bold leading-[1.18] tracking-[-0.025em] text-ink placeholder:text-[rgba(55,53,47,0.2)] outline-none",
