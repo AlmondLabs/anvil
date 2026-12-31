@@ -278,6 +278,26 @@ export interface ChatThreadMeta {
   updatedAt: string;
   messageCount: number;
   originPostId?: string;
+  hidden?: boolean;
+  movedTo?: string;
+}
+
+export interface ExportedChatEntry {
+  sourceId: string;
+  line: number;
+  kind: string;
+  model?: unknown;
+  data?: unknown;
+  headSourceId?: string;
+}
+
+export interface MovedChatPayload {
+  projectId: string;
+  threadId: string;
+  meta: ChatThreadMeta;
+  messages: ChatMessage[];
+  entries: ExportedChatEntry[];
+  attachments: string[];
 }
 
 export interface ChatThreadBundle {

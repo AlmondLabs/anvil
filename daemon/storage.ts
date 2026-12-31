@@ -114,7 +114,7 @@ function resolveProjectChatsRoot(dataDir: string, projectId: string): string {
   return path.resolve(resolveProjectDir(dataDir, projectId), "chats");
 }
 
-function resolveProjectChatDir(
+export function resolveProjectChatDir(
   dataDir: string,
   projectId: string,
   threadId: string,
@@ -260,7 +260,7 @@ function serializeDraft(
   return `---\n${frontmatter}\n---\n\n${markdown}`;
 }
 
-function readChatMessages(chatPath: string): ChatMessage[] {
+export function readChatMessages(chatPath: string): ChatMessage[] {
   if (!fs.existsSync(chatPath)) return [];
   const raw = fs.readFileSync(chatPath, "utf8");
   const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
@@ -1302,14 +1302,14 @@ const IMAGE_MIME_TO_EXT: Record<string, string> = {
 const SUPPORTED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const SUPPORTED_TEXT_EXTS = new Set([".md", ".txt", ".csv", ".json"]);
 
-function deriveChatTitleFromMessage(content: string): string {
+export function deriveChatTitleFromMessage(content: string): string {
   const collapsed = content.replace(/\s+/g, " ").trim();
   if (!collapsed) return "New chat";
   if (collapsed.length <= 48) return collapsed;
   return `${collapsed.slice(0, 47).trimEnd()}…`;
 }
 
-function readChatThreadMeta(threadDir: string): ChatThreadMeta | null {
+export function readChatThreadMeta(threadDir: string): ChatThreadMeta | null {
   const metaPath = path.join(threadDir, "meta.json");
   if (!fs.existsSync(metaPath)) return null;
   try {
@@ -1323,7 +1323,7 @@ function readChatThreadMeta(threadDir: string): ChatThreadMeta | null {
   }
 }
 
-function writeChatThreadMeta(threadDir: string, meta: ChatThreadMeta): void {
+export function writeChatThreadMeta(threadDir: string, meta: ChatThreadMeta): void {
   ensureDir(threadDir);
   fs.writeFileSync(
     path.join(threadDir, "meta.json"),
@@ -1343,7 +1343,7 @@ export function listProjectChatThreads(
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const meta = readChatThreadMeta(path.join(root, entry.name));
-    if (meta) threads.push(meta);
+    if (meta && !meta.hidden) threads.push(meta);
   }
   threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return threads;
@@ -1371,7 +1371,6 @@ export function createProjectChatThread(
     ...(input?.originPostId ? { originPostId: input.originPostId } : {}),
   };
   writeChatThreadMeta(threadDir, meta);
-  fs.writeFileSync(path.join(threadDir, "messages.jsonl"), "", "utf8");
   return { meta, messages: [] };
 }
 
