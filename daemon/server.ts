@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import {
   MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
   appendChatMessage,
-  appendProjectChatMessage,
   appendTrajectoryEvent,
   appendTrajectorySettle,
   applyResearchUpdate,
@@ -22,11 +21,8 @@ import {
   deleteResearchNote,
   ensureStarterPost,
   findChatToolCall,
-  findProjectChatPostCreation,
-  findProjectChatToolCall,
   getPost,
   getProject,
-  getProjectChatThread,
   getResearchNote,
   getTrajectoryStats,
   hasProjectOrPostAssets,
@@ -50,11 +46,8 @@ import {
   saveProjectAsset,
   saveProjectContextPack,
   saveResearchNote,
-  truncateProjectChatForRetry,
-  undoProjectChatResearchWrite,
   updateChatProposalStatus,
   updateProject,
-  updateProjectChatProposalStatus,
   updateProjectChatThread,
 } from "./storage.ts";
 import {
@@ -1024,12 +1017,16 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const threadId = decodeURIComponent(projChatMatch[2]);
         const threadKey = `${projectId}:${threadId}`;
         if (method === "GET") {
-          const thread = getProjectChatThread(dataDir, projectId, threadId);
+          const rt = await ensureModels();
+          const thread = await harnessManager.getProjectThread(
+            dataDir,
+            projectId,
+            threadId,
+          );
           if (!thread) {
             sendJson(res, 404, { error: "Chat thread not found" });
             return;
           }
-          const rt = await ensureModels();
           const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
           const usage = await getPostChatUsage(
             harnessManager,
@@ -1082,7 +1079,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (projChatStreamMatch && method === "POST") {
         const projectId = decodeURIComponent(projChatStreamMatch[1]);
         const threadId = decodeURIComponent(projChatStreamMatch[2]);
-        const thread = getProjectChatThread(dataDir, projectId, threadId);
+        const rt = await ensureModels();
+        const thread = await harnessManager.getProjectThread(
+          dataDir,
+          projectId,
+          threadId,
+        );
         if (!thread) {
           sendJson(res, 404, { error: "Chat thread not found" });
           return;
@@ -1126,13 +1128,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         }
 
         const { message: userMessage, threadMeta: afterUserMeta } =
-          appendProjectChatMessage(dataDir, projectId, threadId, {
+          await harnessManager.appendProjectMessage(dataDir, projectId, threadId, {
             role: "user",
             content: body.content ?? "",
             attachments: savedAttachments,
           });
 
-        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const threadKey = `${projectId}:${threadId}`;
         const storageFile = projectChatSqlitePath(dataDir, projectId, threadId);
@@ -1154,6 +1155,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         let appliedResearchWrites: AppliedResearchWrite[] = [];
         let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
         let toolTraces: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["toolTraces"] = [];
+        harnessManager.markBusy(threadKey);
         try {
           await ensureMlxForSlot(resolved, "editorial", "await", controller.signal);
           const result = await runCritiqueChatWithMcp({
@@ -1211,9 +1213,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           } else {
             replyContent = `Could not reach chat provider: ${errMsg}`;
           }
+        } finally {
+          harnessManager.markIdle(threadKey);
         }
         const { message: assistantMessage, threadMeta: finalMeta } =
-          appendProjectChatMessage(dataDir, projectId, threadId, {
+          await harnessManager.appendProjectMessage(dataDir, projectId, threadId, {
             role: "assistant",
             content: replyContent,
             ...(replyThinking ? { thinking: replyThinking } : {}),
@@ -1226,7 +1230,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             proposedToolCalls,
             toolTraces,
           });
-        const latestThread = getProjectChatThread(dataDir, projectId, threadId);
+        const latestThread = await harnessManager.getProjectThread(
+          dataDir,
+          projectId,
+          threadId,
+        );
         const usage = await getPostChatUsage(
           harnessManager,
           threadKey,
@@ -1259,7 +1267,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           messageId: string;
           activeDocument?: ChatActiveDocumentContext;
         }>(req);
-        const truncated = truncateProjectChatForRetry(
+        const rt = await ensureModels();
+        const truncated = await harnessManager.truncateProjectThreadForRetry(
           dataDir,
           projectId,
           threadId,
@@ -1274,7 +1283,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           sendJson(res, 404, { error: "Project not found" });
           return;
         }
-        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const threadKey = `${projectId}:${threadId}`;
         const storageFile = projectChatSqlitePath(dataDir, projectId, threadId);
@@ -1308,6 +1316,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         let appliedResearchWrites: AppliedResearchWrite[] = [];
         let proposedToolCalls: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["proposedToolCalls"] = [];
         let toolTraces: Awaited<ReturnType<typeof runCritiqueChatWithMcp>>["toolTraces"] = [];
+        harnessManager.markBusy(threadKey);
         try {
           await ensureMlxForSlot(resolved, "editorial", "await", controller.signal);
           const result = await runCritiqueChatWithMcp({
@@ -1365,9 +1374,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           } else {
             replyContent = `Could not reach chat provider: ${errMsg}`;
           }
+        } finally {
+          harnessManager.markIdle(threadKey);
         }
         const { message: assistantMessage, threadMeta: finalMeta } =
-          appendProjectChatMessage(dataDir, projectId, threadId, {
+          await harnessManager.appendProjectMessage(dataDir, projectId, threadId, {
             role: "assistant",
             content: replyContent,
             ...(replyThinking ? { thinking: replyThinking } : {}),
@@ -1380,7 +1391,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             proposedToolCalls,
             toolTraces,
           });
-        const latestThread = getProjectChatThread(dataDir, projectId, threadId);
+        const latestThread = await harnessManager.getProjectThread(
+          dataDir,
+          projectId,
+          threadId,
+        );
         const usage = await getPostChatUsage(
           harnessManager,
           threadKey,
@@ -1409,12 +1424,16 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (projChatCompactMatch && method === "POST") {
         const projectId = decodeURIComponent(projChatCompactMatch[1]);
         const threadId = decodeURIComponent(projChatCompactMatch[2]);
-        const thread = getProjectChatThread(dataDir, projectId, threadId);
+        const rt = await ensureModels();
+        const thread = await harnessManager.getProjectThread(
+          dataDir,
+          projectId,
+          threadId,
+        );
         if (!thread) {
           sendJson(res, 404, { error: "Chat thread not found" });
           return;
         }
-        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const body = await readJsonBody<{ instructions?: string }>(req).catch(() => ({
           instructions: undefined,
@@ -1428,13 +1447,17 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           body.instructions,
         );
         if (result.compacted) {
-          appendProjectChatMessage(dataDir, projectId, threadId, {
+          await harnessManager.appendProjectMessage(dataDir, projectId, threadId, {
             role: "assistant",
             kind: "compaction",
             content: "Context compacted",
           });
         }
-        const latestThread = getProjectChatThread(dataDir, projectId, threadId);
+        const latestThread = await harnessManager.getProjectThread(
+          dataDir,
+          projectId,
+          threadId,
+        );
         const usage = await getPostChatUsage(
           harnessManager,
           threadKey,
@@ -1458,12 +1481,16 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (projChatUsageMatch && method === "GET") {
         const projectId = decodeURIComponent(projChatUsageMatch[1]);
         const threadId = decodeURIComponent(projChatUsageMatch[2]);
-        const thread = getProjectChatThread(dataDir, projectId, threadId);
+        const rt = await ensureModels();
+        const thread = await harnessManager.getProjectThread(
+          dataDir,
+          projectId,
+          threadId,
+        );
         if (!thread) {
           sendJson(res, 404, { error: "Chat thread not found" });
           return;
         }
-        const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const usage = await getPostChatUsage(
           harnessManager,
@@ -1497,7 +1524,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           appliedTarget?: { projectId: string; noteId?: string };
           createdPostId?: string;
         }>(req);
-        const updated = updateProjectChatProposalStatus(
+        await ensureModels();
+        const updated = await harnessManager.updateProjectProposalStatus(
           dataDir,
           projectId,
           threadId,
@@ -1519,7 +1547,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const projectId = decodeURIComponent(projChatApprovePostMatch[1]);
         const threadId = decodeURIComponent(projChatApprovePostMatch[2]);
         const proposalId = decodeURIComponent(projChatApprovePostMatch[3]);
-        const proposal = findProjectChatPostCreation(
+        await ensureModels();
+        const proposal = await harnessManager.findProjectPostCreation(
           dataDir,
           projectId,
           threadId,
@@ -1538,7 +1567,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           projectId,
           markdown: proposal.markdown,
         });
-        const messages = updateProjectChatProposalStatus(
+        peerSync.notifyLocalDocsChanged(`Create post from chat: ${created.meta.title}`);
+        const messages = await harnessManager.updateProjectProposalStatus(
           dataDir,
           projectId,
           threadId,
@@ -1556,7 +1586,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const projectId = decodeURIComponent(projChatUndoWriteMatch[1]);
         const threadId = decodeURIComponent(projChatUndoWriteMatch[2]);
         const writeId = decodeURIComponent(projChatUndoWriteMatch[3]);
-        const result = undoProjectChatResearchWrite(
+        await ensureModels();
+        const result = await harnessManager.undoProjectResearchWrite(
           dataDir,
           projectId,
           threadId,
@@ -1570,6 +1601,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           return;
         }
         scheduleProjectDigestRefresh(projectId);
+        peerSync.notifyLocalDocsChanged(`Undo research write: ${writeId}`);
         sendJson(res, 200, result);
         return;
       }
@@ -1581,7 +1613,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const projectId = decodeURIComponent(projChatToolResolveMatch[1]);
         const threadId = decodeURIComponent(projChatToolResolveMatch[2]);
         const callId = decodeURIComponent(projChatToolResolveMatch[3]);
-        const thread = getProjectChatThread(dataDir, projectId, threadId);
+        await ensureModels();
+        const thread = await harnessManager.getProjectThread(
+          dataDir,
+          projectId,
+          threadId,
+        );
         if (!thread) {
           sendJson(res, 404, { error: "Chat thread not found" });
           return;
@@ -1599,13 +1636,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           sendJson(res, 200, { ok: true, live: true, messages: thread.messages });
           return;
         }
-        const call = findProjectChatToolCall(dataDir, projectId, threadId, callId);
+        const call = await harnessManager.findProjectToolCall(
+          dataDir,
+          projectId,
+          threadId,
+          callId,
+        );
         if (!call) {
           sendJson(res, 404, { error: "Tool call proposal not found" });
           return;
         }
         if (body.decision === "reject") {
-          const messages = updateProjectChatProposalStatus(
+          const messages = await harnessManager.updateProjectProposalStatus(
             dataDir,
             projectId,
             threadId,
@@ -1630,7 +1672,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             isError: true,
           };
         }
-        const messages = updateProjectChatProposalStatus(
+        const messages = await harnessManager.updateProjectProposalStatus(
           dataDir,
           projectId,
           threadId,
