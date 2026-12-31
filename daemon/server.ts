@@ -41,10 +41,9 @@ import {
   restoreSnapshot,
   saveAsset,
   saveChatAttachment,
-  saveContextPack,
   savePostDraft,
   saveProjectAsset,
-  saveProjectContextPack,
+  saveProjectResearchDigest,
   saveResearchNote,
   updateChatProposalStatus,
   updateProject,
@@ -59,14 +58,9 @@ import {
 import { McpClientManager, type FetchFn } from "./mcp-client.ts";
 import {
   buildCombinedResearchText,
-  checkPinnedStaleness,
   distillSourceContent,
-  fetchPinnedSource,
-  hashContent,
-  removePinnedSection,
-  upsertPinnedSection,
-  upsertProjectResearchDigest,
-} from "./context-pack.ts";
+  formatProjectResearchDigest,
+} from "./research-digest.ts";
 import {
   buildWarmPrefixPayload,
   completeTab,
@@ -104,8 +98,6 @@ import {
   type CmdKRequest,
   type ModelSlotRole,
   type NextEditRequest,
-  type PinnedSource,
-  type PostMeta,
   type ResearchUpdateAction,
   type TabCompletionRequest,
   type TrajectoryEventInput,
@@ -293,175 +285,6 @@ export interface AnvilServerOptions {
   disablePeriodicSync?: boolean;
 }
 
-interface ContextPackTarget {
-  entityKey: "post" | "project";
-  notFoundLabel: string;
-  contextPack: string;
-  pinnedSources: PinnedSource[];
-  save: (nextPack: string, nextPinned: PinnedSource[]) => unknown;
-}
-
-async function handleContextPackAction(
-  action: "status" | "pin" | "unpin" | "refresh",
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  target: ContextPackTarget,
-  resolved: WorkspaceSettings,
-  mcpManager: McpClientManager,
-): Promise<void> {
-  if (action === "status") {
-    const status = await checkPinnedStaleness(
-      target.pinnedSources,
-      resolved.mcpServers,
-      mcpManager,
-    );
-    sendJson(res, 200, status);
-    return;
-  }
-
-  if (action === "pin") {
-    const body = await readJsonBody<{
-      kind: "mcp-resource" | "mcp-tool";
-      title: string;
-      serverId: string;
-      resourceUri?: string;
-      toolName?: string;
-      toolArgs?: Record<string, unknown>;
-      rawText?: string;
-    }>(req);
-    const server = resolved.mcpServers.find((s) => s.id === body.serverId);
-    if (!server) {
-      sendJson(res, 404, { error: `MCP server not found: ${body.serverId}` });
-      return;
-    }
-
-    let sourceId = "";
-    let sourceLabel = server.name;
-    if (body.kind === "mcp-resource") {
-      if (!body.resourceUri) {
-        sendJson(res, 400, { error: "resourceUri is required" });
-        return;
-      }
-      sourceId = `res:${server.id}:${hashContent(body.resourceUri)}`;
-      sourceLabel = `${server.name} resource`;
-    } else if (body.kind === "mcp-tool") {
-      if (!body.toolName) {
-        sendJson(res, 400, { error: "toolName is required" });
-        return;
-      }
-      sourceId = `tool:${server.id}:${body.toolName}:${hashContent(JSON.stringify(body.toolArgs ?? {}))}`;
-      sourceLabel = `${server.name}:${body.toolName}`;
-    } else {
-      sendJson(res, 400, { error: `Unsupported source kind: ${String(body.kind)}` });
-      return;
-    }
-
-    const draftSource: PinnedSource = {
-      id: sourceId,
-      kind: body.kind,
-      title: body.title,
-      serverId: server.id,
-      serverName: server.name,
-      resourceUri: body.resourceUri,
-      toolName: body.toolName,
-      toolArgs: body.toolArgs,
-    };
-    const rawText =
-      typeof body.rawText === "string"
-        ? body.rawText
-        : await fetchPinnedSource(draftSource, resolved.mcpServers, mcpManager);
-    const distilled = await distillSourceContent({
-      title: body.title,
-      sourceLabel,
-      rawText,
-      settings: resolved,
-    });
-    const nextPack = upsertPinnedSection(
-      target.contextPack,
-      sourceId,
-      body.title,
-      sourceLabel,
-      distilled,
-    );
-    const now = new Date().toISOString();
-    const pinnedEntry: PinnedSource = {
-      ...draftSource,
-      pinnedAt: now,
-      updatedAt: now,
-      sourceHash: hashContent(rawText),
-    };
-    const nextPinned = [
-      ...target.pinnedSources.filter((p) => p.id !== sourceId),
-      pinnedEntry,
-    ];
-    const saved = target.save(nextPack, nextPinned);
-    sendJson(res, 200, { [target.entityKey]: saved, pinned: pinnedEntry });
-    return;
-  }
-
-  if (action === "unpin") {
-    const body = await readJsonBody<{ sourceId: string }>(req);
-    const nextPack = removePinnedSection(target.contextPack, body.sourceId);
-    const nextPinned = target.pinnedSources.filter((p) => p.id !== body.sourceId);
-    const saved = target.save(nextPack, nextPinned);
-    sendJson(res, 200, { [target.entityKey]: saved });
-    return;
-  }
-
-  // action === "refresh"
-  const body = await readJsonBody<{ sourceIds?: string[] }>(req).catch(() => ({
-    sourceIds: undefined as string[] | undefined,
-  }));
-  const targets = target.pinnedSources.filter((p) => {
-    if (p.kind !== "mcp-resource" && p.kind !== "mcp-tool") return false;
-    if (body.sourceIds && body.sourceIds.length > 0) {
-      return body.sourceIds.includes(p.id);
-    }
-    return true;
-  });
-
-  let nextPack = target.contextPack;
-  const refreshedIds: string[] = [];
-  const errors: string[] = [];
-  const updatedSources = new Map(target.pinnedSources.map((s) => [s.id, { ...s }]));
-  for (const source of targets) {
-    try {
-      const rawText = await fetchPinnedSource(source, resolved.mcpServers, mcpManager);
-      const sourceLabel =
-        source.kind === "mcp-tool" && source.toolName
-          ? `${source.serverName ?? source.serverId}:${source.toolName}`
-          : `${source.serverName ?? source.serverId} resource`;
-      const distilled = await distillSourceContent({
-        title: source.title,
-        sourceLabel,
-        rawText,
-        settings: resolved,
-      });
-      nextPack = upsertPinnedSection(
-        nextPack,
-        source.id,
-        source.title,
-        sourceLabel,
-        distilled,
-      );
-      const entry = updatedSources.get(source.id);
-      if (entry) {
-        entry.sourceHash = hashContent(rawText);
-        entry.updatedAt = new Date().toISOString();
-      }
-      refreshedIds.push(source.id);
-    } catch (err) {
-      errors.push(`${source.title}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  const saved = target.save(nextPack, Array.from(updatedSources.values()));
-  sendJson(res, 200, {
-    [target.entityKey]: saved,
-    refreshedIds,
-    ...(errors.length > 0 ? { errors } : {}),
-  });
-}
-
 function openSse(res: http.ServerResponse): (payload: unknown) => void {
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
@@ -589,7 +412,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       if (!project) return;
       const notes = listResearchNotesFull(dataDir, projectId);
       if (notes.length === 0) {
-        saveProjectContextPack(dataDir, projectId, "", { touchUpdatedAt: false });
+        saveProjectResearchDigest(dataDir, projectId, "", { touchUpdatedAt: false });
         return;
       }
       const rt = await ensureModels().catch(() => null);
@@ -603,10 +426,10 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         ...(rt ? { models: rt.models } : {}),
       });
       if (serverClosed || !getProject(dataDir, projectId)) return;
-      saveProjectContextPack(
+      saveProjectResearchDigest(
         dataDir,
         projectId,
-        upsertProjectResearchDigest("", digest),
+        formatProjectResearchDigest(digest),
         { touchUpdatedAt: false },
       );
     } catch {
@@ -816,13 +639,11 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           title?: string;
           projectId?: string;
           markdown?: string;
-          contextPack?: string;
         }>(req);
         const created = createPost(dataDir, {
           title: body.title ?? "Untitled post",
           projectId: body.projectId,
           markdown: body.markdown,
-          contextPack: body.contextPack,
         });
         peerSync.notifyLocalDocsChanged(`Create post: ${created.meta.title}`);
         sendJson(res, 201, { post: created });
@@ -841,12 +662,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const body = await readJsonBody<{
           name?: string;
           description?: string;
-          contextPack?: string;
+          researchDigest?: string;
         }>(req);
         const project = createProject(dataDir, {
           name: body.name ?? "Untitled project",
           description: body.description,
-          contextPack: body.contextPack,
+          researchDigest: body.researchDigest,
         });
         peerSync.notifyLocalDocsChanged(`Create project: ${project.meta.name}`);
         sendJson(res, 201, { project });
@@ -874,7 +695,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           const body = await readJsonBody<{
             name?: string;
             description?: string;
-            pinnedSources?: PinnedSource[];
           }>(req);
           const project = updateProject(dataDir, projectId, body);
           peerSync.notifyLocalDocsChanged(`Update project: ${project.meta.name}`);
@@ -913,7 +733,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         let activePostId: string | undefined;
         let activeTitle = project.meta.name;
         let activeMarkdown = "";
-        let activeContextPack = "";
 
         if (activeDocument?.kind === "post") {
           const activePost = getPost(dataDir, activeDocument.postId);
@@ -921,7 +740,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             activePostId = activePost.meta.id;
             activeTitle = activePost.meta.title;
             activeMarkdown = activePost.markdown;
-            activeContextPack = activePost.contextPack;
           }
         } else if (activeDocument?.kind === "research") {
           const activeNote = getResearchNote(dataDir, projectId, activeDocument.noteId);
@@ -939,7 +757,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           projectContext: {
             id: project.meta.id,
             name: project.meta.name,
-            contextPack: project.contextPack,
+            researchDigest: project.researchDigest,
             researchNotes,
             siblingDrafts,
             posts: projectPosts,
@@ -947,7 +765,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           activePostId,
           activeTitle,
           activeMarkdown,
-          activeContextPack,
           readSiblingDraft: (draftId: string) => {
             if (!allowedPostIds.has(draftId)) return null;
             const sib = getPost(dataDir, draftId);
@@ -1327,7 +1144,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             harnessKey: threadKey,
             postTitle: activeBundle.activeTitle,
             markdown: activeBundle.activeMarkdown,
-            contextPack: activeBundle.activeContextPack,
             project: activeBundle.projectContext,
             activeDocument: body.activeDocument,
             history: thread.messages,
@@ -1490,7 +1306,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             harnessKey: threadKey,
             postTitle: activeBundle.activeTitle,
             markdown: activeBundle.activeMarkdown,
-            contextPack: activeBundle.activeContextPack,
             project: activeBundle.projectContext,
             activeDocument: body.activeDocument,
             history: truncated.priorTurnsBeforeUser,
@@ -1895,50 +1710,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         return;
       }
 
-      const projPackMatch = pathname.match(/^\/api\/projects\/([^/]+)\/context-pack$/);
-      if (projPackMatch && method === "PUT") {
-        const projectId = decodeURIComponent(projPackMatch[1]);
-        const body = await readJsonBody<{ contextPack: string }>(req);
-        const project = saveProjectContextPack(dataDir, projectId, body.contextPack ?? "");
-        peerSync.notifyLocalDocsChanged(`Update project context: ${projectId}`);
-        sendJson(res, 200, { project });
-        return;
-      }
-
-      const projDistillMatch = pathname.match(
-        /^\/api\/projects\/([^/]+)\/context-pack\/distill$/,
-      );
-      if (projDistillMatch && method === "POST") {
-        const projectId = decodeURIComponent(projDistillMatch[1]);
-        const project = getProject(dataDir, projectId);
-        if (!project) {
-          sendJson(res, 404, { error: "Project not found" });
-          return;
-        }
-        const notes = listResearchNotesFull(dataDir, projectId);
-        if (notes.length === 0) {
-          sendJson(res, 200, { project });
-          return;
-        }
-        const rt = await ensureModels();
-        const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
-        await ensureMlxForSlot(resolved, "editorial", "await").catch(() => {});
-        const combined = notes
-          .map((n) => `## ${n.title}\n${n.markdown}`)
-          .join("\n\n");
-        const digest = await distillSourceContent({
-          title: project.meta.name,
-          sourceLabel: `${notes.length} project research note(s)`,
-          rawText: combined,
-          settings: resolved,
-          models: rt.models,
-        });
-        const nextPack = upsertProjectResearchDigest(project.contextPack, digest);
-        const updated = saveProjectContextPack(dataDir, projectId, nextPack);
-        sendJson(res, 200, { project: updated });
-        return;
-      }
-
       const projResearchMatch = pathname.match(/^\/api\/projects\/([^/]+)\/research$/);
       if (projResearchMatch) {
         const projectId = decodeURIComponent(projResearchMatch[1]);
@@ -2038,44 +1809,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         }
       }
 
-      const projCtxActionMatch = pathname.match(
-        /^\/api\/projects\/([^/]+)\/context-pack\/(status|pin|unpin|refresh)$/,
-      );
-      if (projCtxActionMatch) {
-        const projectId = decodeURIComponent(projCtxActionMatch[1]);
-        const action = projCtxActionMatch[2] as "status" | "pin" | "unpin" | "refresh";
-        const expectedMethod = action === "status" ? "GET" : "POST";
-        if (method === expectedMethod) {
-          const project = getProject(dataDir, projectId);
-          if (!project) {
-            sendJson(res, 404, { error: "Project not found" });
-            return;
-          }
-          const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
-          await handleContextPackAction(
-            action,
-            req,
-            res,
-            {
-              entityKey: "project",
-              notFoundLabel: "Project not found",
-              contextPack: project.contextPack,
-              pinnedSources: project.meta.pinnedSources,
-              save: (nextPack, nextPinned) => {
-                saveProjectContextPack(dataDir, projectId, nextPack);
-                const updated = updateProject(dataDir, projectId, {
-                  pinnedSources: nextPinned,
-                });
-                return { ...updated, contextPack: nextPack };
-              },
-            },
-            resolved,
-            mcpManager,
-          );
-          return;
-        }
-      }
-
       const postMatch = pathname.match(/^\/api\/posts\/([^/]+)$/);
       if (postMatch) {
         const postId = decodeURIComponent(postMatch[1]);
@@ -2104,7 +1837,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           title?: string;
           projectId?: string | null;
           markdown?: string;
-          pinnedSources?: PostMeta["pinnedSources"];
           expectedUpdatedAt?: string;
         }>(req);
         if (body.expectedUpdatedAt) {
@@ -2122,54 +1854,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         peerSync.notifyLocalDocsChanged(`Update post: ${post.meta.title}`);
         sendJson(res, 200, { post });
         return;
-      }
-
-      const contextPackMatch = pathname.match(/^\/api\/posts\/([^/]+)\/context-pack$/);
-      if (contextPackMatch && method === "PUT") {
-        const postId = decodeURIComponent(contextPackMatch[1]);
-        const body = await readJsonBody<{ contextPack: string }>(req);
-        const post = saveContextPack(dataDir, postId, body.contextPack ?? "");
-        peerSync.notifyLocalDocsChanged(`Update post context: ${postId}`);
-        sendJson(res, 200, { post });
-        return;
-      }
-
-      const postCtxActionMatch = pathname.match(
-        /^\/api\/posts\/([^/]+)\/context-pack\/(status|pin|unpin|refresh)$/,
-      );
-      if (postCtxActionMatch) {
-        const postId = decodeURIComponent(postCtxActionMatch[1]);
-        const action = postCtxActionMatch[2] as "status" | "pin" | "unpin" | "refresh";
-        const expectedMethod = action === "status" ? "GET" : "POST";
-        if (method === expectedMethod) {
-          const post = getPost(dataDir, postId);
-          if (!post) {
-            sendJson(res, 404, { error: "Post not found" });
-            return;
-          }
-          const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
-          await handleContextPackAction(
-            action,
-            req,
-            res,
-            {
-              entityKey: "post",
-              notFoundLabel: "Post not found",
-              contextPack: post.contextPack,
-              pinnedSources: post.meta.pinnedSources,
-              save: (nextPack, nextPinned) => {
-                saveContextPack(dataDir, postId, nextPack);
-                const updated = savePostDraft(dataDir, postId, {
-                  pinnedSources: nextPinned,
-                });
-                return { ...updated, contextPack: nextPack };
-              },
-            },
-            resolved,
-            mcpManager,
-          );
-          return;
-        }
       }
 
       if (pathname === "/api/mcp/status" && method === "GET") {
@@ -2259,7 +1943,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           | {
               id: string;
               name: string;
-              contextPack: string;
+              researchDigest: string;
               researchNotes: ReturnType<typeof listResearchNotesFull>;
               siblingDrafts: Array<{ id: string; title: string }>;
             }
@@ -2273,7 +1957,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             projectContext = {
               id: project.meta.id,
               name: project.meta.name,
-              contextPack: project.contextPack,
+              researchDigest: project.researchDigest,
               researchNotes: listResearchNotesFull(dataDir, project.meta.id),
               siblingDrafts,
             };
@@ -2303,7 +1987,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             postId,
             postTitle: post.meta.title,
             markdown: post.markdown,
-            contextPack: post.contextPack,
             project: projectContext,
             history: post.chatMessages,
             userContent: userMessage.content,
@@ -2447,7 +2130,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           | {
               id: string;
               name: string;
-              contextPack: string;
+              researchDigest: string;
               researchNotes: ReturnType<typeof listResearchNotesFull>;
               siblingDrafts: Array<{ id: string; title: string }>;
             }
@@ -2461,7 +2144,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             projectContext = {
               id: project.meta.id,
               name: project.meta.name,
-              contextPack: project.contextPack,
+              researchDigest: project.researchDigest,
               researchNotes: listResearchNotesFull(dataDir, project.meta.id),
               siblingDrafts,
             };
@@ -2488,7 +2171,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             postId,
             postTitle: post.meta.title,
             markdown: post.markdown,
-            contextPack: post.contextPack,
             project: projectContext,
             history: post.chatMessages,
             userContent: userMessage.content,
@@ -2990,8 +2672,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           messages?: Array<{ role: string; content: string }>;
           chatTemplateKwargs?: Record<string, unknown>;
           postId?: string;
-          contextPack?: string;
-          projectContextPack?: string;
+          projectResearchDigest?: string;
           prefix?: string;
           suffix?: string;
         };
@@ -3026,9 +2707,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             prefix: body.prefix ?? post.markdown,
             suffix: body.suffix ?? "",
             cursorOffset: (body.prefix ?? post.markdown).length,
-            contextPack: body.contextPack ?? post.contextPack,
             projectName: project?.meta.name,
-            projectContextPack: body.projectContextPack ?? project?.contextPack,
+            projectResearchDigest:
+              body.projectResearchDigest ?? project?.researchDigest,
             recentChatTurns: [],
             recentEdits: [],
             cadence: "standard",
@@ -3069,13 +2750,13 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const body = await readJsonBody<
           TabCompletionRequest & { overrideSettings?: Partial<WorkspaceSettings> }
         >(req);
-        if (body.projectContextPack === undefined && body.postId && body.postId !== "__playground__") {
+        if (body.projectResearchDigest === undefined && body.postId && body.postId !== "__playground__") {
           const post = getPost(dataDir, body.postId);
           if (post?.meta.projectId) {
             const proj = getProject(dataDir, post.meta.projectId);
             if (proj) {
               body.projectName = proj.meta.name;
-              body.projectContextPack = proj.contextPack;
+              body.projectResearchDigest = proj.researchDigest;
             }
           }
         }
@@ -3142,13 +2823,13 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const body = await readJsonBody<
           TabCompletionRequest & { overrideSettings?: Partial<WorkspaceSettings> }
         >(req);
-        if (body.projectContextPack === undefined && body.postId && body.postId !== "__playground__") {
+        if (body.projectResearchDigest === undefined && body.postId && body.postId !== "__playground__") {
           const post = getPost(dataDir, body.postId);
           if (post?.meta.projectId) {
             const proj = getProject(dataDir, post.meta.projectId);
             if (proj) {
               body.projectName = proj.meta.name;
-              body.projectContextPack = proj.contextPack;
+              body.projectResearchDigest = proj.researchDigest;
             }
           }
         }
@@ -3206,13 +2887,13 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
 
       if (pathname === "/api/tab/next-edit" && method === "POST") {
         const body = await readJsonBody<NextEditRequest>(req);
-        if (body.projectContextPack === undefined && body.postId) {
+        if (body.projectResearchDigest === undefined && body.postId) {
           const post = getPost(dataDir, body.postId);
           if (post?.meta.projectId) {
             const proj = getProject(dataDir, post.meta.projectId);
             if (proj) {
               body.projectName = proj.meta.name;
-              body.projectContextPack = proj.contextPack;
+              body.projectResearchDigest = proj.researchDigest;
             }
           }
         }
@@ -3246,13 +2927,13 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
 
       if (pathname === "/api/edit/cmd-k" && method === "POST") {
         const body = await readJsonBody<CmdKRequest>(req);
-        if (body.projectContextPack === undefined && body.postId) {
+        if (body.projectResearchDigest === undefined && body.postId) {
           const post = getPost(dataDir, body.postId);
           if (post?.meta.projectId) {
             const proj = getProject(dataDir, post.meta.projectId);
             if (proj) {
               body.projectName = proj.meta.name;
-              body.projectContextPack = proj.contextPack;
+              body.projectResearchDigest = proj.researchDigest;
             }
           }
         }

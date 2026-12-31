@@ -80,10 +80,9 @@ export async function predictNextEdit(
     "",
     "## Voice Profile",
     voice.styleRules.trim(),
-    req.projectContextPack?.trim()
-      ? `\n## Project Context Pack (${req.projectName?.trim() || "Project"})\n${req.projectContextPack.trim().slice(0, 4000)}`
+    req.projectResearchDigest?.trim()
+      ? `\n## Project Research (${req.projectName?.trim() || "Project"})\n${req.projectResearchDigest.trim().slice(0, 4000)}`
       : "",
-    req.contextPack.trim() ? `\n## Context Pack\n${req.contextPack.trim().slice(0, 4000)}` : "",
     "",
     "Output strict JSON ONLY (no prose, no markdown fences):",
     '- Either {"none": true}',
@@ -223,10 +222,9 @@ export async function runCmdKEdit(
     "## Voice Profile",
     voice.styleRules.trim(),
     voice.excerpts.trim() ? `\n### Reference Excerpts\n${voice.excerpts.trim()}` : "",
-    req.projectContextPack?.trim()
-      ? `\n## Project Context Pack (${req.projectName?.trim() || "Project"})\n${req.projectContextPack.trim().slice(0, 5000)}`
+    req.projectResearchDigest?.trim()
+      ? `\n## Project Research (${req.projectName?.trim() || "Project"})\n${req.projectResearchDigest.trim().slice(0, 5000)}`
       : "",
-    req.contextPack.trim() ? `\n## Context Pack\n${req.contextPack.trim().slice(0, 5000)}` : "",
     "",
     'Output strict JSON ONLY: {"replacementText": "<rewritten plain text>", "summary": "<short 3-8 word summary of change>"}',
   ]

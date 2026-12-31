@@ -43,7 +43,6 @@ export function PlaygroundSection({ draft }: PlaygroundSectionProps) {
           prefix: testPrefix,
           suffix: "",
           cursorOffset: testPrefix.length,
-          contextPack: "",
           recentChatTurns: [],
           recentEdits: [],
           cadence: "standard",

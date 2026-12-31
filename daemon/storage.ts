@@ -7,9 +7,9 @@ import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 import {
   buildCombinedResearchText,
   deterministicDistill,
-  extractManualContextPackText,
-  upsertProjectResearchDigest,
-} from "./context-pack.ts";
+  extractLegacyManualContextText,
+  formatProjectResearchDigest,
+} from "./research-digest.ts";
 import {
   INBOX_PROJECT_ID,
   type AppliedResearchWrite,
@@ -19,7 +19,6 @@ import {
   type ChatThreadBundle,
   type ChatThreadMeta,
   type ChatToolTrace,
-  type PinnedSource,
   type PostBundle,
   type PostMeta,
   type ProjectBundle,
@@ -208,7 +207,6 @@ function readProjectMetaFile(projectDir: string): ProjectMeta | null {
       ...(isDefault ? { isDefault: true } : {}),
       createdAt: parsed?.createdAt || now,
       updatedAt: parsed?.updatedAt || now,
-      pinnedSources: Array.isArray(parsed?.pinnedSources) ? parsed.pinnedSources : [],
     };
   } catch {
     return null;
@@ -252,7 +250,6 @@ function serializeDraft(
     title: meta.title,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
-    pinnedSources: meta.pinnedSources,
     ...extraFrontmatter,
   };
   if (meta.projectId) cleanMeta.projectId = meta.projectId;
@@ -386,7 +383,6 @@ export function listPosts(dataDir: string): PostMeta[] {
         : {}),
       createdAt: meta.createdAt || now,
       updatedAt: meta.updatedAt || now,
-      pinnedSources: Array.isArray(meta.pinnedSources) ? meta.pinnedSources : [],
     });
   }
   posts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -399,7 +395,6 @@ export function createPost(
     title: string;
     projectId?: string;
     markdown?: string;
-    contextPack?: string;
   },
 ): PostBundle {
   const root = postsRoot(dataDir);
@@ -423,20 +418,16 @@ export function createPost(
     projectId,
     createdAt: now,
     updatedAt: now,
-    pinnedSources: [],
   };
   const postDir = path.join(root, slug);
   ensureDir(postDir);
   ensureDir(path.join(postDir, "assets"));
   ensureDir(path.join(postDir, "snapshots"));
   const markdown = input.markdown ?? "";
-  const contextPack = input.contextPack ?? "";
   fs.writeFileSync(path.join(postDir, "draft.md"), serializeDraft(meta, markdown), "utf8");
-  fs.writeFileSync(path.join(postDir, "context-pack.md"), contextPack, "utf8");
   return {
     meta,
     markdown,
-    contextPack,
     chatMessages: [],
     snapshots: [],
   };
@@ -457,18 +448,12 @@ export function getPost(dataDir: string, postId: string): PostBundle | null {
       : {}),
     createdAt: meta.createdAt || now,
     updatedAt: meta.updatedAt || now,
-    pinnedSources: Array.isArray(meta.pinnedSources) ? meta.pinnedSources : [],
   };
-  const contextPackPath = path.join(postDir, "context-pack.md");
-  const contextPack = fs.existsSync(contextPackPath)
-    ? fs.readFileSync(contextPackPath, "utf8")
-    : "";
   const chatMessages = readChatMessages(path.join(postDir, "chat.jsonl"));
   const snapshots = readSnapshotsIndex(path.join(postDir, "snapshots"));
   return {
     meta: normalizedMeta,
     markdown: body,
-    contextPack,
     chatMessages,
     snapshots,
   };
@@ -481,7 +466,6 @@ export function savePostDraft(
     title?: string;
     projectId?: string | null;
     markdown?: string;
-    pinnedSources?: PostMeta["pinnedSources"];
   },
 ): PostBundle {
   const existing = getPost(dataDir, postId);
@@ -499,10 +483,6 @@ export function savePostDraft(
     ...existing.meta,
     title: update.title !== undefined ? update.title : existing.meta.title,
     ...(nextProjectId ? { projectId: nextProjectId } : {}),
-    pinnedSources:
-      update.pinnedSources !== undefined
-        ? update.pinnedSources
-        : existing.meta.pinnedSources,
     updatedAt: new Date().toISOString(),
   };
   if (!nextProjectId) {
@@ -520,19 +500,6 @@ export function savePostDraft(
     meta: nextMeta,
     markdown: nextMarkdown,
   };
-}
-
-export function saveContextPack(
-  dataDir: string,
-  postId: string,
-  contextPack: string,
-): PostBundle {
-  const existing = getPost(dataDir, postId);
-  if (!existing) throw new Error(`Post not found: ${postId}`);
-  const postDir = resolvePostDir(dataDir, postId);
-  fs.writeFileSync(path.join(postDir, "context-pack.md"), contextPack, "utf8");
-  const updated = savePostDraft(dataDir, postId, {});
-  return { ...updated, contextPack };
 }
 
 export function deletePost(dataDir: string, postId: string): boolean {
@@ -590,16 +557,15 @@ export function ensureInboxProject(dataDir: string): ProjectBundle {
     isDefault: true,
     createdAt: epoch,
     updatedAt: epoch,
-    pinnedSources: [],
   };
   writeProjectMetaFile(projectDir, meta);
-  fs.writeFileSync(path.join(projectDir, "context-pack.md"), "", "utf8");
-  return { meta, contextPack: "", researchNotes: [], chatThreads: [] };
+  fs.writeFileSync(path.join(projectDir, "research-digest.md"), "", "utf8");
+  return { meta, researchDigest: "", researchNotes: [], chatThreads: [] };
 }
 
 export function createProject(
   dataDir: string,
-  input: { name: string; description?: string; contextPack?: string },
+  input: { name: string; description?: string; researchDigest?: string },
 ): ProjectBundle {
   const root = projectsRoot(dataDir);
   ensureDir(root);
@@ -618,16 +584,15 @@ export function createProject(
     ...(input.description?.trim() ? { description: input.description.trim() } : {}),
     createdAt: now,
     updatedAt: now,
-    pinnedSources: [],
   };
   const projectDir = path.join(root, slug);
   ensureDir(projectDir);
   ensureDir(path.join(projectDir, "research"));
   ensureDir(path.join(projectDir, "assets"));
   writeProjectMetaFile(projectDir, meta);
-  const contextPack = input.contextPack ?? "";
-  fs.writeFileSync(path.join(projectDir, "context-pack.md"), contextPack, "utf8");
-  return { meta, contextPack, researchNotes: [], chatThreads: [] };
+  const researchDigest = input.researchDigest ?? "";
+  fs.writeFileSync(path.join(projectDir, "research-digest.md"), researchDigest, "utf8");
+  return { meta, researchDigest, researchNotes: [], chatThreads: [] };
 }
 
 export function listResearchNotes(
@@ -676,19 +641,22 @@ export function getProject(
   const projectDir = resolveProjectDir(dataDir, projectId);
   const meta = readProjectMetaFile(projectDir);
   if (!meta) return null;
-  const contextPackPath = path.join(projectDir, "context-pack.md");
-  const contextPack = fs.existsSync(contextPackPath)
-    ? fs.readFileSync(contextPackPath, "utf8")
-    : "";
+  const digestPath = path.join(projectDir, "research-digest.md");
+  const legacyPackPath = path.join(projectDir, "context-pack.md");
+  const researchDigest = fs.existsSync(digestPath)
+    ? fs.readFileSync(digestPath, "utf8")
+    : fs.existsSync(legacyPackPath)
+      ? fs.readFileSync(legacyPackPath, "utf8")
+      : "";
   const researchNotes = listResearchNotes(dataDir, projectId);
   const chatThreads = listProjectChatThreads(dataDir, projectId);
-  return { meta, contextPack, researchNotes, chatThreads };
+  return { meta, researchDigest, researchNotes, chatThreads };
 }
 
 export function updateProject(
   dataDir: string,
   projectId: string,
-  update: { name?: string; description?: string; pinnedSources?: PinnedSource[] },
+  update: { name?: string; description?: string },
 ): ProjectBundle {
   const existing = getProject(dataDir, projectId);
   if (!existing) throw new Error(`Project not found: ${projectId}`);
@@ -699,10 +667,6 @@ export function updateProject(
       update.description !== undefined
         ? update.description.trim() || undefined
         : existing.meta.description,
-    pinnedSources:
-      update.pinnedSources !== undefined
-        ? update.pinnedSources
-        : existing.meta.pinnedSources,
     updatedAt: new Date().toISOString(),
   };
   if (!nextMeta.description) delete nextMeta.description;
@@ -711,21 +675,21 @@ export function updateProject(
   return { ...existing, meta: nextMeta };
 }
 
-export function saveProjectContextPack(
+export function saveProjectResearchDigest(
   dataDir: string,
   projectId: string,
-  contextPack: string,
+  researchDigest: string,
   options?: { touchUpdatedAt?: boolean },
 ): ProjectBundle {
   const existing = getProject(dataDir, projectId);
   if (!existing) throw new Error(`Project not found: ${projectId}`);
   const projectDir = resolveProjectDir(dataDir, projectId);
-  fs.writeFileSync(path.join(projectDir, "context-pack.md"), contextPack, "utf8");
+  fs.writeFileSync(path.join(projectDir, "research-digest.md"), researchDigest, "utf8");
   if (options?.touchUpdatedAt === false) {
-    return { ...existing, contextPack };
+    return { ...existing, researchDigest };
   }
   const updated = updateProject(dataDir, projectId, {});
-  return { ...updated, contextPack };
+  return { ...updated, researchDigest };
 }
 
 export function deleteProject(dataDir: string, projectId: string): boolean {
@@ -762,29 +726,35 @@ export function migrateProjectWorkspace(dataDir: string): void {
     );
   }
 
-  // Preserve any hand-written legacy Context Pack text as an imported Research note.
+  // Migrate legacy projects/<id>/context-pack.md into Research notes + research-digest.md.
   for (const projMeta of listProjects(dataDir)) {
-    const bundle = getProject(dataDir, projMeta.id);
-    if (!bundle) continue;
-    const manualText = extractManualContextPackText(bundle.contextPack);
-    if (!manualText) continue;
-    createResearchNote(dataDir, projMeta.id, {
-      title: "Imported Context",
-      markdown: manualText,
-      source: "legacy-context-pack",
-    });
+    const projectDir = resolveProjectDir(dataDir, projMeta.id);
+    const legacyPackPath = path.join(projectDir, "context-pack.md");
+    if (!fs.existsSync(legacyPackPath)) continue;
+    const rawLegacy = fs.readFileSync(legacyPackPath, "utf8");
+    const manualText = extractLegacyManualContextText(rawLegacy);
+    if (manualText) {
+      createResearchNote(dataDir, projMeta.id, {
+        title: "Imported Context",
+        markdown: manualText,
+        source: "legacy-context-pack",
+      });
+    }
     const notes = listResearchNotesFull(dataDir, projMeta.id);
-    const digest = deterministicDistill(
-      bundle.meta.name,
-      "project research",
-      buildCombinedResearchText(notes),
-    );
-    saveProjectContextPack(
-      dataDir,
-      projMeta.id,
-      upsertProjectResearchDigest("", digest),
-      { touchUpdatedAt: false },
-    );
+    const nextDigest =
+      notes.length > 0
+        ? formatProjectResearchDigest(
+            deterministicDistill(
+              projMeta.name,
+              "project research",
+              buildCombinedResearchText(notes),
+            ),
+          )
+        : "";
+    saveProjectResearchDigest(dataDir, projMeta.id, nextDigest, {
+      touchUpdatedAt: false,
+    });
+    fs.rmSync(legacyPackPath, { force: true });
   }
 
   // Migrate legacy per-post chat.jsonl files into their parent project's Chats list.
@@ -1008,17 +978,6 @@ export function applyResearchUpdate(
 ): { project: ProjectBundle; note?: ResearchNote } {
   const project = getProject(dataDir, projectId);
   if (!project) throw new Error(`Project not found: ${projectId}`);
-
-  if (input.action === "update_context_pack") {
-    const incoming = input.content.trim();
-    const nextPack =
-      input.noteId === "__replace__"
-        ? incoming
-        : project.contextPack.trim()
-          ? `${project.contextPack.trimEnd()}\n\n### ${input.title.trim() || "Updated notes"}\n${incoming}\n`
-          : `### ${input.title.trim() || "Updated notes"}\n${incoming}\n`;
-    return { project: saveProjectContextPack(dataDir, projectId, nextPack) };
-  }
 
   // Locate target note by explicit noteId or case-insensitive title match.
   const findTarget = (): ResearchNote | null => {
@@ -2133,7 +2092,7 @@ export function appendTrajectoryEvent(
 
   const snapshotPayload = JSON.stringify({
     docMarkdown: input.docSnapshot,
-    contextPack: input.contextPack,
+    researchDigest: input.researchDigest ?? "",
   });
   const contextRef = createHash("sha256").update(snapshotPayload).digest("hex");
   const snapshotPath = path.join(snapshotsDir, `${contextRef}.json`);
@@ -2262,10 +2221,10 @@ With **Anvil**, Tab autocomplete stays quiet while you are mid-word and surfaces
     "project research",
     buildCombinedResearchText(notes),
   );
-  saveProjectContextPack(
+  saveProjectResearchDigest(
     dataDir,
     INBOX_PROJECT_ID,
-    upsertProjectResearchDigest("", digest),
+    formatProjectResearchDigest(digest),
     { touchUpdatedAt: false },
   );
 }

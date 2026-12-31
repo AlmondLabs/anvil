@@ -83,8 +83,7 @@ interface RichEditorProps {
   postId: string;
   initialMarkdown: string;
   projectName?: string;
-  projectContextPack?: string;
-  contextPack: string;
+  projectResearchDigest?: string;
   recentChatTurns: ChatMessage[];
   cadence: CadenceMode;
   pageFont?: PageFontMode;
@@ -159,8 +158,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       postId,
       initialMarkdown,
       projectName,
-      projectContextPack,
-      contextPack,
+      projectResearchDigest,
       recentChatTurns,
       cadence,
       pageFont = "default",
@@ -192,8 +190,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       isResearch,
       postId,
       projectName,
-      projectContextPack,
-      contextPack,
+      projectResearchDigest,
       recentChatTurns,
       cadence,
       onUploadImage,
@@ -210,8 +207,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
       isResearch,
       postId,
       projectName,
-      projectContextPack,
-      contextPack,
+      projectResearchDigest,
       recentChatTurns,
       cadence,
       onUploadImage,
@@ -377,8 +373,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
                 cursorOffset: ctx.cursorOffset,
                 editableRegionBefore: ctx.editableRegionBefore,
                 projectName: current.projectName,
-                projectContextPack: current.projectContextPack,
-                contextPack: current.contextPack,
+                projectResearchDigest: current.projectResearchDigest,
                 recentChatTurns: current.recentChatTurns,
                 recentEdits: editor
                   ? getEditHistorySnapshot(editor.state)
@@ -424,7 +419,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               kind: "tab",
               timestamp: new Date().toISOString(),
               docSnapshot,
-              contextPack: current.contextPack,
+              researchDigest: current.projectResearchDigest ?? "",
               recentEdits: editor
                 ? getEditHistorySnapshot(editor.state)
                 : historyRef.current,
@@ -458,7 +453,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               kind: diff.source,
               timestamp: new Date().toISOString(),
               docSnapshot,
-              contextPack: current.contextPack,
+              researchDigest: current.projectResearchDigest ?? "",
               recentEdits: editor
                 ? getEditHistorySnapshot(editor.state)
                 : historyRef.current,
@@ -502,8 +497,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
                 activeBlockIndex: ctx.activeBlockIndex,
                 recentEdits: ctx.recentEdits,
                 projectName: current.projectName,
-                projectContextPack: current.projectContextPack,
-                contextPack: current.contextPack,
+                projectResearchDigest: current.projectResearchDigest,
               },
               signal,
             );
@@ -520,7 +514,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               kind: "next_edit",
               timestamp: new Date().toISOString(),
               docSnapshot,
-              contextPack: current.contextPack,
+              researchDigest: current.projectResearchDigest ?? "",
               recentEdits: editor
                 ? getEditHistorySnapshot(editor.state)
                 : historyRef.current,
@@ -669,8 +663,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
           selectedText: cmdKTarget.selectedText,
           docMarkdown,
           projectName: current.projectName,
-          projectContextPack: current.projectContextPack,
-          contextPack: current.contextPack,
+          projectResearchDigest: current.projectResearchDigest,
           recentChatTurns: current.recentChatTurns,
         });
         if (res.error) {

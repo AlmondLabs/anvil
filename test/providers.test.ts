@@ -753,7 +753,6 @@ describe("Durable SQLite chat, parked approvals, workspace tools & pi-images", (
         postId: "post-live",
         postTitle: "Live Approval Essay",
         markdown: "Draft paragraph.",
-        contextPack: "",
         history: [],
         userContent: "Run mutate",
         mcpManager: fakeMcp,
@@ -814,11 +813,10 @@ describe("Durable SQLite chat, parked approvals, workspace tools & pi-images", (
       settings: DEFAULT_SETTINGS,
       postTitle: "Long Essay",
       markdown: longDraft,
-      contextPack: "",
       project: {
         id: "proj-1",
         name: "Project",
-        contextPack: "",
+        researchDigest: "",
         researchNotes: [
           {
             id: "note-1",

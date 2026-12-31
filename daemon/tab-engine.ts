@@ -197,19 +197,11 @@ export function buildTabPrompt(
     staticParts.push("", "### Reference Excerpts", voiceProfile.excerpts.trim());
   }
 
-  if (req.projectContextPack && req.projectContextPack.trim().length > 0) {
+  if (req.projectResearchDigest && req.projectResearchDigest.trim().length > 0) {
     staticParts.push(
       "",
-      `## Project Context Pack (${req.projectName?.trim() || "Project"}, shared across drafts)`,
-      req.projectContextPack.trim(),
-    );
-  }
-
-  if (req.contextPack.trim().length > 0) {
-    staticParts.push(
-      "",
-      "## Draft Context Pack (cache-stable)",
-      req.contextPack.trim(),
+      `## Project Research (${req.projectName?.trim() || "Project"}, shared across drafts)`,
+      req.projectResearchDigest.trim(),
     );
   }
 
@@ -312,13 +304,10 @@ export function buildBaseTabPrompt(
   if (voiceProfile.excerpts.trim().length > 0) {
     sectionsBeforeDraft.push(`### Style Reference\n${voiceProfile.excerpts.trim()}`);
   }
-  if (req.projectContextPack && req.projectContextPack.trim().length > 0) {
+  if (req.projectResearchDigest && req.projectResearchDigest.trim().length > 0) {
     sectionsBeforeDraft.push(
-      `### Project Research (${req.projectName?.trim() || "Project"})\n${req.projectContextPack.trim()}`,
+      `### Project Research (${req.projectName?.trim() || "Project"})\n${req.projectResearchDigest.trim()}`,
     );
-  }
-  if (req.contextPack.trim().length > 0) {
-    sectionsBeforeDraft.push(`### Research Notes\n${req.contextPack.trim()}`);
   }
   if (laterSections.length > 0) {
     sectionsBeforeDraft.push(`### Later Sections\n${laterSections}`);

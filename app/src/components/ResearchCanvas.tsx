@@ -185,7 +185,6 @@ export function ResearchCanvas({
         mode="research"
         postId={note.id}
         initialMarkdown={note.markdown}
-        contextPack=""
         recentChatTurns={[]}
         cadence="off"
         pageFont={pageFont}

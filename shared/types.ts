@@ -222,29 +222,6 @@ export interface ClearSecretsInput {
   mcpServers?: string[];
 }
 
-export type PinnedSourceKind = "mcp-resource" | "mcp-tool";
-
-export interface PinnedSource {
-  id: string;
-  kind: PinnedSourceKind;
-  title: string;
-  serverId?: string;
-  serverName?: string;
-  resourceUri?: string;
-  toolName?: string;
-  toolArgs?: Record<string, unknown>;
-  updatedAt?: string;
-  pinnedAt?: string;
-  sourceHash?: string;
-}
-
-export interface ContextPackStaleStatus {
-  reachable: boolean;
-  staleIds: string[];
-  unreachableServerIds: string[];
-  error?: string;
-}
-
 export const INBOX_PROJECT_ID = "inbox";
 
 export interface ProjectMeta {
@@ -255,7 +232,6 @@ export interface ProjectMeta {
   isDefault?: boolean;
   createdAt: string;
   updatedAt: string;
-  pinnedSources: PinnedSource[];
 }
 
 export interface ResearchNoteMeta {
@@ -335,7 +311,7 @@ export type ChatActiveDocumentContext =
 
 export interface ProjectBundle {
   meta: ProjectMeta;
-  contextPack: string;
+  researchDigest: string;
   researchNotes: ResearchNoteMeta[];
   chatThreads: ChatThreadMeta[];
 }
@@ -343,8 +319,7 @@ export interface ProjectBundle {
 export type ResearchUpdateAction =
   | "create_note"
   | "append_note"
-  | "replace_note"
-  | "update_context_pack";
+  | "replace_note";
 
 export interface ProposedResearchUpdate {
   id: string;
@@ -377,7 +352,6 @@ export interface PostMeta {
   projectId?: string;
   createdAt: string;
   updatedAt: string;
-  pinnedSources: PinnedSource[];
 }
 
 export interface SnapshotMeta {
@@ -452,7 +426,6 @@ export interface ChatMessage {
 export interface PostBundle {
   meta: PostMeta;
   markdown: string;
-  contextPack: string;
   chatMessages: ChatMessage[];
   snapshots: SnapshotMeta[];
 }
@@ -472,8 +445,7 @@ export interface TabCompletionRequest {
   cursorOffset: number;
   editableRegionBefore?: string;
   projectName?: string;
-  projectContextPack?: string;
-  contextPack: string;
+  projectResearchDigest?: string;
   recentChatTurns: ChatMessage[];
   recentEdits: EditDiffEntry[];
   cadence: CadenceMode;
@@ -502,8 +474,7 @@ export interface NextEditRequest {
   activeBlockIndex: number;
   recentEdits: EditDiffEntry[];
   projectName?: string;
-  projectContextPack?: string;
-  contextPack: string;
+  projectResearchDigest?: string;
 }
 
 export interface NextEditSuggestion {
@@ -527,8 +498,7 @@ export interface CmdKRequest {
   selectedText: string;
   docMarkdown: string;
   projectName?: string;
-  projectContextPack?: string;
-  contextPack: string;
+  projectResearchDigest?: string;
   recentChatTurns: ChatMessage[];
 }
 
@@ -566,7 +536,7 @@ export interface TrajectoryEventInput {
   kind: TrajectoryKind;
   timestamp: string;
   docSnapshot: string;
-  contextPack: string;
+  researchDigest?: string;
   recentEdits: EditDiffEntry[];
   editableRegionBefore: string;
   cursorOffset: number;

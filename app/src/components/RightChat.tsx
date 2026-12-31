@@ -272,7 +272,6 @@ const ACTION_LABELS: Record<ResearchUpdateAction, string> = {
   create_note: "New research note",
   append_note: "Append to note",
   replace_note: "Replace note",
-  update_context_pack: "Update project notes",
 };
 
 interface RightChatProps {

@@ -296,12 +296,11 @@ export function useWorkspace() {
   }, [mlxStatus?.state, refreshProviderCatalog, showToast]);
 
   // Background-warm the active draft's pinned prefix + Metal kernels on MLX sidecar
-  // when switching drafts, models, voice excerpts, or Context Packs (never on typing).
+  // when switching drafts, models, voice excerpts, or project research digest (never on typing).
   const activePostId = activePost?.meta.id ?? "";
   const activePostProjectId = activePost?.meta.projectId ?? "";
-  const activePostContextPack = activePost?.contextPack ?? "";
-  const activeProjectContextPack = activePostProjectId
-    ? (projectBundles[activePostProjectId]?.contextPack ?? "")
+  const activeProjectResearchDigest = activePostProjectId
+    ? (projectBundles[activePostProjectId]?.researchDigest ?? "")
     : "";
   const activeVoiceExcerpts = settings.voiceProfile.excerpts ?? "";
   const inlineProvider = settings.inlineModel.provider;
@@ -321,8 +320,7 @@ export function useWorkspace() {
       activePostId,
       activePostProjectId,
       inlineModel,
-      activePostContextPack,
-      activeProjectContextPack,
+      activeProjectResearchDigest,
       activeVoiceExcerpts,
     ].join("\u0000");
 
@@ -334,9 +332,8 @@ export function useWorkspace() {
       void apiWarmMlxPrefix(
         {
           postId: activePostId,
-          contextPack: activePostContextPack,
           ...(activePostProjectId
-            ? { projectContextPack: activeProjectContextPack }
+            ? { projectResearchDigest: activeProjectResearchDigest }
             : {}),
         },
         controller.signal,
@@ -353,8 +350,7 @@ export function useWorkspace() {
     mlxStatus?.state,
     activePostId,
     activePostProjectId,
-    activePostContextPack,
-    activeProjectContextPack,
+    activeProjectResearchDigest,
     activeVoiceExcerpts,
   ]);
 

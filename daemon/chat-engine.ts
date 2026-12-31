@@ -53,13 +53,12 @@ const VALID_RESEARCH_ACTIONS = new Set<ResearchUpdateAction>([
   "create_note",
   "append_note",
   "replace_note",
-  "update_context_pack",
 ]);
 
 export interface ChatProjectContext {
   id: string;
   name: string;
-  contextPack: string;
+  researchDigest: string;
   researchNotes: ResearchNote[];
   siblingDrafts: Array<{ id: string; title: string }>;
   posts?: Array<{ id: string; title: string }>;
@@ -295,11 +294,11 @@ function formatProjectContextSection(
         .join(", ")}`,
     );
   }
-  if (project.contextPack.trim()) {
+  if (project.researchDigest.trim()) {
     parts.push(
       "",
       "Background project research digest:",
-      project.contextPack.slice(0, 5000),
+      project.researchDigest.slice(0, 5000),
     );
   }
   return parts.join("\n");
@@ -365,7 +364,6 @@ export async function runCritiqueChatWithMcp(input: {
   harnessKey?: string;
   postTitle: string;
   markdown: string;
-  contextPack: string;
   project?: ChatProjectContext;
   activeDocument?: ChatActiveDocumentContext;
   history: ChatMessage[];
@@ -1161,9 +1159,6 @@ export async function runCritiqueChatWithMcp(input: {
       ),
       section("project_research", () =>
         formatProjectResearchSection(input.project),
-      ),
-      section("draft_context_pack", () =>
-        input.contextPack.trim() ? input.contextPack.slice(0, 4000) : undefined,
       ),
       section("active_draft", () =>
         formatActiveDraftSection(
