@@ -257,4 +257,70 @@ describe("generic MCP client & research distillation", () => {
     await manager.readResource(rotated, "note://one");
     expect(initCount).toBe(3);
   });
+
+  it("sanitizes tool names and disambiguates 64-char collisions without losing suffixes", async () => {
+    const calledToolNames: string[] = [];
+    const longPrefix = "a".repeat(70);
+    const longTool1 = `${longPrefix}1`;
+    const longTool2 = `${longPrefix}2`;
+    const longTool3 = `${longPrefix}3`;
+
+    const manager = new McpClientManager({
+      fetchImpl: makeStubMcpFetch({
+        [serverA.url!]: {
+          tools: [
+            { name: "web.search", description: "Search web (dot)", inputSchema: { type: "object" } },
+            { name: "web/search", description: "Search web (slash)", inputSchema: { type: "object" } },
+            { name: "github/list issues", description: "List issues", inputSchema: { type: "object" } },
+            { name: "", description: "Empty name", inputSchema: { type: "object" } },
+            { name: longTool1, description: "Long 1", inputSchema: { type: "object" } },
+            { name: longTool2, description: "Long 2", inputSchema: { type: "object" } },
+            { name: longTool3, description: "Long 3", inputSchema: { type: "object" } },
+          ],
+          callTool: (name) => {
+            calledToolNames.push(name);
+            return { content: [{ type: "text", text: `called:${name}` }] };
+          },
+        },
+      }),
+    });
+
+    const { tools, byCallName } = await manager.discoverAllTools([serverA]);
+    const validNameRe = /^[a-zA-Z0-9_-]{1,64}$/;
+
+    expect(tools).toHaveLength(7);
+    for (const tool of tools) {
+      expect(tool.callName).toMatch(validNameRe);
+      expect(tool.callName.length).toBeLessThanOrEqual(64);
+    }
+
+    // Special-character and empty names are sanitized; collisions get numeric suffixes.
+    expect(tools.slice(0, 4).map((t) => t.callName)).toEqual([
+      "notes__web_search",
+      "notes__web_search_2",
+      "notes__github_list_issues",
+      "notes__tool",
+    ]);
+
+    // Raw tool names remain intact in byCallName and are sent unmodified over tools/call.
+    const dotEntry = byCallName.get("notes__web_search");
+    const slashEntry = byCallName.get("notes__web_search_2");
+    expect(dotEntry?.toolName).toBe("web.search");
+    expect(slashEntry?.toolName).toBe("web/search");
+    expect(byCallName.get("notes__github_list_issues")?.toolName).toBe("github/list issues");
+    expect(byCallName.get("notes__tool")?.toolName).toBe("");
+
+    await manager.callTool(serverA, dotEntry!.toolName, {});
+    expect(calledToolNames).toEqual(["web.search"]);
+
+    // Long colliding names terminate cleanly with unique suffixes intact within 64 chars.
+    const longEntries = tools.slice(4);
+    const longCallNames = longEntries.map((t) => t.callName);
+    expect(new Set(longCallNames).size).toBe(3);
+    expect(longCallNames[1].endsWith("_2")).toBe(true);
+    expect(longCallNames[2].endsWith("_3")).toBe(true);
+    expect(byCallName.get(longCallNames[0])?.toolName).toBe(longTool1);
+    expect(byCallName.get(longCallNames[1])?.toolName).toBe(longTool2);
+    expect(byCallName.get(longCallNames[2])?.toolName).toBe(longTool3);
+  });
 });
