@@ -3,6 +3,7 @@ import {
   Cpu,
   FlaskConical,
   KeyRound,
+  Laptop,
   MessageSquareText,
   Plug,
   Sparkles,
@@ -25,6 +26,7 @@ import type {
   SecretStatus,
   WorkspaceSettings,
 } from "../../../shared/types.ts";
+import { DevicesSection } from "./settings/DevicesSection.tsx";
 import {
   McpServersSection,
   type ServerDraft,
@@ -41,6 +43,7 @@ export type SettingsSection =
   | "prompts"
   | "voice"
   | "mcp"
+  | "devices"
   | "playground";
 
 interface SettingsModalProps {
@@ -76,6 +79,7 @@ const SECTION_TITLES: Record<SettingsSection, string> = {
   prompts: "Tab Prompts",
   voice: "Voice Profile",
   mcp: "MCP Servers",
+  devices: "Devices",
   playground: "Playground & Telemetry",
 };
 
@@ -206,6 +210,14 @@ export function SettingsModal({
               >
                 <Plug className="h-3.5 w-3.5 shrink-0" />
                 MCP Servers
+              </button>
+              <button
+                type="button"
+                onClick={() => setSection("devices")}
+                className={navItemClass("devices")}
+              >
+                <Laptop className="h-3.5 w-3.5 shrink-0" />
+                Devices
               </button>
             </div>
 
@@ -345,14 +357,19 @@ export function SettingsModal({
               />
             )}
 
+            {section === "devices" && <DevicesSection />}
+
             {section === "playground" && <PlaygroundSection draft={draft} />}
           </div>
 
           <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[rgba(55,53,47,0.08)] px-7 py-3">
-            {section === "providers" && !hasUnsavedNonProviderChanges ? (
+            {(section === "providers" || section === "devices") &&
+            !hasUnsavedNonProviderChanges ? (
               <>
                 <span className="text-[11.5px] text-ink-muted">
-                  Provider &amp; model changes apply immediately
+                  {section === "devices"
+                    ? "Device pairing changes apply immediately"
+                    : "Provider & model changes apply immediately"}
                 </span>
                 <Button variant="primary" size="md" onClick={onClose}>
                   Done

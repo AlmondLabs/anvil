@@ -93,6 +93,7 @@ import { acquireDaemonLock } from "./lock.ts";
 import { DEFAULT_MLX_BASE_URL, MlxManager } from "./mlx-manager.ts";
 import { createAnvilModels, registerCustomAnvilProviders } from "./pi-models.ts";
 import { AnvilProviders, deviceIdIn } from "./providers.ts";
+import { AnvilPeering, type AnvilPeeringOptions } from "./peering.ts";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import {
   INBOX_PROJECT_ID,
@@ -287,6 +288,8 @@ export interface AnvilServerOptions {
   mcpManager?: McpClientManager;
   mlxManager?: MlxManager;
   digestDebounceMs?: number;
+  peering?: AnvilPeering;
+  peeringOptions?: Partial<AnvilPeeringOptions>;
 }
 
 interface ContextPackTarget {
@@ -644,6 +647,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
 
   const mlxManager = options?.mlxManager ?? new MlxManager({ dataDir });
 
+  const getDeviceId = deviceIdIn(path.join(dataDir, "device-id"));
+
+  const peering =
+    options?.peering ??
+    new AnvilPeering({
+      dataDir,
+      deviceId: getDeviceId,
+      getSecrets,
+      ...options?.peeringOptions,
+    });
+  void peering.start().catch(() => {});
+
   let piRuntimePromise: Promise<{
     credentials: AnvilCredentialStore;
     models: MutableModels;
@@ -660,7 +675,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const providers = new AnvilProviders({
           models: () => models,
           credentials,
-          deviceId: deviceIdIn(path.join(dataDir, "device-id")),
+          deviceId: getDeviceId,
           mlxManager,
         });
         return { credentials, models, providers };
@@ -2996,6 +3011,57 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         return;
       }
 
+      // -----------------------------------------------------------------
+      // Multi-Mac Tailscale Peering API
+      // -----------------------------------------------------------------
+      if (pathname === "/api/peers/status" && method === "GET") {
+        const force = parsedUrl.searchParams.get("refresh") === "1";
+        sendJson(res, 200, await peering.status(force));
+        return;
+      }
+
+      if (pathname === "/api/peers/pair/start" && method === "POST") {
+        try {
+          const code = await peering.startPairing();
+          sendJson(res, 200, { code });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      if (pathname === "/api/peers/pair/cancel" && method === "POST") {
+        peering.cancelPairing();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === "/api/peers/pair/join" && method === "POST") {
+        const body = await readJsonBody<{ host?: string; code?: string }>(req);
+        try {
+          const peer = await peering.joinPeer({
+            host: body.host ?? "",
+            code: body.code ?? "",
+          });
+          sendJson(res, 200, { peer });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      const peerDeleteMatch = pathname.match(/^\/api\/peers\/([^/]+)$/);
+      if (peerDeleteMatch && method === "DELETE") {
+        const macId = decodeURIComponent(peerDeleteMatch[1]);
+        const removed = await peering.unpair(macId);
+        sendJson(res, removed ? 200 : 404, { ok: removed });
+        return;
+      }
+
       if (pathname.startsWith("/api/")) {
         sendJson(res, 404, { error: `Unknown endpoint: ${method} ${pathname}` });
         return;
@@ -3028,6 +3094,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
     digestTimers.clear();
     digestDirty.clear();
     void mlxManager.stop();
+    void peering.close();
     void harnessManager.closeAll();
     void mcpManager.closeAll();
   });
