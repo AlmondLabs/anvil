@@ -103,4 +103,8 @@ export class EntitySaveQueue {
   hasPending(): boolean {
     return this.pending.size > 0;
   }
+
+  hasPendingKey(key: string): boolean {
+    return this.pending.has(key);
+  }
 }

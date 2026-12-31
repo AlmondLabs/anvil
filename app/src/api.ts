@@ -35,13 +35,29 @@ import type {
   ResearchUpdateAction,
   SettingsEnvelope,
   SnapshotMeta,
+  SyncConflict,
   TabCompletionRequest,
   TabCompletionResponse,
   TabTelemetryStats,
   TrajectoryEventInput,
   TrajectorySettleInput,
+  WorkspaceEvent,
   WorkspaceSettings,
 } from "../../shared/types.ts";
+
+export class SaveConflictError extends Error {
+  readonly post?: PostBundle;
+  readonly note?: ResearchNote;
+  constructor(
+    message: string,
+    payload: { post?: PostBundle; note?: ResearchNote },
+  ) {
+    super(message);
+    this.name = "SaveConflictError";
+    this.post = payload.post;
+    this.note = payload.note;
+  }
+}
 
 async function consumeSse(
   res: Response,
@@ -122,17 +138,35 @@ export async function apiGetPost(postId: string): Promise<PostBundle> {
 
 export async function apiSaveDraft(
   postId: string,
-  update: { title?: string; projectId?: string | null; markdown?: string },
+  update: {
+    title?: string;
+    projectId?: string | null;
+    markdown?: string;
+    expectedUpdatedAt?: string;
+  },
   options?: { keepalive?: boolean },
 ): Promise<PostBundle> {
-  const data = await jsonRequest<{ post: PostBundle }>(
-    `/api/posts/${encodeURIComponent(postId)}/draft`,
-    {
-      method: "PUT",
-      body: JSON.stringify(update),
-      ...(options?.keepalive ? { keepalive: true } : {}),
-    },
-  );
+  const res = await fetch(`/api/posts/${encodeURIComponent(postId)}/draft`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(update),
+    ...(options?.keepalive ? { keepalive: true } : {}),
+  });
+  if (res.status === 409) {
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      post?: PostBundle;
+    };
+    throw new SaveConflictError(
+      data.error || "This post was updated on another Mac.",
+      { post: data.post },
+    );
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { post: PostBundle };
   return data.post;
 }
 
@@ -245,17 +279,33 @@ export async function apiCreateResearchNote(
 export async function apiSaveResearchNote(
   projectId: string,
   noteId: string,
-  update: { title?: string; markdown?: string },
+  update: { title?: string; markdown?: string; expectedUpdatedAt?: string },
   options?: { keepalive?: boolean },
 ): Promise<ResearchNote> {
-  const data = await jsonRequest<{ note: ResearchNote }>(
+  const res = await fetch(
     `/api/projects/${encodeURIComponent(projectId)}/research/${encodeURIComponent(noteId)}`,
     {
       method: "PUT",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify(update),
       ...(options?.keepalive ? { keepalive: true } : {}),
     },
   );
+  if (res.status === 409) {
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      note?: ResearchNote;
+    };
+    throw new SaveConflictError(
+      data.error || "This research note was updated on another Mac.",
+      { note: data.note },
+    );
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { note: ResearchNote };
   return data.note;
 }
 
@@ -1247,4 +1297,66 @@ export async function apiUnpairPeer(macId: string): Promise<void> {
   await jsonRequest(`/api/peers/${encodeURIComponent(macId)}`, {
     method: "DELETE",
   });
+}
+
+export async function apiTriggerPeerSync(): Promise<void> {
+  await jsonRequest("/api/peers/sync", { method: "POST" });
+}
+
+export async function apiListSyncConflicts(): Promise<SyncConflict[]> {
+  const data = await jsonRequest<{ conflicts: SyncConflict[] }>(
+    "/api/sync/conflicts",
+  );
+  return data.conflicts;
+}
+
+export async function apiResolveSyncConflict(
+  id: string,
+  resolution: "keep_local" | "use_remote",
+): Promise<SyncConflict[]> {
+  const data = await jsonRequest<{ conflicts: SyncConflict[] }>(
+    `/api/sync/conflicts/${encodeURIComponent(id)}/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify({ resolution }),
+    },
+  );
+  return data.conflicts;
+}
+
+export function apiSubscribeWorkspaceEvents(
+  onEvent: (event: WorkspaceEvent) => void,
+): () => void {
+  const controller = new AbortController();
+  let stopped = false;
+
+  const run = async () => {
+    let delayMs = 1_000;
+    while (!stopped && !controller.signal.aborted) {
+      try {
+        const res = await fetch("/api/events", {
+          headers: { accept: "text/event-stream" },
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        delayMs = 1_000;
+        await consumeSse(res, (raw) => {
+          if (raw.type === "workspace_changed" || raw.type === "peers_changed") {
+            onEvent(raw as unknown as WorkspaceEvent);
+          }
+        });
+      } catch {
+        // Reconnect with backoff unless aborted.
+      }
+      if (stopped || controller.signal.aborted) break;
+      await new Promise((r) => setTimeout(r, delayMs));
+      delayMs = Math.min(delayMs * 2, 15_000);
+    }
+  };
+
+  void run();
+  return () => {
+    stopped = true;
+    controller.abort();
+  };
 }

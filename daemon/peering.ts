@@ -20,7 +20,11 @@ import {
   parsePeerHello,
   peerBaseUrl,
 } from "./peers.ts";
-import { PeerServer, type PeerFrameHandler } from "./peer-server.ts";
+import {
+  PeerServer,
+  type PeerFrameHandler,
+  type PeerHttpHandler,
+} from "./peer-server.ts";
 import type { SecretBackend } from "./secrets.ts";
 import { TailscaleService } from "./tailscale.ts";
 
@@ -42,6 +46,7 @@ export interface AnvilPeeringOptions {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   fetchImpl?: PeerFetchFn;
+  onPeerHttp?: PeerHttpHandler;
   onPeerFrame?: PeerFrameHandler;
   onPeerPush?: (macId: string, frame: Record<string, unknown>) => void;
   onReachabilityChange?: (macId: string, reachable: boolean) => void;
@@ -64,6 +69,8 @@ export class AnvilPeering {
   private lastAdvertiseHost: string | null = null;
   private peerError: string | null = null;
   private cachedPeerKeys: PeerKeys | null = null;
+  private onPeerPushCb?: (macId: string, frame: Record<string, unknown>) => void;
+  private onReachabilityChangeCb?: (macId: string, reachable: boolean) => void;
 
   constructor(options: AnvilPeeringOptions) {
     this.deviceId = options.deviceId;
@@ -78,6 +85,8 @@ export class AnvilPeering {
     this.peerStore = new PeerStore(path.join(options.dataDir, "peers.json"));
     this.pairing = new PairingCodeManager();
     this.awakeGuard = options.awakeGuard ?? new AwakeGuard();
+    this.onPeerPushCb = options.onPeerPush;
+    this.onReachabilityChangeCb = options.onReachabilityChange;
 
     this.peerServer = new PeerServer({
       peerStore: this.peerStore,
@@ -94,6 +103,7 @@ export class AnvilPeering {
         this.stopServerIfIdle();
       },
       onPeerFrame: options.onPeerFrame,
+      onPeerHttp: options.onPeerHttp,
     });
 
     this.links = new PeerLinkManager({
@@ -102,9 +112,53 @@ export class AnvilPeering {
       getSelfHello: () => this.selfHello(),
       baseBackoffMs: options.baseBackoffMs,
       maxBackoffMs: options.maxBackoffMs,
-      onReachabilityChange: options.onReachabilityChange,
-      onPeerPush: options.onPeerPush,
+      onReachabilityChange: (macId, reachable) => {
+        this.onReachabilityChangeCb?.(macId, reachable);
+      },
+      onPeerPush: (macId, frame) => {
+        this.onPeerPushCb?.(macId, frame);
+      },
     });
+  }
+
+  setHandlers(handlers: {
+    onPeerHttp?: PeerHttpHandler;
+    onPeerFrame?: PeerFrameHandler;
+    onPeerPush?: (macId: string, frame: Record<string, unknown>) => void;
+    onReachabilityChange?: (macId: string, reachable: boolean) => void;
+  }): void {
+    if ("onPeerHttp" in handlers) {
+      this.peerServer.setHttpHandler(handlers.onPeerHttp);
+    }
+    if ("onPeerFrame" in handlers) {
+      this.peerServer.setFrameHandler(handlers.onPeerFrame);
+    }
+    if ("onPeerPush" in handlers) {
+      this.onPeerPushCb = handlers.onPeerPush;
+    }
+    if ("onReachabilityChange" in handlers) {
+      this.onReachabilityChangeCb = handlers.onReachabilityChange;
+    }
+  }
+
+  async getOutboundAuth(
+    macId: string,
+  ): Promise<{ baseUrl: string; token: string } | null> {
+    const peer = this.peerStore.get(macId);
+    if (!peer) return null;
+    const baseUrl = peerBaseUrl(peer.host);
+    if (!baseUrl) return null;
+    const peerKeys = await this.getPeerKeys();
+    const token = await peerKeys.get(peer.macId);
+    if (!token) return null;
+    return { baseUrl, token };
+  }
+
+  reachablePeerIds(): string[] {
+    return this.peerStore
+      .all()
+      .filter((p) => this.links.isReachable(p.macId))
+      .map((p) => p.macId);
   }
 
   private async getPeerKeys(): Promise<PeerKeys> {

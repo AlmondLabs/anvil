@@ -18,6 +18,7 @@ import {
   apiGetPeersStatus,
   apiJoinPeer,
   apiStartPeerPairing,
+  apiTriggerPeerSync,
   apiUnpairPeer,
 } from "../../api.ts";
 import {
@@ -84,6 +85,7 @@ export function DevicesSection() {
 
   const [pendingUnpair, setPendingUnpair] = useState<PeerSummary | null>(null);
   const [unpairingId, setUnpairingId] = useState<string | null>(null);
+  const [syncingNow, setSyncingNow] = useState(false);
 
   const loadStatus = useCallback(async (force = false) => {
     if (force) setRefreshing(true);
@@ -151,6 +153,18 @@ export function DevicesSection() {
       setJoinError(err instanceof Error ? err.message : String(err));
     } finally {
       setJoining(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setSyncingNow(true);
+    try {
+      await apiTriggerPeerSync();
+      await loadStatus(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingNow(false);
     }
   };
 
@@ -472,9 +486,24 @@ export function DevicesSection() {
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
           <h3 className="text-[12px] font-semibold text-ink">Paired Macs</h3>
-          <span className="text-[11px] text-ink-muted">
-            {status?.peers.length ?? 0} paired
-          </span>
+          <div className="flex items-center gap-2">
+            {status?.peers.some((p) => p.reachable) && (
+              <Button
+                variant="secondary"
+                size="xs"
+                disabled={syncingNow}
+                onClick={() => void handleSyncNow()}
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${syncingNow ? "animate-spin" : ""}`}
+                />
+                Sync now
+              </Button>
+            )}
+            <span className="text-[11px] text-ink-muted">
+              {status?.peers.length ?? 0} paired
+            </span>
+          </div>
         </div>
 
         {!status || status.peers.length === 0 ? (

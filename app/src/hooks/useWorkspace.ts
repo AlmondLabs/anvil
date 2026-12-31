@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  SaveConflictError,
   apiApplyResearchUpdate,
   apiApproveProjectChatPost,
   apiCompactProjectChat,
@@ -23,8 +24,10 @@ import {
   apiListPosts,
   apiListProjects,
   apiListProviders,
+  apiListSyncConflicts,
   apiRenameProjectChat,
   apiResolveProjectChatToolCall,
+  apiResolveSyncConflict,
   apiRestoreSnapshot,
   apiRetryProjectChat,
   apiSaveDraft,
@@ -33,6 +36,7 @@ import {
   apiStartMlxServer,
   apiStopMlxServer,
   apiStreamProjectChat,
+  apiSubscribeWorkspaceEvents,
   apiUndoProjectChatResearchWrite,
   apiUpdateProject,
   apiUpdateProjectChatProposal,
@@ -68,8 +72,19 @@ import {
   type ProposedToolCall,
   type ResearchNote,
   type SecretStatus,
+  type SyncConflict,
   type WorkspaceSettings,
 } from "../../../shared/types.ts";
+
+export interface ActiveDocConflict {
+  kind: "post" | "research";
+  title: string;
+  projectId?: string;
+  noteId?: string;
+  postId?: string;
+  remotePost?: PostBundle;
+  remoteNote?: ResearchNote;
+}
 
 export interface StreamingChatReply {
   threadId: string;
@@ -152,6 +167,9 @@ export function useWorkspace() {
   );
   const [sendingChat, setSendingChat] = useState(false);
   const [streamingReply, setStreamingReply] = useState<StreamingChatReply | null>(null);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
+  const [activeDocConflict, setActiveDocConflict] = useState<ActiveDocConflict | null>(null);
+  const [externalDocRevision, setExternalDocRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -162,6 +180,14 @@ export function useWorkspace() {
   const projectBundlesRef = useRef(projectBundles);
   projectBundlesRef.current = projectBundles;
   const loadedChatProjectRef = useRef<string | null>(null);
+  const activePostRef = useRef<PostBundle | null>(null);
+  activePostRef.current = activePost;
+  const activeNoteRef = useRef<ResearchNote | null>(null);
+  activeNoteRef.current = activeNote;
+  const activeViewRef = useRef<WorkspaceView>(activeView);
+  activeViewRef.current = activeView;
+  const postUpdatedAtRef = useRef<Record<string, string>>({});
+  const noteUpdatedAtRef = useRef<Record<string, string>>({});
 
   const showToast = useCallback((message: string, isError = false) => {
     if (isError) {
@@ -468,15 +494,17 @@ export function useWorkspace() {
 
   const loadWorkspace = useCallback(async () => {
     try {
-      const [postList, projectList, settingsEnv] = await Promise.all([
+      const [postList, projectList, settingsEnv, conflicts] = await Promise.all([
         apiListPosts(),
         apiListProjects(),
         apiGetSettings(),
+        apiListSyncConflicts().catch(() => [] as SyncConflict[]),
       ]);
       setSettings(settingsEnv.settings);
       setSecretStatus(settingsEnv.secretStatus);
       setPosts(postList);
       setProjects(projectList);
+      setSyncConflicts(conflicts);
       void refreshProviderCatalog();
 
       const bundles = await Promise.all(
@@ -491,6 +519,7 @@ export function useWorkspace() {
       let initialProjectId = INBOX_PROJECT_ID;
       if (postList.length > 0) {
         const bundle = await apiGetPost(postList[0].id);
+        postUpdatedAtRef.current[bundle.meta.id] = bundle.meta.updatedAt;
         setActivePost(bundle);
         setActiveView({ kind: "post", postId: bundle.meta.id });
         initialProjectId = bundle.meta.projectId ?? INBOX_PROJECT_ID;
@@ -499,6 +528,7 @@ export function useWorkspace() {
           title: "Untitled",
           projectId: INBOX_PROJECT_ID,
         });
+        postUpdatedAtRef.current[created.meta.id] = created.meta.updatedAt;
         setPosts([created.meta]);
         setActivePost(created);
         setActiveView({ kind: "post", postId: created.meta.id });
@@ -539,6 +569,90 @@ export function useWorkspace() {
     void loadWorkspace();
   }, [loadWorkspace]);
 
+  // Live workspace SSE refresh from daemon (e.g. incoming Tailscale peer sync).
+  useEffect(() => {
+    if (loading) return;
+    return apiSubscribeWorkspaceEvents((ev) => {
+      if (ev.type !== "workspace_changed") return;
+      void (async () => {
+        try {
+          if (ev.settings) {
+            const env = await apiGetSettings();
+            setSettings(env.settings);
+            setSecretStatus(env.secretStatus);
+          }
+          const [nextPosts, nextProjects, nextConflicts] = await Promise.all([
+            apiListPosts(),
+            apiListProjects(),
+            apiListSyncConflicts().catch(() => [] as SyncConflict[]),
+          ]);
+          setPosts(nextPosts);
+          setProjects(nextProjects);
+          setSyncConflicts(nextConflicts);
+
+          const bundles = await Promise.all(
+            nextProjects.map((p) => apiGetProject(p.id).catch(() => null)),
+          );
+          const bundleMap: Record<string, ProjectBundle> = {};
+          for (const b of bundles) {
+            if (b) bundleMap[b.meta.id] = b;
+          }
+          setProjectBundles(bundleMap);
+
+          const view = activeViewRef.current;
+          if (ev.docs && view.kind === "post") {
+            const cur = activePostRef.current;
+            if (cur && cur.meta.id === view.postId) {
+              const remote = await apiGetPost(cur.meta.id).catch(() => null);
+              if (remote && remote.meta.updatedAt !== cur.meta.updatedAt) {
+                if (saveQueueRef.current?.hasPendingKey(`draft:${cur.meta.id}`)) {
+                  setActiveDocConflict({
+                    kind: "post",
+                    title: remote.meta.title,
+                    postId: remote.meta.id,
+                    remotePost: remote,
+                  });
+                } else {
+                  postUpdatedAtRef.current[remote.meta.id] = remote.meta.updatedAt;
+                  setActivePost(remote);
+                  setExternalDocRevision((n) => n + 1);
+                  setActiveDocConflict(null);
+                }
+              }
+            }
+          } else if (ev.docs && view.kind === "research") {
+            const cur = activeNoteRef.current;
+            if (cur && cur.id === view.noteId) {
+              const remote = await apiGetResearchNote(
+                view.projectId,
+                view.noteId,
+              ).catch(() => null);
+              if (remote && remote.updatedAt !== cur.updatedAt) {
+                const key = `note:${view.projectId}:${view.noteId}`;
+                if (saveQueueRef.current?.hasPendingKey(key)) {
+                  setActiveDocConflict({
+                    kind: "research",
+                    title: remote.title,
+                    projectId: view.projectId,
+                    noteId: remote.id,
+                    remoteNote: remote,
+                  });
+                } else {
+                  noteUpdatedAtRef.current[key] = remote.updatedAt;
+                  setActiveNote(remote);
+                  setExternalDocRevision((n) => n + 1);
+                  setActiveDocConflict(null);
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore transient SSE refresh errors.
+        }
+      })();
+    });
+  }, [loading]);
+
   const flushAllSaves = useCallback(async () => {
     await saveQueueRef.current?.flushAll();
   }, []);
@@ -547,6 +661,8 @@ export function useWorkspace() {
     try {
       await flushAllSaves();
       const bundle = await apiGetPost(postId);
+      postUpdatedAtRef.current[bundle.meta.id] = bundle.meta.updatedAt;
+      setActiveDocConflict(null);
       setActivePost(bundle);
       setActiveNote(null);
       setActiveView({ kind: "post", postId: bundle.meta.id });
@@ -722,6 +838,8 @@ export function useWorkspace() {
         apiGetResearchNote(projectId, noteId),
         projectBundles[projectId] ? Promise.resolve(null) : refreshProjectBundle(projectId),
       ]);
+      noteUpdatedAtRef.current[`note:${projectId}:${noteId}`] = note.updatedAt;
+      setActiveDocConflict(null);
       setActiveNote(note);
       setActiveView({ kind: "research", projectId, noteId: note.id });
     } catch (err) {
@@ -762,29 +880,51 @@ export function useWorkspace() {
         };
       });
     }
+    const noteKey = `note:${projectId}:${noteId}`;
     saveQueueRef.current?.enqueue(
-      `note:${projectId}:${noteId}`,
+      noteKey,
       patch,
       async (merged, keepalive) => {
-        const saved = await apiSaveResearchNote(projectId, noteId, merged, { keepalive });
-        setProjectBundles((prev) => {
-          const cur = prev[projectId];
-          if (!cur) return prev;
-          return {
-            ...prev,
-            [projectId]: {
-              ...cur,
-              researchNotes: cur.researchNotes.map((n) =>
-                n.id === noteId
-                  ? { ...n, title: saved.title, updatedAt: saved.updatedAt }
-                  : n,
-              ),
-            },
-          };
-        });
-        setActiveNote((prev) =>
-          prev && prev.id === noteId ? { ...prev, updatedAt: saved.updatedAt } : prev,
-        );
+        const expectedUpdatedAt = noteUpdatedAtRef.current[noteKey];
+        try {
+          const saved = await apiSaveResearchNote(
+            projectId,
+            noteId,
+            { ...merged, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
+            { keepalive },
+          );
+          noteUpdatedAtRef.current[noteKey] = saved.updatedAt;
+          setProjectBundles((prev) => {
+            const cur = prev[projectId];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [projectId]: {
+                ...cur,
+                researchNotes: cur.researchNotes.map((n) =>
+                  n.id === noteId
+                    ? { ...n, title: saved.title, updatedAt: saved.updatedAt }
+                    : n,
+                ),
+              },
+            };
+          });
+          setActiveNote((prev) =>
+            prev && prev.id === noteId ? { ...prev, updatedAt: saved.updatedAt } : prev,
+          );
+        } catch (err) {
+          if (err instanceof SaveConflictError) {
+            setActiveDocConflict({
+              kind: "research",
+              title: err.note?.title ?? activeNoteRef.current?.title ?? "Research note",
+              projectId,
+              noteId,
+              remoteNote: err.note,
+            });
+            return;
+          }
+          throw err;
+        }
       },
       350,
     );
@@ -858,14 +998,132 @@ export function useWorkspace() {
       `draft:${postId}`,
       update,
       async (merged, keepalive) => {
-        const saved = await apiSaveDraft(postId, merged, { keepalive });
-        setPosts((prev) =>
-          prev.map((p) => (p.id === saved.meta.id ? saved.meta : p)),
-        );
+        const expectedUpdatedAt = postUpdatedAtRef.current[postId];
+        try {
+          const saved = await apiSaveDraft(
+            postId,
+            { ...merged, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
+            { keepalive },
+          );
+          postUpdatedAtRef.current[saved.meta.id] = saved.meta.updatedAt;
+          setPosts((prev) =>
+            prev.map((p) => (p.id === saved.meta.id ? saved.meta : p)),
+          );
+          setActivePost((prev) =>
+            prev && prev.meta.id === saved.meta.id
+              ? { ...prev, meta: { ...prev.meta, updatedAt: saved.meta.updatedAt } }
+              : prev,
+          );
+        } catch (err) {
+          if (err instanceof SaveConflictError) {
+            setActiveDocConflict({
+              kind: "post",
+              title: err.post?.meta.title ?? activePostRef.current?.meta.title ?? "Post",
+              postId,
+              remotePost: err.post,
+            });
+            return;
+          }
+          throw err;
+        }
       },
       350,
     );
   };
+
+  const handleReloadRemoteDoc = useCallback(async () => {
+    const conflict = activeDocConflict;
+    if (!conflict) return;
+    if (conflict.kind === "post" && conflict.postId) {
+      saveQueueRef.current?.cancelKey(`draft:${conflict.postId}`);
+      const remote =
+        conflict.remotePost ?? (await apiGetPost(conflict.postId).catch(() => null));
+      if (remote) {
+        postUpdatedAtRef.current[remote.meta.id] = remote.meta.updatedAt;
+        setActivePost(remote);
+        setExternalDocRevision((n) => n + 1);
+      }
+    } else if (
+      conflict.kind === "research" &&
+      conflict.projectId &&
+      conflict.noteId
+    ) {
+      const key = `note:${conflict.projectId}:${conflict.noteId}`;
+      saveQueueRef.current?.cancelKey(key);
+      const remote =
+        conflict.remoteNote ??
+        (await apiGetResearchNote(conflict.projectId, conflict.noteId).catch(
+          () => null,
+        ));
+      if (remote) {
+        noteUpdatedAtRef.current[key] = remote.updatedAt;
+        setActiveNote(remote);
+        setExternalDocRevision((n) => n + 1);
+      }
+    }
+    setActiveDocConflict(null);
+  }, [activeDocConflict]);
+
+  const handleKeepLocalDoc = useCallback(async () => {
+    const conflict = activeDocConflict;
+    if (!conflict) return;
+    try {
+      if (conflict.kind === "post" && conflict.postId && activePostRef.current) {
+        const cur = activePostRef.current;
+        saveQueueRef.current?.cancelKey(`draft:${conflict.postId}`);
+        const saved = await apiSaveDraft(conflict.postId, {
+          title: cur.meta.title,
+          markdown: cur.markdown,
+        });
+        postUpdatedAtRef.current[saved.meta.id] = saved.meta.updatedAt;
+        setPosts((prev) =>
+          prev.map((p) => (p.id === saved.meta.id ? saved.meta : p)),
+        );
+        setActivePost((prev) =>
+          prev && prev.meta.id === saved.meta.id
+            ? { ...prev, meta: { ...prev.meta, updatedAt: saved.meta.updatedAt } }
+            : prev,
+        );
+      } else if (
+        conflict.kind === "research" &&
+        conflict.projectId &&
+        conflict.noteId &&
+        activeNoteRef.current
+      ) {
+        const cur = activeNoteRef.current;
+        const key = `note:${conflict.projectId}:${conflict.noteId}`;
+        saveQueueRef.current?.cancelKey(key);
+        const saved = await apiSaveResearchNote(conflict.projectId, conflict.noteId, {
+          title: cur.title,
+          markdown: cur.markdown,
+        });
+        noteUpdatedAtRef.current[key] = saved.updatedAt;
+        setActiveNote((prev) =>
+          prev && prev.id === saved.id ? { ...prev, updatedAt: saved.updatedAt } : prev,
+        );
+      }
+      setActiveDocConflict(null);
+    } catch (err) {
+      reportError("Could not keep local edits", err);
+    }
+  }, [activeDocConflict, reportError]);
+
+  const handleResolveSyncConflict = useCallback(
+    async (id: string, resolution: "keep_local" | "use_remote") => {
+      try {
+        const next = await apiResolveSyncConflict(id, resolution);
+        setSyncConflicts(next);
+        showToast(
+          resolution === "use_remote"
+            ? "Applied other Mac's version"
+            : "Kept this Mac's version",
+        );
+      } catch (err) {
+        reportError("Could not resolve conflict", err);
+      }
+    },
+    [reportError, showToast],
+  );
 
   const handleTitleChange = (title: string) => {
     if (!activePost) return;
@@ -1644,6 +1902,12 @@ export function useWorkspace() {
     showToast,
     loading,
     error,
+    syncConflicts,
+    activeDocConflict,
+    externalDocRevision,
+    handleReloadRemoteDoc,
+    handleKeepLocalDoc,
+    handleResolveSyncConflict,
     loadWorkspace,
     refreshProviderCatalog,
     refreshMlxStatus,
