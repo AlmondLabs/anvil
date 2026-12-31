@@ -17,6 +17,9 @@ import type {
   MlxServerStatus,
   NextEditRequest,
   NextEditResponse,
+  PairingCodeInfo,
+  PeerSummary,
+  PeersStatusResponse,
   PinnedSource,
   PostBundle,
   PostMeta,
@@ -1201,4 +1204,47 @@ export async function apiLogTrajectorySettle(
 
 export async function apiGetTrajectoryStats(): Promise<TabTelemetryStats> {
   return jsonRequest<TabTelemetryStats>("/api/trajectories/stats");
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Mac Tailscale Peering API
+// ---------------------------------------------------------------------------
+
+export async function apiGetPeersStatus(
+  refresh = false,
+): Promise<PeersStatusResponse> {
+  const qs = refresh ? "?refresh=1" : "";
+  return jsonRequest<PeersStatusResponse>(`/api/peers/status${qs}`);
+}
+
+export async function apiStartPeerPairing(): Promise<PairingCodeInfo> {
+  const data = await jsonRequest<{ code: PairingCodeInfo }>(
+    "/api/peers/pair/start",
+    { method: "POST" },
+  );
+  return data.code;
+}
+
+export async function apiCancelPeerPairing(): Promise<void> {
+  await jsonRequest("/api/peers/pair/cancel", { method: "POST" });
+}
+
+export async function apiJoinPeer(
+  host: string,
+  code: string,
+): Promise<PeerSummary> {
+  const data = await jsonRequest<{ peer: PeerSummary }>(
+    "/api/peers/pair/join",
+    {
+      method: "POST",
+      body: JSON.stringify({ host, code }),
+    },
+  );
+  return data.peer;
+}
+
+export async function apiUnpairPeer(macId: string): Promise<void> {
+  await jsonRequest(`/api/peers/${encodeURIComponent(macId)}`, {
+    method: "DELETE",
+  });
 }

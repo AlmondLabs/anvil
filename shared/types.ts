@@ -600,3 +600,63 @@ export interface OutlineHeading {
   text: string;
   pos: number;
 }
+
+// ---------------------------------------------------------------------------
+// Multi-Mac Tailscale Peering (Phase 1)
+// ---------------------------------------------------------------------------
+
+export interface TailnetDevice {
+  name: string;
+  address: string;
+  ip: string | null;
+  os: string;
+  online: boolean;
+}
+
+export interface TailscaleStatus {
+  installed: boolean;
+  running: boolean;
+  ip: string | null;
+  dnsName: string | null;
+  devices: TailnetDevice[];
+  error: string | null;
+}
+
+export interface PeerIdentity {
+  macId: string;
+  name: string;
+}
+
+export interface PeerHello extends PeerIdentity {
+  host: string;
+  protocol: number;
+}
+
+export interface PeerSummary {
+  macId: string;
+  name: string;
+  host: string;
+  pairedAt: string;
+  lastSeenAt: string;
+  outdated: boolean;
+  reachable: boolean;
+}
+
+export interface PairingCodeInfo {
+  code: string;
+  expiresAt: string;
+  host: string;
+  port: number;
+}
+
+export interface PeersStatusResponse {
+  self: PeerIdentity & {
+    host: string | null;
+    port: number;
+  };
+  tailscale: TailscaleStatus;
+  peers: PeerSummary[];
+  activeCode: PairingCodeInfo | null;
+  listening: boolean;
+  peerError: string | null;
+}
