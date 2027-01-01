@@ -971,16 +971,17 @@ export class ChatHarnessManager {
     if (!targetWrite) {
       return { ok: false, status: 404, error: "Research write record not found" };
     }
+    const targetProjectId = targetWrite.projectId || projectId;
     if (targetWrite.status === "undone") {
       return {
         ok: true,
         messages: thread.messages,
-        project: getProject(dataDir, projectId)!,
-        note: getResearchNote(dataDir, projectId, targetWrite.noteId),
+        project: getProject(dataDir, targetProjectId)!,
+        note: getResearchNote(dataDir, targetProjectId, targetWrite.noteId),
       };
     }
 
-    const currentNote = getResearchNote(dataDir, projectId, targetWrite.noteId);
+    const currentNote = getResearchNote(dataDir, targetProjectId, targetWrite.noteId);
     if (!currentNote || currentNote.updatedAt !== targetWrite.writtenUpdatedAt) {
       return {
         ok: false,
@@ -992,9 +993,9 @@ export class ChatHarnessManager {
 
     let restoredNote: ResearchNote | null = null;
     if (targetWrite.previousState === null) {
-      deleteResearchNote(dataDir, projectId, targetWrite.noteId);
+      deleteResearchNote(dataDir, targetProjectId, targetWrite.noteId);
     } else {
-      restoredNote = saveResearchNote(dataDir, projectId, targetWrite.noteId, {
+      restoredNote = saveResearchNote(dataDir, targetProjectId, targetWrite.noteId, {
         title: targetWrite.previousState.title,
         markdown: targetWrite.previousState.markdown,
       });
@@ -1010,7 +1011,7 @@ export class ChatHarnessManager {
     return {
       ok: true,
       messages: messages ?? thread.messages,
-      project: getProject(dataDir, projectId)!,
+      project: getProject(dataDir, targetProjectId)!,
       note: restoredNote,
     };
   }

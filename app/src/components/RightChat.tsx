@@ -52,6 +52,8 @@ import type {
   ConnectProviderInfo,
   ModelSlot,
   PostBundle,
+  ProjectBundle,
+  ProjectMeta,
   ProposedEdit,
   ProposedPostCreation,
   ProposedResearchUpdate,
@@ -286,6 +288,8 @@ interface RightChatProps {
   onMoveThreadToThisMac?: () => void;
   activeDocument: ChatActiveDocumentContext;
   projectResearchNotes: ResearchNoteMeta[];
+  projects?: ProjectMeta[];
+  projectBundles?: Record<string, ProjectBundle>;
   messages: ChatMessage[];
   sending: boolean;
   streamingReply?: StreamingChatReply | null;
@@ -330,6 +334,8 @@ export function RightChat({
   onMoveThreadToThisMac,
   activeDocument,
   projectResearchNotes,
+  projects = [],
+  projectBundles = {},
   messages,
   sending,
   streamingReply,
@@ -743,6 +749,12 @@ export function RightChat({
     return map;
   }, [projectResearchNotes]);
 
+  const projectsById = useMemo(() => {
+    const map = new Map<string, ProjectMeta>();
+    for (const p of projects) map.set(p.id, p);
+    return map;
+  }, [projects]);
+
   const contextWindow = chatUsage?.contextWindow ?? currentModelInfo?.contextWindow ?? 128_000;
   const contextTokens = chatUsage?.contextTokens ?? 0;
   const fillPct =
@@ -774,8 +786,13 @@ export function RightChat({
             </div>
             {edit.postTitle && (
               <div className="mb-1 flex items-center gap-1 text-[10.5px] text-ink-muted">
-                <FileText className="h-2.5 w-2.5" />
+                <FileText className="h-2.5 w-2.5 shrink-0" />
                 <span className="truncate">{edit.postTitle}</span>
+                {edit.projectId && edit.projectId !== projectId && (
+                  <span className="ml-auto shrink-0 rounded-[4px] bg-[rgba(55,53,47,0.06)] px-1.5 py-0.5 text-[9.5px] font-medium text-ink-secondary">
+                    {edit.projectName || projectsById.get(edit.projectId)?.name || edit.projectId}
+                  </span>
+                )}
               </div>
             )}
             <div className="space-y-1 font-mono text-[10.5px] leading-snug">
@@ -820,6 +837,10 @@ export function RightChat({
     <div className="space-y-2 pl-5">
       {posts.map((post) => {
         const status = post.status ?? "pending";
+        const targetProjectName =
+          post.projectName ||
+          projectsById.get(post.projectId)?.name ||
+          (post.projectId === projectId ? projectName : post.projectId);
         return (
           <div
             key={post.id}
@@ -827,7 +848,7 @@ export function RightChat({
           >
             <div className="mb-1 flex items-center gap-1.5 text-[10.5px] font-medium text-accent">
               <FilePlus2 className="h-3 w-3" />
-              <span>New post in {projectName}</span>
+              <span>New post in {targetProjectName}</span>
             </div>
             <div className="font-medium text-ink">{post.title}</div>
             {post.rationale && (
@@ -891,10 +912,24 @@ export function RightChat({
   const renderResearchWrites = (writes: AppliedResearchWrite[]) => (
     <div className="space-y-2 pl-5">
       {writes.map((write) => {
-        const note = notesById.get(write.noteId);
+        const isOtherProject = write.projectId !== projectId;
+        const targetBundle = isOtherProject
+          ? projectBundles[write.projectId]
+          : undefined;
+        const note = isOtherProject
+          ? targetBundle?.researchNotes.find((n) => n.id === write.noteId)
+          : notesById.get(write.noteId);
+        const targetProjectName =
+          write.projectName ||
+          projectsById.get(write.projectId)?.name ||
+          targetBundle?.meta.name ||
+          write.projectId;
+        const bundleLoaded = !isOtherProject || Boolean(targetBundle);
         const manuallyEdited =
           write.status === "applied" &&
+          bundleLoaded &&
           (!note || note.updatedAt !== write.writtenUpdatedAt);
+        const canOpen = Boolean(onOpenResearchTarget && (!bundleLoaded || note));
         return (
           <div
             key={write.id}
@@ -913,9 +948,16 @@ export function RightChat({
                         : "Appended to research note"}
                 </span>
               </span>
-              {write.status === "applied" && (
-                <Check className="h-3 w-3 text-[#2f6b4a]" />
-              )}
+              <div className="flex items-center gap-1.5">
+                {isOtherProject && (
+                  <span className="rounded-[4px] bg-[rgba(110,86,207,0.1)] px-1.5 py-0.5 text-[9.5px] font-medium text-ai">
+                    {targetProjectName}
+                  </span>
+                )}
+                {write.status === "applied" && (
+                  <Check className="h-3 w-3 text-[#2f6b4a]" />
+                )}
+              </div>
             </div>
             <div className="font-medium text-ink">{write.title}</div>
             {write.rationale && (
@@ -926,11 +968,11 @@ export function RightChat({
             <div className="mt-2 flex items-center gap-1.5">
               {write.status === "applied" ? (
                 <>
-                  {onOpenResearchTarget && note && (
+                  {canOpen && (
                     <button
                       type="button"
                       onClick={() =>
-                        onOpenResearchTarget(write.projectId, write.noteId)
+                        onOpenResearchTarget!(write.projectId, write.noteId)
                       }
                       className="rounded-[6px] bg-white px-2 py-1 text-[11px] font-medium text-accent ring-1 ring-[rgba(55,53,47,0.12)] hover:bg-[rgba(35,131,226,0.06)]"
                     >

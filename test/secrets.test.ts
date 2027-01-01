@@ -8,6 +8,7 @@ import {
   mcpServerSecretAccount,
   providerSecretAccount,
   saveSettingsWithSecrets,
+  webSearchSecretAccount,
 } from "../daemon/secrets.ts";
 import { getSettings, saveSettings } from "../daemon/storage.ts";
 
@@ -42,6 +43,13 @@ describe("secrets & keychain migration", () => {
           bearerToken: "mcp-legacy-token",
         },
       ],
+      webSearch: {
+        provider: "tavily",
+        tavilyApiKey: "tvly-legacy-key",
+        exaApiKey: "exa-legacy-key",
+        braveApiKey: "bsa-legacy-key",
+        searxngUrl: "http://localhost:8080",
+      },
     });
 
     const secrets = createMemorySecrets();
@@ -52,17 +60,31 @@ describe("secrets & keychain migration", () => {
       JSON.stringify({ type: "api_key", key: "sk-ant-legacy-secret" }),
     );
     expect(await secrets.get(mcpServerSecretAccount("research"))).toBe("mcp-legacy-token");
+    expect(await secrets.get(webSearchSecretAccount("tavily"))).toBe("tvly-legacy-key");
+    expect(await secrets.get(webSearchSecretAccount("exa"))).toBe("exa-legacy-key");
+    expect(await secrets.get(webSearchSecretAccount("brave"))).toBe("bsa-legacy-key");
 
     // Resolved internally for daemon calls
     expect(loaded.resolved.providerConfigs.anthropic.apiKey).toBe("sk-ant-legacy-secret");
     expect(loaded.resolved.mcpServers[0].bearerToken).toBe("mcp-legacy-token");
+    expect(loaded.resolved.webSearch?.tavilyApiKey).toBe("tvly-legacy-key");
+    expect(loaded.resolved.webSearch?.exaApiKey).toBe("exa-legacy-key");
+    expect(loaded.resolved.webSearch?.braveApiKey).toBe("bsa-legacy-key");
+    expect(loaded.resolved.webSearch?.searxngUrl).toBe("http://localhost:8080");
 
     // Redacted in public settings
     expect(loaded.publicSettings.providerConfigs.anthropic.apiKey).toBe("");
     expect(loaded.publicSettings.mcpServers[0].bearerToken).toBe("");
+    expect(loaded.publicSettings.webSearch?.tavilyApiKey).toBe("");
+    expect(loaded.publicSettings.webSearch?.exaApiKey).toBe("");
+    expect(loaded.publicSettings.webSearch?.braveApiKey).toBe("");
+    expect(loaded.publicSettings.webSearch?.searxngUrl).toBe("http://localhost:8080");
     expect(loaded.secretStatus.backend).toBe("memory");
     expect(loaded.secretStatus.providers.anthropic).toBe(true);
     expect(loaded.secretStatus.mcpServers.research).toBe(true);
+    expect(loaded.secretStatus.webSearch?.tavily).toBe(true);
+    expect(loaded.secretStatus.webSearch?.exa).toBe(true);
+    expect(loaded.secretStatus.webSearch?.brave).toBe(true);
 
     // Scrubbed from settings.json on disk
     const rawDisk = JSON.parse(
@@ -70,9 +92,19 @@ describe("secrets & keychain migration", () => {
     ) as {
       providerConfigs: { anthropic: { apiKey: string } };
       mcpServers: Array<{ bearerToken?: string }>;
+      webSearch?: {
+        tavilyApiKey?: string;
+        exaApiKey?: string;
+        braveApiKey?: string;
+        searxngUrl?: string;
+      };
     };
     expect(rawDisk.providerConfigs.anthropic.apiKey).toBe("");
     expect(rawDisk.mcpServers[0].bearerToken).toBe("");
+    expect(rawDisk.webSearch?.tavilyApiKey).toBe("");
+    expect(rawDisk.webSearch?.exaApiKey).toBe("");
+    expect(rawDisk.webSearch?.braveApiKey).toBe("");
+    expect(rawDisk.webSearch?.searxngUrl).toBe("http://localhost:8080");
   });
 
   it("preserves stored secrets on non-secret edits and deletes on explicit clear or server removal", async () => {
@@ -153,5 +185,42 @@ describe("secrets & keychain migration", () => {
     expect(afterClear.secretStatus.providers["openai-compatible"]).toBe(false);
     expect(afterClear.secretStatus.mcpServers.s1).toBe(false);
     expect(await secrets.get(mcpServerSecretAccount("s2"))).toBeNull();
+
+    // Web search secrets preserve on empty update and delete on explicit clear
+    const savedWs = await saveSettingsWithSecrets(tempDir, secrets, {
+      webSearch: {
+        provider: "exa",
+        tavilyApiKey: "tvly-abc",
+        exaApiKey: "exa-xyz",
+        braveApiKey: "",
+        searxngUrl: "",
+      },
+    });
+    expect(savedWs.secretStatus.webSearch?.tavily).toBe(true);
+    expect(savedWs.secretStatus.webSearch?.exa).toBe(true);
+
+    const updatedWs = await saveSettingsWithSecrets(tempDir, secrets, {
+      webSearch: {
+        provider: "auto",
+        tavilyApiKey: "",
+        exaApiKey: "",
+        braveApiKey: "",
+        searxngUrl: "http://localhost:8888",
+      },
+    });
+    expect(updatedWs.resolved.webSearch?.provider).toBe("auto");
+    expect(updatedWs.resolved.webSearch?.tavilyApiKey).toBe("tvly-abc");
+    expect(updatedWs.resolved.webSearch?.exaApiKey).toBe("exa-xyz");
+    expect(updatedWs.resolved.webSearch?.searxngUrl).toBe("http://localhost:8888");
+
+    const clearedWs = await saveSettingsWithSecrets(
+      tempDir,
+      secrets,
+      {},
+      { webSearch: ["tavily"] },
+    );
+    expect(clearedWs.secretStatus.webSearch?.tavily).toBe(false);
+    expect(clearedWs.secretStatus.webSearch?.exa).toBe(true);
+    expect(await secrets.get(webSearchSecretAccount("tavily"))).toBeNull();
   });
 });

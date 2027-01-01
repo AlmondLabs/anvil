@@ -195,6 +195,24 @@ export interface McpServerStatus {
   error?: string;
 }
 
+export type WebSearchProvider =
+  | "auto"
+  | "duckduckgo"
+  | "tavily"
+  | "exa"
+  | "brave"
+  | "searxng";
+
+export type WebSearchSecretProvider = "tavily" | "exa" | "brave";
+
+export interface WebSearchSettings {
+  provider: WebSearchProvider;
+  tavilyApiKey?: string;
+  exaApiKey?: string;
+  braveApiKey?: string;
+  searxngUrl?: string;
+}
+
 export interface WorkspaceSettings {
   activeProvider: TabProviderKind;
   inlineModel: ModelSlot;
@@ -204,12 +222,14 @@ export interface WorkspaceSettings {
   coreTabPrompt: string;
   voiceProfile: VoiceProfile;
   mcpServers: McpServerConfig[];
+  webSearch?: WebSearchSettings;
 }
 
 export interface SecretStatus {
   backend: "keychain" | "memory" | "file";
   providers: Record<string, boolean>;
   mcpServers: Record<string, boolean>;
+  webSearch?: Partial<Record<WebSearchSecretProvider, boolean>>;
 }
 
 export interface SettingsEnvelope {
@@ -220,6 +240,7 @@ export interface SettingsEnvelope {
 export interface ClearSecretsInput {
   providers?: TabProviderKind[];
   mcpServers?: string[];
+  webSearch?: WebSearchSecretProvider[];
 }
 
 export const INBOX_PROJECT_ID = "inbox";
@@ -374,12 +395,15 @@ export interface ProposedEdit {
   rationale: string;
   postId?: string;
   postTitle?: string;
+  projectId?: string;
+  projectName?: string;
   status?: "pending" | "accepted" | "rejected";
 }
 
 export interface ProposedPostCreation {
   id: string;
   projectId: string;
+  projectName?: string;
   title: string;
   markdown: string;
   rationale: string;
@@ -390,6 +414,7 @@ export interface ProposedPostCreation {
 export interface AppliedResearchWrite {
   id: string;
   projectId: string;
+  projectName?: string;
   action: "create_note" | "append_note" | "replace_note";
   noteId: string;
   title: string;

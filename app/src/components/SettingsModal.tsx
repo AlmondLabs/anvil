@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Cpu,
   FlaskConical,
+  Globe,
   KeyRound,
   Laptop,
   MessageSquareText,
@@ -24,6 +25,7 @@ import type {
   ModelSlot,
   ModelSlotRole,
   SecretStatus,
+  WebSearchSecretProvider,
   WorkspaceSettings,
 } from "../../../shared/types.ts";
 import { DevicesSection } from "./settings/DevicesSection.tsx";
@@ -37,11 +39,13 @@ import {
   VoiceSection,
 } from "./settings/PromptsAndVoiceSection.tsx";
 import { ProvidersSection } from "./settings/ProvidersSection.tsx";
+import { WebSearchSection } from "./settings/WebSearchSection.tsx";
 
 export type SettingsSection =
   | "providers"
   | "prompts"
   | "voice"
+  | "web-search"
   | "mcp"
   | "devices"
   | "playground";
@@ -78,6 +82,7 @@ const SECTION_TITLES: Record<SettingsSection, string> = {
   providers: "Providers",
   prompts: "Tab Prompts",
   voice: "Voice Profile",
+  "web-search": "Web Search",
   mcp: "MCP Servers",
   devices: "Devices",
   playground: "Playground & Telemetry",
@@ -106,6 +111,9 @@ export function SettingsModal({
   );
   const [saving, setSaving] = useState(false);
   const [clearMcpIds, setClearMcpIds] = useState<Set<string>>(() => new Set());
+  const [clearWebSearch, setClearWebSearch] = useState<
+    Set<WebSearchSecretProvider>
+  >(() => new Set());
   const [serverForm, setServerForm] = useState<ServerDraft | null>(null);
   const [importOpen, setImportOpen] = useState(false);
 
@@ -114,16 +122,24 @@ export function SettingsModal({
     if (clearMcpIds.size > 0) {
       clearSecrets.mcpServers = Array.from(clearMcpIds);
     }
-    return clearSecrets.mcpServers ? clearSecrets : undefined;
+    if (clearWebSearch.size > 0) {
+      clearSecrets.webSearch = Array.from(clearWebSearch);
+    }
+    return clearSecrets.mcpServers || clearSecrets.webSearch
+      ? clearSecrets
+      : undefined;
   };
 
   const hasUnsavedNonProviderChanges =
     clearMcpIds.size > 0 ||
+    clearWebSearch.size > 0 ||
     draft.coreTabPrompt !== initialSettings.coreTabPrompt ||
     JSON.stringify(draft.voiceProfile) !==
       JSON.stringify(initialSettings.voiceProfile) ||
     JSON.stringify(draft.mcpServers) !==
-      JSON.stringify(initialSettings.mcpServers);
+      JSON.stringify(initialSettings.mcpServers) ||
+    JSON.stringify(draft.webSearch) !==
+      JSON.stringify(initialSettings.webSearch);
 
   const handleSave = async () => {
     setSaving(true);
@@ -203,6 +219,14 @@ export function SettingsModal({
               <div className="px-2 pb-1 text-[10.5px] font-medium text-[#9b9a97]">
                 Connections
               </div>
+              <button
+                type="button"
+                onClick={() => setSection("web-search")}
+                className={navItemClass("web-search")}
+              >
+                <Globe className="h-3.5 w-3.5 shrink-0" />
+                Web Search
+              </button>
               <button
                 type="button"
                 onClick={() => setSection("mcp")}
@@ -324,6 +348,31 @@ export function SettingsModal({
                       ...patch,
                     },
                   }))
+                }
+              />
+            )}
+
+            {section === "web-search" && (
+              <WebSearchSection
+                webSearch={draft.webSearch}
+                secretStatus={secretStatus}
+                clearWebSearch={clearWebSearch}
+                onChangeWebSearch={(webSearch) =>
+                  setDraft((prev) => ({ ...prev, webSearch }))
+                }
+                onMarkClearWebSearch={(provider) =>
+                  setClearWebSearch((prev) => {
+                    const next = new Set(prev);
+                    next.add(provider);
+                    return next;
+                  })
+                }
+                onUnmarkClearWebSearch={(provider) =>
+                  setClearWebSearch((prev) => {
+                    const next = new Set(prev);
+                    next.delete(provider);
+                    return next;
+                  })
                 }
               />
             )}
