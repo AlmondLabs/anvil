@@ -4,12 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
-import {
-  buildCombinedResearchText,
-  deterministicDistill,
-  extractLegacyManualContextText,
-  formatProjectResearchDigest,
-} from "./research-digest.ts";
+import { estimateResearchNoteTokens } from "../shared/research-context.ts";
 import {
   INBOX_PROJECT_ID,
   type AppliedResearchWrite,
@@ -239,6 +234,20 @@ function parseFrontmatter(raw: string): { meta: Partial<PostMeta>; body: string 
   }
 }
 
+function normalizeTabResearchNoteIds(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 function serializeDraft(
   meta: PostMeta,
   markdown: string,
@@ -253,6 +262,9 @@ function serializeDraft(
     ...extraFrontmatter,
   };
   if (meta.projectId) cleanMeta.projectId = meta.projectId;
+  if (meta.tabResearchNoteIds !== undefined) {
+    cleanMeta.tabResearchNoteIds = meta.tabResearchNoteIds;
+  }
   const frontmatter = YAML.stringify(cleanMeta).trimEnd();
   return `---\n${frontmatter}\n---\n\n${markdown}`;
 }
@@ -374,6 +386,9 @@ export function listPosts(dataDir: string): PostMeta[] {
     if (!fs.existsSync(draftPath)) continue;
     const { meta } = parseFrontmatter(fs.readFileSync(draftPath, "utf8"));
     const now = new Date().toISOString();
+    const tabResearchNoteIds = normalizeTabResearchNoteIds(
+      meta.tabResearchNoteIds,
+    );
     posts.push({
       id: meta.id || entry.name,
       slug: meta.slug || entry.name,
@@ -381,6 +396,7 @@ export function listPosts(dataDir: string): PostMeta[] {
       ...(typeof meta.projectId === "string" && meta.projectId.trim()
         ? { projectId: meta.projectId.trim() }
         : {}),
+      ...(tabResearchNoteIds !== undefined ? { tabResearchNoteIds } : {}),
       createdAt: meta.createdAt || now,
       updatedAt: meta.updatedAt || now,
     });
@@ -402,6 +418,9 @@ export function listPostsWithBodies(
     if (!fs.existsSync(draftPath)) continue;
     const { meta, body } = parseFrontmatter(fs.readFileSync(draftPath, "utf8"));
     const now = new Date().toISOString();
+    const tabResearchNoteIds = normalizeTabResearchNoteIds(
+      meta.tabResearchNoteIds,
+    );
     posts.push({
       meta: {
         id: meta.id || entry.name,
@@ -410,6 +429,7 @@ export function listPostsWithBodies(
         ...(typeof meta.projectId === "string" && meta.projectId.trim()
           ? { projectId: meta.projectId.trim() }
           : {}),
+        ...(tabResearchNoteIds !== undefined ? { tabResearchNoteIds } : {}),
         createdAt: meta.createdAt || now,
         updatedAt: meta.updatedAt || now,
       },
@@ -470,6 +490,9 @@ export function getPost(dataDir: string, postId: string): PostBundle | null {
   if (!fs.existsSync(draftPath)) return null;
   const { meta, body } = parseFrontmatter(fs.readFileSync(draftPath, "utf8"));
   const now = new Date().toISOString();
+  const tabResearchNoteIds = normalizeTabResearchNoteIds(
+    meta.tabResearchNoteIds,
+  );
   const normalizedMeta: PostMeta = {
     id: meta.id || path.basename(postDir),
     slug: meta.slug || path.basename(postDir),
@@ -477,6 +500,7 @@ export function getPost(dataDir: string, postId: string): PostBundle | null {
     ...(typeof meta.projectId === "string" && meta.projectId.trim()
       ? { projectId: meta.projectId.trim() }
       : {}),
+    ...(tabResearchNoteIds !== undefined ? { tabResearchNoteIds } : {}),
     createdAt: meta.createdAt || now,
     updatedAt: meta.updatedAt || now,
   };
@@ -497,6 +521,7 @@ export function savePostDraft(
     title?: string;
     projectId?: string | null;
     markdown?: string;
+    tabResearchNoteIds?: string[] | null;
   },
 ): PostBundle {
   const existing = getPost(dataDir, postId);
@@ -518,6 +543,14 @@ export function savePostDraft(
   };
   if (!nextProjectId) {
     delete nextMeta.projectId;
+  }
+  if (update.tabResearchNoteIds === null) {
+    delete nextMeta.tabResearchNoteIds;
+  } else if (update.tabResearchNoteIds !== undefined) {
+    nextMeta.tabResearchNoteIds =
+      normalizeTabResearchNoteIds(update.tabResearchNoteIds) ?? [];
+  } else if (nextProjectId !== existing.meta.projectId) {
+    delete nextMeta.tabResearchNoteIds;
   }
   const nextMarkdown = update.markdown !== undefined ? update.markdown : existing.markdown;
   const postDir = resolvePostDir(dataDir, postId);
@@ -590,13 +623,12 @@ export function ensureInboxProject(dataDir: string): ProjectBundle {
     updatedAt: epoch,
   };
   writeProjectMetaFile(projectDir, meta);
-  fs.writeFileSync(path.join(projectDir, "research-digest.md"), "", "utf8");
-  return { meta, researchDigest: "", researchNotes: [], chatThreads: [] };
+  return { meta, researchNotes: [], chatThreads: [] };
 }
 
 export function createProject(
   dataDir: string,
-  input: { name: string; description?: string; researchDigest?: string },
+  input: { name: string; description?: string },
 ): ProjectBundle {
   const root = projectsRoot(dataDir);
   ensureDir(root);
@@ -621,9 +653,7 @@ export function createProject(
   ensureDir(path.join(projectDir, "research"));
   ensureDir(path.join(projectDir, "assets"));
   writeProjectMetaFile(projectDir, meta);
-  const researchDigest = input.researchDigest ?? "";
-  fs.writeFileSync(path.join(projectDir, "research-digest.md"), researchDigest, "utf8");
-  return { meta, researchDigest, researchNotes: [], chatThreads: [] };
+  return { meta, researchNotes: [], chatThreads: [] };
 }
 
 export function listResearchNotes(
@@ -637,15 +667,17 @@ export function listResearchNotes(
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
     const fullPath = path.join(researchDir, entry.name);
-    const { meta } = parseNoteFrontmatter(fs.readFileSync(fullPath, "utf8"));
+    const { meta, body } = parseNoteFrontmatter(fs.readFileSync(fullPath, "utf8"));
     const now = new Date().toISOString();
     const id = meta.id || path.basename(entry.name, ".md");
+    const title = meta.title || id;
     notes.push({
       id,
-      title: meta.title || id,
+      title,
       createdAt: meta.createdAt || now,
       updatedAt: meta.updatedAt || now,
       ...(meta.source ? { source: meta.source } : {}),
+      estimatedTokens: estimateResearchNoteTokens(title, body),
     });
   }
   notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -672,16 +704,9 @@ export function getProject(
   const projectDir = resolveProjectDir(dataDir, projectId);
   const meta = readProjectMetaFile(projectDir);
   if (!meta) return null;
-  const digestPath = path.join(projectDir, "research-digest.md");
-  const legacyPackPath = path.join(projectDir, "context-pack.md");
-  const researchDigest = fs.existsSync(digestPath)
-    ? fs.readFileSync(digestPath, "utf8")
-    : fs.existsSync(legacyPackPath)
-      ? fs.readFileSync(legacyPackPath, "utf8")
-      : "";
   const researchNotes = listResearchNotes(dataDir, projectId);
   const chatThreads = listProjectChatThreads(dataDir, projectId);
-  return { meta, researchDigest, researchNotes, chatThreads };
+  return { meta, researchNotes, chatThreads };
 }
 
 export function updateProject(
@@ -704,23 +729,6 @@ export function updateProject(
   const projectDir = resolveProjectDir(dataDir, projectId);
   writeProjectMetaFile(projectDir, nextMeta);
   return { ...existing, meta: nextMeta };
-}
-
-export function saveProjectResearchDigest(
-  dataDir: string,
-  projectId: string,
-  researchDigest: string,
-  options?: { touchUpdatedAt?: boolean },
-): ProjectBundle {
-  const existing = getProject(dataDir, projectId);
-  if (!existing) throw new Error(`Project not found: ${projectId}`);
-  const projectDir = resolveProjectDir(dataDir, projectId);
-  fs.writeFileSync(path.join(projectDir, "research-digest.md"), researchDigest, "utf8");
-  if (options?.touchUpdatedAt === false) {
-    return { ...existing, researchDigest };
-  }
-  const updated = updateProject(dataDir, projectId, {});
-  return { ...updated, researchDigest };
 }
 
 export function deleteProject(dataDir: string, projectId: string): boolean {
@@ -755,37 +763,6 @@ export function migrateProjectWorkspace(dataDir: string): void {
       serializeDraft(nextMeta, bundle.markdown),
       "utf8",
     );
-  }
-
-  // Migrate legacy projects/<id>/context-pack.md into Research notes + research-digest.md.
-  for (const projMeta of listProjects(dataDir)) {
-    const projectDir = resolveProjectDir(dataDir, projMeta.id);
-    const legacyPackPath = path.join(projectDir, "context-pack.md");
-    if (!fs.existsSync(legacyPackPath)) continue;
-    const rawLegacy = fs.readFileSync(legacyPackPath, "utf8");
-    const manualText = extractLegacyManualContextText(rawLegacy);
-    if (manualText) {
-      createResearchNote(dataDir, projMeta.id, {
-        title: "Imported Context",
-        markdown: manualText,
-        source: "legacy-context-pack",
-      });
-    }
-    const notes = listResearchNotesFull(dataDir, projMeta.id);
-    const nextDigest =
-      notes.length > 0
-        ? formatProjectResearchDigest(
-            deterministicDistill(
-              projMeta.name,
-              "project research",
-              buildCombinedResearchText(notes),
-            ),
-          )
-        : "";
-    saveProjectResearchDigest(dataDir, projMeta.id, nextDigest, {
-      touchUpdatedAt: false,
-    });
-    fs.rmSync(legacyPackPath, { force: true });
   }
 
   // Migrate legacy per-post chat.jsonl files into their parent project's Chats list.
@@ -920,12 +897,14 @@ export function getResearchNote(
   const { meta, body } = parseNoteFrontmatter(fs.readFileSync(filePath, "utf8"));
   const now = new Date().toISOString();
   const id = meta.id || path.basename(filePath, ".md");
+  const title = meta.title || id;
   return {
     id,
-    title: meta.title || id,
+    title,
     createdAt: meta.createdAt || now,
     updatedAt: meta.updatedAt || now,
     ...(meta.source ? { source: meta.source } : {}),
+    estimatedTokens: estimateResearchNoteTokens(title, body),
     markdown: body,
   };
 }
@@ -947,13 +926,16 @@ export function createResearchNote(
     counter += 1;
   }
   const now = new Date().toISOString();
+  const title = input.title.trim() || "Untitled note";
+  const markdown = input.markdown ?? "";
   const note: ResearchNote = {
     id,
-    title: input.title.trim() || "Untitled note",
+    title,
     createdAt: now,
     updatedAt: now,
     ...(input.source?.trim() ? { source: input.source.trim() } : {}),
-    markdown: input.markdown ?? "",
+    estimatedTokens: estimateResearchNoteTokens(title, markdown),
+    markdown,
   };
   fs.writeFileSync(
     path.join(researchDir, `${id}.md`),
@@ -972,10 +954,13 @@ export function saveResearchNote(
 ): ResearchNote {
   const existing = getResearchNote(dataDir, projectId, noteId);
   if (!existing) throw new Error(`Research note not found: ${noteId}`);
+  const title = update.title !== undefined ? update.title.trim() || existing.title : existing.title;
+  const markdown = update.markdown !== undefined ? update.markdown : existing.markdown;
   const next: ResearchNote = {
     ...existing,
-    title: update.title !== undefined ? update.title.trim() || existing.title : existing.title,
-    markdown: update.markdown !== undefined ? update.markdown : existing.markdown,
+    title,
+    markdown,
+    estimatedTokens: estimateResearchNoteTokens(title, markdown),
     updatedAt: new Date().toISOString(),
   };
   const filePath = resolveResearchPath(dataDir, projectId, noteId);
@@ -2123,7 +2108,7 @@ export function appendTrajectoryEvent(
 
   const snapshotPayload = JSON.stringify({
     docMarkdown: input.docSnapshot,
-    researchDigest: input.researchDigest ?? "",
+    researchNoteIds: input.researchNoteIds ?? [],
   });
   const contextRef = createHash("sha256").update(snapshotPayload).digest("hex");
   const snapshotPath = path.join(snapshotsDir, `${contextRef}.json`);
@@ -2246,16 +2231,4 @@ With **Anvil**, Tab autocomplete stays quiet while you are mid-word and surfaces
 - "Cursor Tab reduced the mechanical part of writing while keeping full attention on every line."
 `,
   });
-  const notes = listResearchNotesFull(dataDir, INBOX_PROJECT_ID);
-  const digest = deterministicDistill(
-    "Inbox",
-    "project research",
-    buildCombinedResearchText(notes),
-  );
-  saveProjectResearchDigest(
-    dataDir,
-    INBOX_PROJECT_ID,
-    formatProjectResearchDigest(digest),
-    { touchUpdatedAt: false },
-  );
 }

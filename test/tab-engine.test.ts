@@ -34,17 +34,16 @@ import type { TabCompletionRequest } from "../shared/types.ts";
 function makeRequest(overrides?: Partial<TabCompletionRequest>): TabCompletionRequest {
   return {
     postId: "post-1",
+    postTitle: "High-Craft Writing",
     docMarkdown: "## Thesis\n\nHigh-craft writing stays human.",
     prefix: "High-craft writing stays ",
     suffix: "",
     cursorOffset: 25,
-    projectResearchDigest: "- Substack added Pangram AI scan in July 2026.",
-    recentChatTurns: [
+    researchNotes: [
       {
-        id: "c1",
-        role: "user",
-        content: "Contrast Cursor Tab with full-draft generation.",
-        createdAt: "2026-12-27T00:00:00.000Z",
+        id: "n1",
+        title: "Pangram Audit",
+        markdown: "- Substack added Pangram AI scan in July 2026.",
       },
     ],
     recentEdits: [
@@ -90,10 +89,16 @@ describe("tab-engine", () => {
     const built2 = buildTabPrompt(req2, DEFAULT_SETTINGS);
 
     expect(built1.staticPrefix).toBe(built2.staticPrefix);
+    expect(built1.staticPrefix).toContain("## Reference Notes");
+    expect(built1.staticPrefix).toContain("Pangram Audit");
+    expect(built1.staticPrefix).not.toContain("Project Research");
+    expect(built1.staticPrefix).not.toContain("Project Research Digest");
     expect(built1.documentSkeleton).toBe(built2.documentSkeleton);
+    expect(built1.documentSkeleton).toContain("# High-Craft Writing");
     expect(built1.documentSkeleton).toContain("[ACTIVE BLOCK]");
     expect(built1.staticPrefix).not.toContain("Stable section.");
-    expect(built1.dynamicTail).toContain("Contrast Cursor Tab");
+    expect(built1.dynamicTail).not.toContain("Recent Ideation Chat");
+    expect(built1.dynamicTail).toContain("Title: High-Craft Writing");
     expect(built1.dynamicTail).toContain("<|cursor|>");
 
     const customSettings = {
@@ -186,6 +191,9 @@ describe("tab-engine", () => {
     expect(b1.prompt.indexOf("### Later Sections")).toBeLessThan(
       b1.prompt.indexOf("### Draft"),
     );
+    expect(b1.prompt).toContain("### Reference Notes");
+    expect(b1.prompt).not.toContain("Project Research");
+    expect(b1.prompt).toContain("### Draft\n# High-Craft Writing\n\n");
     expect(b2.prompt.startsWith(b1.prompt)).toBe(true);
     expect(b1.pinnedPrefix).toBe(b2.pinnedPrefix);
     expect(b1.prompt.startsWith(b1.pinnedPrefix)).toBe(true);
@@ -358,14 +366,87 @@ describe("tab-engine", () => {
     const noKeyCmdK = await runCmdKEdit(
       {
         postId: "p1",
+        postTitle: "Test Post",
         instruction: "Tighten",
         selectedText: "Some draft sentence.",
         docMarkdown: "Some draft sentence.",
-        recentChatTurns: [],
       },
       DEFAULT_SETTINGS,
     );
     expect(noKeyCmdK.error).toMatch(/No API key/i);
+  });
+
+  it("includes postTitle and full reference notes in Next-Edit and Cmd+K prompts", async () => {
+    const seenBodies: Array<{ system?: string; user?: string }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      seenBodies.push({
+        system: body.messages?.find((m) => m.role === "system")?.content,
+        user: body.messages?.find((m) => m.role === "user")?.content,
+      });
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"none": true}' } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        inlineModel: { provider: "openai-compatible" as const, model: "gpt-4.1-mini" },
+        editorialModel: { provider: "openai-compatible" as const, model: "gpt-4.1-mini" },
+        providerConfigs: {
+          ...DEFAULT_SETTINGS.providerConfigs,
+          "openai-compatible": {
+            ...DEFAULT_SETTINGS.providerConfigs["openai-compatible"],
+            apiKey: "sk-test",
+          },
+        },
+      };
+
+      await predictNextEdit(
+        {
+          postId: "p1",
+          postTitle: "Driver Seat",
+          blocks: [
+            { blockIndex: 0, type: "paragraph", text: "First block." },
+            { blockIndex: 1, type: "paragraph", text: "Second block." },
+          ],
+          activeBlockIndex: 0,
+          recentEdits: [{ timestamp: "2026-12-27T00:00:00Z", before: "a", after: "b" }],
+          researchNotes: [{ title: "Survey", markdown: "78% prefer clarity." }],
+        },
+        settings,
+      );
+      expect(seenBodies[0]?.system).toContain("## Reference Notes");
+      expect(seenBodies[0]?.system).toContain("78% prefer clarity.");
+      expect(seenBodies[0]?.system).not.toContain("Project Research");
+      expect(seenBodies[0]?.user).toContain("Post title: Driver Seat");
+
+      await runCmdKEdit(
+        {
+          postId: "p1",
+          postTitle: "Driver Seat",
+          instruction: "Tighten",
+          selectedText: "First block.",
+          docMarkdown: "First block.",
+          researchNotes: [{ title: "Survey", markdown: "78% prefer clarity." }],
+        },
+        settings,
+      );
+      expect(seenBodies[1]?.system).toContain("## Reference Notes");
+      expect(seenBodies[1]?.system).toContain("78% prefer clarity.");
+      expect(seenBodies[1]?.system).not.toContain("Project Research");
+      expect(seenBodies[1]?.user).toContain("Post title: Driver Seat");
+      expect(seenBodies[1]?.user).not.toContain("Recent ideation chat");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it("streams incremental tab completions and stops early on blank line", async () => {

@@ -5,6 +5,7 @@ import type {
   VoiceProfile,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import { formatResearchNotesBlock } from "../shared/research-context.ts";
 import {
   completeProviderText,
   completeRawCompletion,
@@ -58,14 +59,27 @@ const LOCAL_PREFIX_QUANTIZE_CHARS = 800;
 function buildDocumentSkeleton(
   docMarkdown: string,
   editableRegionBefore?: string,
+  postTitle?: string,
 ): string {
   const normalized = docMarkdown.replace(/\r\n/g, "\n").trim();
-  if (!normalized) return "";
-
   const blocks = normalized
-    .split(/\n{2,}/)
-    .map((b) => b.trim())
-    .filter(Boolean);
+    ? normalized
+        .split(/\n{2,}/)
+        .map((b) => b.trim())
+        .filter(Boolean)
+    : [];
+
+  const cleanTitle = postTitle?.trim() ?? "";
+  if (cleanTitle) {
+    const titleBlock = `# ${cleanTitle}`;
+    const first = blocks[0]?.trim().toLowerCase() ?? "";
+    if (
+      first !== titleBlock.toLowerCase() &&
+      first !== cleanTitle.toLowerCase()
+    ) {
+      blocks.unshift(titleBlock);
+    }
+  }
   if (blocks.length === 0) return "";
 
   const active = editableRegionBefore?.trim() ?? "";
@@ -197,35 +211,22 @@ export function buildTabPrompt(
     staticParts.push("", "### Reference Excerpts", voiceProfile.excerpts.trim());
   }
 
-  if (req.projectResearchDigest && req.projectResearchDigest.trim().length > 0) {
-    staticParts.push(
-      "",
-      `## Project Research (${req.projectName?.trim() || "Project"}, shared across drafts)`,
-      req.projectResearchDigest.trim(),
-    );
+  if (req.researchNotes && req.researchNotes.length > 0) {
+    const formattedNotes = formatResearchNotesBlock(req.researchNotes, "###");
+    if (formattedNotes) {
+      staticParts.push("", "## Reference Notes", formattedNotes);
+    }
   }
 
   // Tier 2 (stable while typing inside the same active paragraph)
   const documentSkeleton = buildDocumentSkeleton(
     req.docMarkdown,
     req.editableRegionBefore,
+    req.postTitle,
   );
 
   // Tier 3 (dynamic tail)
   const tailParts: string[] = [];
-
-  const recentChat = req.recentChatTurns
-    .filter((m) => m.kind !== "compaction")
-    .slice(-6);
-  if (recentChat.length > 0) {
-    tailParts.push("## Recent Ideation Chat");
-    for (const msg of recentChat) {
-      tailParts.push(
-        `${msg.role === "user" ? "Writer" : "Chat"}: ${msg.content.slice(0, 400)}`,
-      );
-    }
-    tailParts.push("");
-  }
 
   const recentEdits = req.recentEdits.slice(-5);
   if (recentEdits.length > 0) {
@@ -239,10 +240,12 @@ export function buildTabPrompt(
 
   const localPrefix = anchorLocalPrefix(req.prefix);
   const localSuffix = req.suffix.slice(0, 400);
-  tailParts.push(
-    "## Complete directly at <|cursor|>",
-    `${localPrefix}<|cursor|>${localSuffix}`,
-  );
+  const cleanTitle = req.postTitle?.trim() ?? "";
+  tailParts.push("## Complete directly at <|cursor|>");
+  if (cleanTitle) {
+    tailParts.push(`Title: ${cleanTitle}`);
+  }
+  tailParts.push(`${localPrefix}<|cursor|>${localSuffix}`);
 
   return {
     staticPrefix: staticParts.join("\n"),
@@ -304,24 +307,30 @@ export function buildBaseTabPrompt(
   if (voiceProfile.excerpts.trim().length > 0) {
     sectionsBeforeDraft.push(`### Style Reference\n${voiceProfile.excerpts.trim()}`);
   }
-  if (req.projectResearchDigest && req.projectResearchDigest.trim().length > 0) {
-    sectionsBeforeDraft.push(
-      `### Project Research (${req.projectName?.trim() || "Project"})\n${req.projectResearchDigest.trim()}`,
-    );
+  if (req.researchNotes && req.researchNotes.length > 0) {
+    const formattedNotes = formatResearchNotesBlock(req.researchNotes, "####");
+    if (formattedNotes) {
+      sectionsBeforeDraft.push(`### Reference Notes\n${formattedNotes}`);
+    }
   }
   if (laterSections.length > 0) {
     sectionsBeforeDraft.push(`### Later Sections\n${laterSections}`);
   }
 
+  const cleanTitle = req.postTitle?.trim() ?? "";
+  const titlePrefix = cleanTitle ? `# ${cleanTitle}\n\n` : "";
   const lastBreak = prefixForPrompt.lastIndexOf("\n\n");
   const draftStablePrefix =
     lastBreak === -1 ? "" : prefixForPrompt.slice(0, lastBreak + 2);
   const pinnedPrefix = [
     ...sectionsBeforeDraft,
-    `### Draft\n${draftStablePrefix}`,
+    `### Draft\n${titlePrefix}${draftStablePrefix}`,
   ].join("\n\n");
 
-  const sections = [...sectionsBeforeDraft, `### Draft\n${prefixForPrompt}`];
+  const sections = [
+    ...sectionsBeforeDraft,
+    `### Draft\n${titlePrefix}${prefixForPrompt}`,
+  ];
 
   return {
     prompt: sections.join("\n\n"),

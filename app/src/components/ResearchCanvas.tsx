@@ -215,7 +215,6 @@ export function ResearchCanvas({
         mode="research"
         postId={note.id}
         initialMarkdown={note.markdown}
-        recentChatTurns={[]}
         cadence="off"
         pageFont={pageFont}
         placeholder="Paste sources, quotes, links, or notes… type / for blocks or highlight text to format."

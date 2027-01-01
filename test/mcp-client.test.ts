@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { deterministicDistill } from "../daemon/research-digest.ts";
 import { McpClientManager, type FetchFn } from "../daemon/mcp-client.ts";
 import type { McpServerConfig } from "../shared/types.ts";
 
@@ -189,19 +188,6 @@ describe("generic MCP client & research distillation", () => {
     });
     expect(missing.connected).toBe(false);
     expect(missing.error).toMatch(/404|not found/i);
-  });
-
-  it("distills research notes deterministically", () => {
-    const raw = [
-      "# Findings",
-      "Writers keep full attention when Tab fills short clauses.",
-      'In July 2026, Substack launched Pangram "Scan for AI text" checks.',
-      "Retention jumped 18% when drafts stayed voice-faithful.",
-    ].join("\n");
-    const distilled = deterministicDistill("Findings", "Notes resource", raw);
-    expect(distilled).toContain("Key claims");
-    expect(distilled).toContain("Verbatim quotes & stats");
-    expect(distilled).toContain("18%");
   });
 
   it("pools MCP sessions, reconnects on config changes, propagates readOnly, and closes cleanly", async () => {

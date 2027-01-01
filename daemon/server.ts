@@ -43,7 +43,6 @@ import {
   saveChatAttachment,
   savePostDraft,
   saveProjectAsset,
-  saveProjectResearchDigest,
   saveResearchNote,
   updateChatProposalStatus,
   updateProject,
@@ -57,10 +56,9 @@ import {
 } from "./secrets.ts";
 import { McpClientManager, type FetchFn } from "./mcp-client.ts";
 import {
-  buildCombinedResearchText,
-  distillSourceContent,
-  formatProjectResearchDigest,
-} from "./research-digest.ts";
+  computeResearchTokenBudget,
+  selectResearchNotesForPrompt,
+} from "../shared/research-context.ts";
 import {
   buildWarmPrefixPayload,
   completeTab,
@@ -78,7 +76,7 @@ import { AnvilCredentialStore } from "./credentials.ts";
 import { resolveModelSlot } from "./llm.ts";
 import { acquireDaemonLock } from "./lock.ts";
 import { DEFAULT_MLX_BASE_URL, MlxManager } from "./mlx-manager.ts";
-import { createAnvilModels, registerCustomAnvilProviders } from "./pi-models.ts";
+import { createAnvilModels, registerCustomAnvilProviders, resolvePiModel } from "./pi-models.ts";
 import { AnvilProviders, deviceIdIn } from "./providers.ts";
 import { AnvilPeering, type AnvilPeeringOptions } from "./peering.ts";
 import { ChatDirectory } from "./chat-directory.ts";
@@ -102,6 +100,7 @@ import {
   type ResearchUpdateAction,
   type SearchResultKind,
   type TabCompletionRequest,
+  type TabResearchNote,
   type TrajectoryEventInput,
   type TrajectorySettleInput,
   type WorkspaceSettings,
@@ -280,7 +279,6 @@ export interface AnvilServerOptions {
   authToken?: string;
   mcpManager?: McpClientManager;
   mlxManager?: MlxManager;
-  digestDebounceMs?: number;
   peering?: AnvilPeering;
   peeringOptions?: Partial<AnvilPeeringOptions>;
   docSyncOptions?: Partial<DocSyncOptions>;
@@ -396,67 +394,53 @@ function postChatSqlitePath(dataDir: string, postId: string): string {
 export function createAnvilServer(options?: AnvilServerOptions): http.Server {
   const dataDir = options?.dataDir ?? defaultDataDir();
   migrateProjectWorkspace(dataDir);
-  const digestDebounceMs = options?.digestDebounceMs ?? 800;
-  let serverClosed = false;
-  const digestTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const digestInFlight = new Set<string>();
-  const digestDirty = new Set<string>();
 
-  const runProjectDigestRefresh = async (projectId: string): Promise<void> => {
-    if (serverClosed) return;
-    if (digestInFlight.has(projectId)) {
-      digestDirty.add(projectId);
+  const hydrateInlineContext = (
+    req: {
+      postId?: string;
+      postTitle?: string;
+      projectName?: string;
+      researchNoteIds?: string[] | null;
+      researchNotes?: TabResearchNote[];
+    },
+    settings: WorkspaceSettings,
+    role: ModelSlotRole,
+    models?: MutableModels,
+  ): void => {
+    if (!req.postId || req.postId === "__playground__") return;
+    const post = getPost(dataDir, req.postId);
+    if (!post) return;
+    if (req.postTitle === undefined && post.meta.title) {
+      req.postTitle = post.meta.title;
+    }
+    if (req.researchNotes !== undefined) return;
+    if (!post.meta.projectId) return;
+    const proj = getProject(dataDir, post.meta.projectId);
+    if (!proj) return;
+    if (!req.projectName) req.projectName = proj.meta.name;
+    const allNotes = listResearchNotesFull(dataDir, post.meta.projectId);
+    if (allNotes.length === 0) {
+      req.researchNotes = [];
       return;
     }
-    digestInFlight.add(projectId);
-    try {
-      const project = getProject(dataDir, projectId);
-      if (!project) return;
-      const notes = listResearchNotesFull(dataDir, projectId);
-      if (notes.length === 0) {
-        saveProjectResearchDigest(dataDir, projectId, "", { touchUpdatedAt: false });
-        return;
-      }
-      const rt = await ensureModels().catch(() => null);
-      const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
-      const combined = buildCombinedResearchText(notes);
-      const digest = await distillSourceContent({
-        title: project.meta.name,
-        sourceLabel: `${notes.length} project research note(s)`,
-        rawText: combined,
-        settings: resolved,
-        ...(rt ? { models: rt.models } : {}),
-      });
-      if (serverClosed || !getProject(dataDir, projectId)) return;
-      saveProjectResearchDigest(
-        dataDir,
-        projectId,
-        formatProjectResearchDigest(digest),
-        { touchUpdatedAt: false },
-      );
-    } catch {
-      // Background digest refreshes never interrupt writing.
-    } finally {
-      digestInFlight.delete(projectId);
-      if (!serverClosed && digestDirty.delete(projectId)) {
-        scheduleProjectDigestRefresh(projectId, digestDebounceMs);
-      }
-    }
-  };
-
-  const scheduleProjectDigestRefresh = (
-    projectId: string,
-    delayMs = digestDebounceMs,
-  ): void => {
-    if (serverClosed) return;
-    const prev = digestTimers.get(projectId);
-    if (prev) clearTimeout(prev);
-    const timer = setTimeout(() => {
-      digestTimers.delete(projectId);
-      void runProjectDigestRefresh(projectId);
-    }, delayMs);
-    timer.unref?.();
-    digestTimers.set(projectId, timer);
+    const cfg = resolveModelSlot(settings, role);
+    const modelInfo = models
+      ? resolvePiModel(models, cfg.provider, cfg.model)
+      : undefined;
+    const { budgetTokens, hardMaxTokens } = computeResearchTokenBudget({
+      provider: cfg.provider,
+      contextWindow: modelInfo?.contextWindow,
+    });
+    const selectedIds =
+      req.researchNoteIds !== undefined
+        ? req.researchNoteIds
+        : post.meta.tabResearchNoteIds;
+    const resolved = selectResearchNotesForPrompt(allNotes, {
+      selectedIds,
+      budgetTokens,
+      hardMaxTokens,
+    });
+    req.researchNotes = resolved.notes;
   };
 
   const authToken = options?.authToken ?? (process.env.ANVIL_DAEMON_TOKEN || undefined);
@@ -694,12 +678,10 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const body = await readJsonBody<{
           name?: string;
           description?: string;
-          researchDigest?: string;
         }>(req);
         const project = createProject(dataDir, {
           name: body.name ?? "Untitled project",
           description: body.description,
-          researchDigest: body.researchDigest,
         });
         peerSync.notifyLocalDocsChanged(`Create project: ${project.meta.name}`);
         sendJson(res, 201, { project });
@@ -789,7 +771,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           projectContext: {
             id: project.meta.id,
             name: project.meta.name,
-            researchDigest: project.researchDigest,
             researchNotes,
             siblingDrafts,
             posts: projectPosts,
@@ -851,7 +832,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
                 content: writeInput.content,
                 source: "chat",
               });
-              scheduleProjectDigestRefresh(projectId);
               if (!applied.note) {
                 throw new Error("Research write did not produce a note.");
               }
@@ -1616,7 +1596,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           });
           return;
         }
-        scheduleProjectDigestRefresh(projectId);
         peerSync.notifyLocalDocsChanged(`Undo research write: ${writeId}`);
         sendJson(res, 200, result);
         return;
@@ -1760,7 +1739,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             markdown: body.markdown,
             source: body.source,
           });
-          scheduleProjectDigestRefresh(projectId);
           peerSync.notifyLocalDocsChanged(`Create research note: ${note.title}`);
           sendJson(res, 201, { note });
           return;
@@ -1786,7 +1764,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           content: body.content,
           source: body.source,
         });
-        scheduleProjectDigestRefresh(projectId);
         peerSync.notifyLocalDocsChanged(`Apply research update: ${body.title}`);
         sendJson(res, 200, applied);
         return;
@@ -1825,7 +1802,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             }
           }
           const note = saveResearchNote(dataDir, projectId, noteId, body);
-          scheduleProjectDigestRefresh(projectId);
           peerSync.notifyLocalDocsChanged(`Update research note: ${note.title}`);
           sendJson(res, 200, { note });
           return;
@@ -1833,7 +1809,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         if (method === "DELETE") {
           const ok = deleteResearchNote(dataDir, projectId, noteId);
           if (ok) {
-            scheduleProjectDigestRefresh(projectId);
             peerSync.notifyLocalDocsChanged(`Delete research note: ${noteId}`);
           }
           sendJson(res, ok ? 200 : 404, { ok });
@@ -1869,6 +1844,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           title?: string;
           projectId?: string | null;
           markdown?: string;
+          tabResearchNoteIds?: string[] | null;
           expectedUpdatedAt?: string;
         }>(req);
         if (body.expectedUpdatedAt) {
@@ -1975,7 +1951,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           | {
               id: string;
               name: string;
-              researchDigest: string;
               researchNotes: ReturnType<typeof listResearchNotesFull>;
               siblingDrafts: Array<{ id: string; title: string }>;
             }
@@ -1989,7 +1964,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             projectContext = {
               id: project.meta.id,
               name: project.meta.name,
-              researchDigest: project.researchDigest,
               researchNotes: listResearchNotesFull(dataDir, project.meta.id),
               siblingDrafts,
             };
@@ -2162,7 +2136,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           | {
               id: string;
               name: string;
-              researchDigest: string;
               researchNotes: ReturnType<typeof listResearchNotesFull>;
               siblingDrafts: Array<{ id: string; title: string }>;
             }
@@ -2176,7 +2149,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             projectContext = {
               id: project.meta.id,
               name: project.meta.name,
-              researchDigest: project.researchDigest,
               researchNotes: listResearchNotesFull(dataDir, project.meta.id),
               siblingDrafts,
             };
@@ -2704,7 +2676,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           messages?: Array<{ role: string; content: string }>;
           chatTemplateKwargs?: Record<string, unknown>;
           postId?: string;
-          projectResearchDigest?: string;
+          postTitle?: string;
+          researchNoteIds?: string[] | null;
+          researchNotes?: TabResearchNote[];
           prefix?: string;
           suffix?: string;
         };
@@ -2721,6 +2695,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           body.prompt === undefined &&
           body.messages === undefined
         ) {
+          const rt = await ensureModels().catch(() => null);
           const { resolved } = await loadSettingsWithSecrets(
             dataDir,
             await getSecrets(),
@@ -2735,17 +2710,18 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             : null;
           const warmReq: TabCompletionRequest = {
             postId: post.meta.id,
+            postTitle: body.postTitle ?? post.meta.title,
             docMarkdown: post.markdown,
             prefix: body.prefix ?? post.markdown,
             suffix: body.suffix ?? "",
             cursorOffset: (body.prefix ?? post.markdown).length,
             projectName: project?.meta.name,
-            projectResearchDigest:
-              body.projectResearchDigest ?? project?.researchDigest,
-            recentChatTurns: [],
+            researchNoteIds: body.researchNoteIds,
+            researchNotes: body.researchNotes,
             recentEdits: [],
             cadence: "standard",
           };
+          hydrateInlineContext(warmReq, resolved, "inline", rt?.models);
           const payload = buildWarmPrefixPayload(warmReq, resolved);
           if (!payload) {
             sendJson(res, 200, { ok: false, skipped: "not_mlx_local" });
@@ -2782,22 +2758,13 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const body = await readJsonBody<
           TabCompletionRequest & { overrideSettings?: Partial<WorkspaceSettings> }
         >(req);
-        if (body.projectResearchDigest === undefined && body.postId && body.postId !== "__playground__") {
-          const post = getPost(dataDir, body.postId);
-          if (post?.meta.projectId) {
-            const proj = getProject(dataDir, post.meta.projectId);
-            if (proj) {
-              body.projectName = proj.meta.name;
-              body.projectResearchDigest = proj.researchDigest;
-            }
-          }
-        }
         const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const effectiveSettings =
           body.postId === "__playground__" && body.overrideSettings
             ? mergeOverrideSettings(resolved, body.overrideSettings)
             : resolved;
+        hydrateInlineContext(body, effectiveSettings, "inline", rt.models);
         const controller = new AbortController();
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
@@ -2855,22 +2822,13 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
         const body = await readJsonBody<
           TabCompletionRequest & { overrideSettings?: Partial<WorkspaceSettings> }
         >(req);
-        if (body.projectResearchDigest === undefined && body.postId && body.postId !== "__playground__") {
-          const post = getPost(dataDir, body.postId);
-          if (post?.meta.projectId) {
-            const proj = getProject(dataDir, post.meta.projectId);
-            if (proj) {
-              body.projectName = proj.meta.name;
-              body.projectResearchDigest = proj.researchDigest;
-            }
-          }
-        }
         const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
         const effectiveSettings =
           body.postId === "__playground__" && body.overrideSettings
             ? mergeOverrideSettings(resolved, body.overrideSettings)
             : resolved;
+        hydrateInlineContext(body, effectiveSettings, "inline", rt.models);
         const controller = new AbortController();
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
@@ -2919,18 +2877,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
 
       if (pathname === "/api/tab/next-edit" && method === "POST") {
         const body = await readJsonBody<NextEditRequest>(req);
-        if (body.projectResearchDigest === undefined && body.postId) {
-          const post = getPost(dataDir, body.postId);
-          if (post?.meta.projectId) {
-            const proj = getProject(dataDir, post.meta.projectId);
-            if (proj) {
-              body.projectName = proj.meta.name;
-              body.projectResearchDigest = proj.researchDigest;
-            }
-          }
-        }
         const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        hydrateInlineContext(body, resolved, "inline", rt.models);
         const controller = new AbortController();
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
@@ -2959,18 +2908,9 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
 
       if (pathname === "/api/edit/cmd-k" && method === "POST") {
         const body = await readJsonBody<CmdKRequest>(req);
-        if (body.projectResearchDigest === undefined && body.postId) {
-          const post = getPost(dataDir, body.postId);
-          if (post?.meta.projectId) {
-            const proj = getProject(dataDir, post.meta.projectId);
-            if (proj) {
-              body.projectName = proj.meta.name;
-              body.projectResearchDigest = proj.researchDigest;
-            }
-          }
-        }
         const rt = await ensureModels();
         const { resolved } = await loadSettingsWithSecrets(dataDir, await getSecrets());
+        hydrateInlineContext(body, resolved, "editorial", rt.models);
         const controller = new AbortController();
         res.on("close", () => {
           if (!res.writableEnded) controller.abort();
@@ -3143,10 +3083,6 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
   });
 
   server.on("close", () => {
-    serverClosed = true;
-    for (const timer of digestTimers.values()) clearTimeout(timer);
-    digestTimers.clear();
-    digestDirty.clear();
     void mlxManager.stop();
     peerSync.close();
     docSync.dispose();

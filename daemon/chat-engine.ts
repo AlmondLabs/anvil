@@ -58,7 +58,6 @@ const VALID_RESEARCH_ACTIONS = new Set<ResearchUpdateAction>([
 export interface ChatProjectContext {
   id: string;
   name: string;
-  researchDigest: string;
   researchNotes: ResearchNote[];
   siblingDrafts: Array<{ id: string; title: string }>;
   posts?: Array<{ id: string; title: string }>;
@@ -294,29 +293,7 @@ function formatProjectContextSection(
         .join(", ")}`,
     );
   }
-  if (project.researchDigest.trim()) {
-    parts.push(
-      "",
-      "Background project research digest:",
-      project.researchDigest.slice(0, 5000),
-    );
-  }
   return parts.join("\n");
-}
-
-function formatProjectResearchSection(
-  project?: ChatProjectContext,
-): string | undefined {
-  if (!project || project.researchNotes.length === 0) return undefined;
-  const parts: string[] = [];
-  let budget = 8000;
-  for (const note of project.researchNotes) {
-    if (budget <= 0) break;
-    const snippet = note.markdown.slice(0, Math.min(2000, budget));
-    parts.push(`### ${note.title} [noteId=${note.id}]`, snippet, "");
-    budget -= snippet.length;
-  }
-  return parts.join("\n").trim() || undefined;
 }
 
 const DRAFT_PREVIEW_CAP = 12_000;
@@ -1156,9 +1133,6 @@ export async function runCritiqueChatWithMcp(input: {
       ),
       section("project_context", () =>
         formatProjectContextSection(input.project),
-      ),
-      section("project_research", () =>
-        formatProjectResearchSection(input.project),
       ),
       section("active_draft", () =>
         formatActiveDraftSection(

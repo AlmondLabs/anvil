@@ -161,6 +161,7 @@ export async function apiSaveDraft(
     title?: string;
     projectId?: string | null;
     markdown?: string;
+    tabResearchNoteIds?: string[] | null;
     expectedUpdatedAt?: string;
   },
   options?: { keepalive?: boolean },
@@ -947,7 +948,8 @@ export async function apiStopMlxServer(): Promise<{ status: MlxServerStatus }> {
 export async function apiWarmMlxPrefix(
   body: {
     postId: string;
-    projectResearchDigest?: string;
+    postTitle?: string;
+    researchNoteIds?: string[] | null;
     prefix?: string;
     suffix?: string;
   },

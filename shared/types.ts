@@ -240,6 +240,7 @@ export interface ResearchNoteMeta {
   createdAt: string;
   updatedAt: string;
   source?: string;
+  estimatedTokens?: number;
 }
 
 export interface ResearchNote extends ResearchNoteMeta {
@@ -311,7 +312,6 @@ export type ChatActiveDocumentContext =
 
 export interface ProjectBundle {
   meta: ProjectMeta;
-  researchDigest: string;
   researchNotes: ResearchNoteMeta[];
   chatThreads: ChatThreadMeta[];
 }
@@ -350,8 +350,15 @@ export interface PostMeta {
   slug: string;
   title: string;
   projectId?: string;
+  tabResearchNoteIds?: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TabResearchNote {
+  id?: string;
+  title: string;
+  markdown: string;
 }
 
 export interface SnapshotMeta {
@@ -439,14 +446,15 @@ export interface EditDiffEntry {
 
 export interface TabCompletionRequest {
   postId: string;
+  postTitle?: string;
   docMarkdown: string;
   prefix: string;
   suffix: string;
   cursorOffset: number;
   editableRegionBefore?: string;
   projectName?: string;
-  projectResearchDigest?: string;
-  recentChatTurns: ChatMessage[];
+  researchNoteIds?: string[] | null;
+  researchNotes?: TabResearchNote[];
   recentEdits: EditDiffEntry[];
   cadence: CadenceMode;
 }
@@ -470,11 +478,13 @@ export interface DocumentBlock {
 
 export interface NextEditRequest {
   postId: string;
+  postTitle?: string;
   blocks: Array<{ blockIndex: number; type: string; text: string }>;
   activeBlockIndex: number;
   recentEdits: EditDiffEntry[];
   projectName?: string;
-  projectResearchDigest?: string;
+  researchNoteIds?: string[] | null;
+  researchNotes?: TabResearchNote[];
 }
 
 export interface NextEditSuggestion {
@@ -494,12 +504,13 @@ export interface NextEditResponse {
 
 export interface CmdKRequest {
   postId: string;
+  postTitle?: string;
   instruction: string;
   selectedText: string;
   docMarkdown: string;
   projectName?: string;
-  projectResearchDigest?: string;
-  recentChatTurns: ChatMessage[];
+  researchNoteIds?: string[] | null;
+  researchNotes?: TabResearchNote[];
 }
 
 export interface CmdKResponse {
@@ -536,7 +547,7 @@ export interface TrajectoryEventInput {
   kind: TrajectoryKind;
   timestamp: string;
   docSnapshot: string;
-  researchDigest?: string;
+  researchNoteIds?: string[];
   recentEdits: EditDiffEntry[];
   editableRegionBefore: string;
   cursorOffset: number;
