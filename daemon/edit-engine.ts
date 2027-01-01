@@ -6,6 +6,7 @@ import type {
   NextEditResponse,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import { formatResearchNotesBlock } from "../shared/research-context.ts";
 import {
   completeProviderText,
   hasSlotCredentialsAsync,
@@ -73,6 +74,10 @@ export async function predictNextEdit(
   }
 
   const voice = settings.voiceProfile;
+  const referenceNotes =
+    req.researchNotes && req.researchNotes.length > 0
+      ? formatResearchNotesBlock(req.researchNotes, "###").slice(0, 24_000)
+      : "";
   const system = [
     "You are Anvil Next-Edit, an editor watching a writer revise a multi-section draft.",
     "Given the writer's recent edits, check if ONE OTHER block (different from activeBlockIndex) now needs a small, high-signal follow-up edit for consistency, terminology, thesis alignment, or transition.",
@@ -80,9 +85,7 @@ export async function predictNextEdit(
     "",
     "## Voice Profile",
     voice.styleRules.trim(),
-    req.projectResearchDigest?.trim()
-      ? `\n## Project Research (${req.projectName?.trim() || "Project"})\n${req.projectResearchDigest.trim().slice(0, 4000)}`
-      : "",
+    referenceNotes ? `\n## Reference Notes\n${referenceNotes}` : "",
     "",
     "Output strict JSON ONLY (no prose, no markdown fences):",
     '- Either {"none": true}',
@@ -102,6 +105,7 @@ export async function predictNextEdit(
     .join("\n");
 
   const user = [
+    req.postTitle?.trim() ? `Post title: ${req.postTitle.trim()}` : "",
     `Active block just edited: blockIndex=${req.activeBlockIndex} (§${req.activeBlockIndex + 1})`,
     "",
     "## Recent Edits",
@@ -109,7 +113,9 @@ export async function predictNextEdit(
     "",
     "## Document Blocks",
     blockListing,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const { text: raw } = await completeProviderText(cfg, {
     systemBlocks: [{ text: system, cacheControl: "ephemeral" }],
@@ -214,6 +220,10 @@ export async function runCmdKEdit(
   }
 
   const voice = settings.voiceProfile;
+  const referenceNotes =
+    req.researchNotes && req.researchNotes.length > 0
+      ? formatResearchNotesBlock(req.researchNotes, "###").slice(0, 24_000)
+      : "";
   const system = [
     "You are Anvil ⌘K, a surgical inline rewrite assistant.",
     "Rewrite ONLY the provided selected text according to the writer's instruction.",
@@ -222,27 +232,19 @@ export async function runCmdKEdit(
     "## Voice Profile",
     voice.styleRules.trim(),
     voice.excerpts.trim() ? `\n### Reference Excerpts\n${voice.excerpts.trim()}` : "",
-    req.projectResearchDigest?.trim()
-      ? `\n## Project Research (${req.projectName?.trim() || "Project"})\n${req.projectResearchDigest.trim().slice(0, 5000)}`
-      : "",
+    referenceNotes ? `\n## Reference Notes\n${referenceNotes}` : "",
     "",
     'Output strict JSON ONLY: {"replacementText": "<rewritten plain text>", "summary": "<short 3-8 word summary of change>"}',
   ]
     .filter(Boolean)
     .join("\n");
 
-  const recentChat = req.recentChatTurns
-    .filter((m) => m.kind !== "compaction")
-    .slice(-4)
-    .map((m) => `${m.role === "user" ? "Writer" : "Chat"}: ${m.content.slice(0, 300)}`)
-    .join("\n");
-
   const user = [
+    req.postTitle?.trim() ? `Post title: ${req.postTitle.trim()}` : "",
     `Instruction: ${req.instruction.trim()}`,
     "",
     "Selected text to rewrite:",
     req.selectedText,
-    recentChat ? `\nRecent ideation chat:\n${recentChat}` : "",
     req.docMarkdown.trim() ? `\nSurrounding draft context:\n${req.docMarkdown.slice(0, 6000)}` : "",
   ]
     .filter(Boolean)

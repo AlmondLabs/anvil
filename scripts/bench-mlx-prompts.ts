@@ -3,7 +3,6 @@ import { join, dirname } from "node:path";
 import { buildTabPrompt, cleanCompletion } from "../daemon/tab-engine.ts";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 import type {
-  ChatMessage,
   EditDiffEntry,
   TabCompletionRequest,
   WorkspaceSettings,
@@ -143,27 +142,6 @@ Once local inference consistently clears the 300-millisecond bar, the bottleneck
 
 That is where local edit-trajectory logging quietly changes the game. Every time you accept a completion, accept only the first three words, hit Escape, or type straight over a suggestion—and settle the paragraph five seconds later—you capture an exact training signal tailored to one voice. Over a few finished essays, that small local dataset becomes the raw material for an on-device MLX LoRA adapter that learns not just what sounds fluent in general, but what you actually let stay on the page.`;
 
-const LONG_FORM_CHAT: ChatMessage[] = [
-  {
-    id: "m1",
-    role: "user",
-    content: "Should I mention the M4 120 GB/s bandwidth ceiling explicitly, or keep this section focused on feel?",
-    createdAt: "2026-12-27T08:00:00.000Z",
-  },
-  {
-    id: "m2",
-    role: "assistant",
-    content: "Keep the hardware number to one concrete sentence—just enough to ground why local 2B–4B models beat slow 8B models—then return straight to writer momentum.",
-    createdAt: "2026-12-27T08:00:15.000Z",
-  },
-  {
-    id: "m3",
-    role: "user",
-    content: "Good call. I also want to tie Substack's Pangram scan back to why staying in control beats full-draft generators.",
-    createdAt: "2026-12-27T08:01:00.000Z",
-  },
-];
-
 const LONG_FORM_EDITS: EditDiffEntry[] = [
   {
     timestamp: "2026-12-27T08:02:00.000Z",
@@ -209,13 +187,15 @@ function buildSuite(): BenchmarkPromptSuite {
   const lfDoc1 = `${LONG_FORM_ESSAY_HEAD}${lfBlock1}${LONG_FORM_ESSAY_TAIL}`;
   const lfReq1: TabCompletionRequest = {
     postId: "bench-lf-1",
+    postTitle: "Why I Stopped Using Full-Draft Generators",
     docMarkdown: lfDoc1,
     prefix: `${LONG_FORM_ESSAY_HEAD}${lfBlock1}`,
     suffix: LONG_FORM_ESSAY_TAIL,
     cursorOffset: lfBlock1.length,
     editableRegionBefore: lfBlock1,
-    projectResearchDigest: LONG_FORM_RESEARCH_DIGEST,
-    recentChatTurns: LONG_FORM_CHAT,
+    researchNotes: [
+      { title: "Research Notes", markdown: LONG_FORM_RESEARCH_DIGEST },
+    ],
     recentEdits: LONG_FORM_EDITS,
     cadence: "standard",
   };
@@ -273,8 +253,8 @@ function buildSuite(): BenchmarkPromptSuite {
       "### Style Reference",
       built.voiceProfile.excerpts.trim(),
       "",
-      "### Research Notes",
-      (req.projectResearchDigest ?? "").trim(),
+      "### Reference Notes",
+      (req.researchNotes ?? []).map((n) => `#### ${n.title}\n${n.markdown}`).join("\n\n"),
       "",
       "### Draft",
       req.prefix,
@@ -307,13 +287,15 @@ function buildSuite(): BenchmarkPromptSuite {
   const sfDoc1 = `${sfHead}${sfBlock1}`;
   const sfReq1: TabCompletionRequest = {
     postId: "bench-sf-1",
+    postTitle: "Small local inline tools",
     docMarkdown: sfDoc1,
     prefix: sfDoc1,
     suffix: "",
     cursorOffset: sfBlock1.length,
     editableRegionBefore: sfBlock1,
-    projectResearchDigest: SHORT_FORM_RESEARCH_DIGEST,
-    recentChatTurns: [],
+    researchNotes: [
+      { title: "Research Notes", markdown: SHORT_FORM_RESEARCH_DIGEST },
+    ],
     recentEdits: SHORT_FORM_EDITS,
     cadence: "standard",
   };
@@ -351,8 +333,8 @@ function buildSuite(): BenchmarkPromptSuite {
       "### Style Reference",
       built.voiceProfile.excerpts.trim(),
       "",
-      "### Research Notes",
-      (req.projectResearchDigest ?? "").trim(),
+      "### Reference Notes",
+      (req.researchNotes ?? []).map((n) => `#### ${n.title}\n${n.markdown}`).join("\n\n"),
       "",
       "### Draft",
       req.prefix,

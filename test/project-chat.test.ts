@@ -543,7 +543,6 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       project: {
         id: projA.meta.id,
         name: projA.meta.name,
-        researchDigest: "",
         researchNotes: [noteA],
         siblingDrafts: [],
         posts: [{ id: postA.meta.id, title: postA.meta.title }],
@@ -585,6 +584,12 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       .map((b) => b.text);
     expect(toolResultTexts.filter((t) => t.includes("Access denied"))).toHaveLength(4);
     expect(toolResultTexts.some((t) => t.includes("propose_edit"))).toBe(true);
+
+    // Chat context includes the research notes index only — never raw note bodies or digest
+    const serializedCtx = JSON.stringify(capturedContexts[0] ?? {});
+    expect(serializedCtx).toContain(`Research notes index: Alpha Note [noteId=${noteA.id}]`);
+    expect(serializedCtx).not.toContain("Alpha research.");
+    expect(serializedCtx).not.toContain("Background project research digest");
   });
 
   it("exposes slim 5-tool set, searches posts + research, and conditionally registers read_image", async () => {
@@ -636,7 +641,6 @@ describe("chat engine project sandbox & multimodal attachments", () => {
         project: {
           id: projA.meta.id,
           name: projA.meta.name,
-          researchDigest: "",
           researchNotes: [noteA],
           siblingDrafts: [{ id: postA2.meta.id, title: postA2.meta.title }],
           posts: [

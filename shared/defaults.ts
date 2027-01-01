@@ -11,7 +11,7 @@ Rules:
 - Never repeat text that already appears immediately before <|cursor|>.
 - Keep completions short (typically 5–20 words, stopping cleanly at a clause or sentence boundary).
 - Respect the writer's rhythm, concrete vocabulary, and recent edits—never undo something the writer just changed.
-- Ground facts in the provided Project Research and recent ideation chat turns when relevant.
+- Ground facts in the provided Reference Notes when relevant; never echo reference headings or metadata into the draft.
 - If the next words are ambiguous or you would only produce generic filler, output an empty string.
 - Avoid cliché transitions ("In today's fast-paced world", "Ultimately", "Moreover", "Delve").`;
 

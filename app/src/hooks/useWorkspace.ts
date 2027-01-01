@@ -48,6 +48,7 @@ import type { WorkspaceView } from "../components/LeftBinder.tsx";
 import { toast } from "../components/ui/sonner.tsx";
 import { EntitySaveQueue } from "../saveQueue.ts";
 import { DEFAULT_SETTINGS } from "../../../shared/defaults.ts";
+import { estimateResearchNoteTokens } from "../../../shared/research-context.ts";
 import {
   INBOX_PROJECT_ID,
   type AppliedResearchWrite,
@@ -296,11 +297,16 @@ export function useWorkspace() {
   }, [mlxStatus?.state, refreshProviderCatalog, showToast]);
 
   // Background-warm the active draft's pinned prefix + Metal kernels on MLX sidecar
-  // when switching drafts, models, voice excerpts, or project research digest (never on typing).
+  // when switching drafts, titles, models, voice excerpts, or research note selection (never on typing).
   const activePostId = activePost?.meta.id ?? "";
+  const activePostTitle = activePost?.meta.title ?? "";
   const activePostProjectId = activePost?.meta.projectId ?? "";
-  const activeProjectResearchDigest = activePostProjectId
-    ? (projectBundles[activePostProjectId]?.researchDigest ?? "")
+  const activePostResearchIds = activePost?.meta.tabResearchNoteIds ?? null;
+  const activePostResearchIdsKey = JSON.stringify(activePostResearchIds);
+  const activeProjectNotesKey = activePostProjectId
+    ? (projectBundles[activePostProjectId]?.researchNotes ?? [])
+        .map((n) => `${n.id}:${n.updatedAt}`)
+        .join("|")
     : "";
   const activeVoiceExcerpts = settings.voiceProfile.excerpts ?? "";
   const inlineProvider = settings.inlineModel.provider;
@@ -318,9 +324,11 @@ export function useWorkspace() {
 
     const warmKey = [
       activePostId,
+      activePostTitle,
       activePostProjectId,
       inlineModel,
-      activeProjectResearchDigest,
+      activePostResearchIdsKey,
+      activeProjectNotesKey,
       activeVoiceExcerpts,
     ].join("\u0000");
 
@@ -332,9 +340,8 @@ export function useWorkspace() {
       void apiWarmMlxPrefix(
         {
           postId: activePostId,
-          ...(activePostProjectId
-            ? { projectResearchDigest: activeProjectResearchDigest }
-            : {}),
+          postTitle: activePostTitle,
+          researchNoteIds: activePostResearchIds,
         },
         controller.signal,
       ).catch(() => {});
@@ -349,8 +356,10 @@ export function useWorkspace() {
     inlineModel,
     mlxStatus?.state,
     activePostId,
+    activePostTitle,
     activePostProjectId,
-    activeProjectResearchDigest,
+    activePostResearchIdsKey,
+    activeProjectNotesKey,
     activeVoiceExcerpts,
   ]);
 
@@ -888,8 +897,24 @@ export function useWorkspace() {
     noteId: string,
     patch: { title?: string; markdown?: string },
   ) => {
-    setActiveNote((prev) => (prev ? { ...prev, ...patch } : prev));
-    if (patch.title !== undefined) {
+    const prevNote = activeNoteRef.current?.id === noteId ? activeNoteRef.current : null;
+    const optimisticTitle = patch.title ?? prevNote?.title ?? "";
+    const optimisticMarkdown = patch.markdown ?? prevNote?.markdown ?? "";
+    const optimisticTokens = prevNote
+      ? estimateResearchNoteTokens(optimisticTitle, optimisticMarkdown)
+      : undefined;
+    setActiveNote((prev) =>
+      prev
+        ? {
+            ...prev,
+            ...patch,
+            ...(optimisticTokens !== undefined
+              ? { estimatedTokens: optimisticTokens }
+              : {}),
+          }
+        : prev,
+    );
+    if (patch.title !== undefined || optimisticTokens !== undefined) {
       setProjectBundles((prev) => {
         const cur = prev[projectId];
         if (!cur) return prev;
@@ -898,7 +923,15 @@ export function useWorkspace() {
           [projectId]: {
             ...cur,
             researchNotes: cur.researchNotes.map((n) =>
-              n.id === noteId ? { ...n, title: patch.title ?? n.title } : n,
+              n.id === noteId
+                ? {
+                    ...n,
+                    title: patch.title ?? n.title,
+                    ...(optimisticTokens !== undefined
+                      ? { estimatedTokens: optimisticTokens }
+                      : {}),
+                  }
+                : n,
             ),
           },
         };
@@ -917,6 +950,9 @@ export function useWorkspace() {
             { ...merged, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
             { keepalive },
           );
+          const nextTokens =
+            saved.estimatedTokens ??
+            estimateResearchNoteTokens(saved.title, saved.markdown);
           noteUpdatedAtRef.current[noteKey] = saved.updatedAt;
           setProjectBundles((prev) => {
             const cur = prev[projectId];
@@ -927,14 +963,25 @@ export function useWorkspace() {
                 ...cur,
                 researchNotes: cur.researchNotes.map((n) =>
                   n.id === noteId
-                    ? { ...n, title: saved.title, updatedAt: saved.updatedAt }
+                    ? {
+                        ...n,
+                        title: saved.title,
+                        updatedAt: saved.updatedAt,
+                        estimatedTokens: nextTokens,
+                      }
                     : n,
                 ),
               },
             };
           });
           setActiveNote((prev) =>
-            prev && prev.id === noteId ? { ...prev, updatedAt: saved.updatedAt } : prev,
+            prev && prev.id === noteId
+              ? {
+                  ...prev,
+                  updatedAt: saved.updatedAt,
+                  estimatedTokens: nextTokens,
+                }
+              : prev,
           );
         } catch (err) {
           if (err instanceof SaveConflictError) {
@@ -966,6 +1013,9 @@ export function useWorkspace() {
       const saved = await apiSaveResearchNote(projectId, noteId, {
         title: trimmed,
       });
+      const nextTokens =
+        saved.estimatedTokens ??
+        estimateResearchNoteTokens(saved.title, saved.markdown);
       setProjectBundles((prev) => {
         const cur = prev[projectId];
         if (!cur) return prev;
@@ -975,7 +1025,12 @@ export function useWorkspace() {
             ...cur,
             researchNotes: cur.researchNotes.map((n) =>
               n.id === noteId
-                ? { ...n, title: saved.title, updatedAt: saved.updatedAt }
+                ? {
+                    ...n,
+                    title: saved.title,
+                    updatedAt: saved.updatedAt,
+                    estimatedTokens: nextTokens,
+                  }
                 : n,
             ),
           },
@@ -983,7 +1038,12 @@ export function useWorkspace() {
       });
       setActiveNote((prev) =>
         prev && prev.id === noteId
-          ? { ...prev, title: saved.title, updatedAt: saved.updatedAt }
+          ? {
+              ...prev,
+              title: saved.title,
+              updatedAt: saved.updatedAt,
+              estimatedTokens: nextTokens,
+            }
           : prev,
       );
       showToast("Note renamed");
@@ -1016,6 +1076,7 @@ export function useWorkspace() {
       title?: string;
       projectId?: string | null;
       markdown?: string;
+      tabResearchNoteIds?: string[] | null;
     },
   ) => {
     saveQueueRef.current?.enqueue(
@@ -1206,6 +1267,26 @@ export function useWorkspace() {
       reportError("Could not move post", err);
       return null;
     }
+  };
+
+  const handleChangePostResearchNotes = (noteIds: string[] | null) => {
+    if (!activePost) return;
+    const postId = activePost.meta.id;
+    const applyIds = (meta: PostMeta): PostMeta => {
+      if (noteIds === null) {
+        const next = { ...meta };
+        delete next.tabResearchNoteIds;
+        return next;
+      }
+      return { ...meta, tabResearchNoteIds: noteIds };
+    };
+    setActivePost((prev) =>
+      prev && prev.meta.id === postId ? { ...prev, meta: applyIds(prev.meta) } : prev,
+    );
+    setPosts((prev) =>
+      prev.map((p) => (p.id === postId ? applyIds(p) : p)),
+    );
+    scheduleDraftSave(postId, { tabResearchNoteIds: noteIds });
   };
 
   const handleMarkdownChange = (markdown: string) => {
@@ -2004,6 +2085,7 @@ export function useWorkspace() {
     handleTitleChange,
     handleRenamePost,
     handleMovePostToProject,
+    handleChangePostResearchNotes,
     handleMarkdownChange,
     handleCreateSnapshot,
     handleRestoreSnapshot,

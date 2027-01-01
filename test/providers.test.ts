@@ -816,7 +816,6 @@ describe("Durable SQLite chat, parked approvals, workspace tools & pi-images", (
       project: {
         id: "proj-1",
         name: "Project",
-        researchDigest: "",
         researchNotes: [
           {
             id: "note-1",

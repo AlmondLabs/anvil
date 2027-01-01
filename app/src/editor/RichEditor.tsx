@@ -23,7 +23,6 @@ import {
 } from "../api.ts";
 import type {
   CadenceMode,
-  ChatMessage,
   EditDiffEntry,
   OutlineHeading,
   ProposedEdit,
@@ -81,10 +80,10 @@ export type PageFontMode = "default" | "serif" | "mono";
 interface RichEditorProps {
   mode?: "post" | "research";
   postId: string;
+  postTitle?: string;
   initialMarkdown: string;
   projectName?: string;
-  projectResearchDigest?: string;
-  recentChatTurns: ChatMessage[];
+  researchNoteIds?: string[] | null;
   cadence: CadenceMode;
   pageFont?: PageFontMode;
   placeholder?: string;
@@ -156,10 +155,10 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     {
       mode = "post",
       postId,
+      postTitle,
       initialMarkdown,
       projectName,
-      projectResearchDigest,
-      recentChatTurns,
+      researchNoteIds,
       cadence,
       pageFont = "default",
       placeholder,
@@ -189,9 +188,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     const latestRef = useRef({
       isResearch,
       postId,
+      postTitle,
       projectName,
-      projectResearchDigest,
-      recentChatTurns,
+      researchNoteIds,
       cadence,
       onUploadImage,
       onMarkdownChange,
@@ -206,9 +205,9 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
     latestRef.current = {
       isResearch,
       postId,
+      postTitle,
       projectName,
-      projectResearchDigest,
-      recentChatTurns,
+      researchNoteIds,
       cadence,
       onUploadImage,
       onMarkdownChange,
@@ -367,14 +366,14 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
             const res = await apiStreamTabCompletion(
               {
                 postId: current.postId,
+                postTitle: current.postTitle,
                 docMarkdown,
                 prefix: ctx.prefix,
                 suffix: ctx.suffix,
                 cursorOffset: ctx.cursorOffset,
                 editableRegionBefore: ctx.editableRegionBefore,
                 projectName: current.projectName,
-                projectResearchDigest: current.projectResearchDigest,
-                recentChatTurns: current.recentChatTurns,
+                researchNoteIds: current.researchNoteIds,
                 recentEdits: editor
                   ? getEditHistorySnapshot(editor.state)
                   : historyRef.current,
@@ -419,7 +418,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               kind: "tab",
               timestamp: new Date().toISOString(),
               docSnapshot,
-              researchDigest: current.projectResearchDigest ?? "",
+              researchNoteIds: current.researchNoteIds ?? undefined,
               recentEdits: editor
                 ? getEditHistorySnapshot(editor.state)
                 : historyRef.current,
@@ -453,7 +452,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               kind: diff.source,
               timestamp: new Date().toISOString(),
               docSnapshot,
-              researchDigest: current.projectResearchDigest ?? "",
+              researchNoteIds: current.researchNoteIds ?? undefined,
               recentEdits: editor
                 ? getEditHistorySnapshot(editor.state)
                 : historyRef.current,
@@ -489,6 +488,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
             return apiPredictNextEdit(
               {
                 postId: current.postId,
+                postTitle: current.postTitle,
                 blocks: ctx.blocks.map((b) => ({
                   blockIndex: b.blockIndex,
                   type: b.type,
@@ -497,7 +497,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
                 activeBlockIndex: ctx.activeBlockIndex,
                 recentEdits: ctx.recentEdits,
                 projectName: current.projectName,
-                projectResearchDigest: current.projectResearchDigest,
+                researchNoteIds: current.researchNoteIds,
               },
               signal,
             );
@@ -514,7 +514,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               kind: "next_edit",
               timestamp: new Date().toISOString(),
               docSnapshot,
-              researchDigest: current.projectResearchDigest ?? "",
+              researchNoteIds: current.researchNoteIds ?? undefined,
               recentEdits: editor
                 ? getEditHistorySnapshot(editor.state)
                 : historyRef.current,
@@ -659,12 +659,12 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
         const docMarkdown = turndown.turndown(editor.getHTML());
         const res = await apiRunCmdK({
           postId: current.postId,
+          postTitle: current.postTitle,
           instruction,
           selectedText: cmdKTarget.selectedText,
           docMarkdown,
           projectName: current.projectName,
-          projectResearchDigest: current.projectResearchDigest,
-          recentChatTurns: current.recentChatTurns,
+          researchNoteIds: current.researchNoteIds,
         });
         if (res.error) {
           setCmdKError(res.error);

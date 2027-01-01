@@ -17,8 +17,8 @@ import { createAnvilServer } from "../daemon/server.ts";
 import {
   createPost,
   createProject,
+  createResearchNote,
   savePostDraft,
-  saveProjectResearchDigest,
   saveSettings,
 } from "../daemon/storage.ts";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
@@ -842,7 +842,10 @@ describe("MlxManager", () => {
     } as unknown as MlxManager;
 
     const project = createProject(tempDir, { name: "Perf" });
-    saveProjectResearchDigest(tempDir, project.meta.id, "Project fact from disk.");
+    createResearchNote(tempDir, project.meta.id, {
+      title: "Benchmark Fact",
+      markdown: "Project fact from disk.",
+    });
     const post = createPost(tempDir, {
       title: "Warm test",
       projectId: project.meta.id,
@@ -871,7 +874,7 @@ describe("MlxManager", () => {
       expect(skipped.skipped).toBe("not_mlx_local");
       expect(seenWarm).toHaveLength(0);
 
-      // Switch inline slot to mlx-local Base and pass unsaved projectResearchDigest override
+      // Switch inline slot to mlx-local Base and warm with researchNotes override
       saveSettings(tempDir, {
         ...DEFAULT_SETTINGS,
         inlineModel: {
@@ -885,7 +888,8 @@ describe("MlxManager", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           postId: post.meta.id,
-          projectResearchDigest: "Unsaved project fact.",
+          postTitle: "Warm test",
+          researchNotes: [{ title: "Override", markdown: "Unsaved project fact." }],
         }),
       }).then(
         (r) =>
@@ -904,6 +908,7 @@ describe("MlxManager", () => {
       });
       expect(seenWarm).toHaveLength(1);
       expect(seenWarm[0]?.prompt).toContain("Unsaved project fact.");
+      expect(seenWarm[0]?.prompt).toContain("# Warm test");
       expect(seenWarm[0]?.prompt).toContain("Stable paragraph.");
       expect(seenWarm[0]?.prompt).not.toContain("Active typing");
     } finally {

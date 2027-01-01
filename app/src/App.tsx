@@ -3,6 +3,7 @@ import { BookOpen, Folder, Inbox, Plus } from "lucide-react";
 import { GlobalSearchModal } from "./components/GlobalSearchModal.tsx";
 import { LeftBinder, type SidebarMode } from "./components/LeftBinder.tsx";
 import { ResearchCanvas } from "./components/ResearchCanvas.tsx";
+import { ResearchContextPicker } from "./components/ResearchContextPicker.tsx";
 import { RightChat } from "./components/RightChat.tsx";
 import {
   SettingsModal,
@@ -432,6 +433,12 @@ export function App() {
   const inlineProviderInfo = ws.providers.find(
     (p) => p.id === inlineProviderId || p.id === normalizedInlineProviderId,
   );
+  const inlineContextWindow = ws.catalogModels.find(
+    (m) =>
+      (m.provider === inlineProviderId ||
+        m.provider === normalizedInlineProviderId) &&
+      m.id === ws.settings.inlineModel.model,
+  )?.contextWindow;
   const hasInlineKey = isProviderReady(inlineProviderId);
   const hasEditorialKey = isProviderReady(ws.settings.editorialModel.provider);
   const hasProviderKey = hasInlineKey && hasEditorialKey;
@@ -795,6 +802,13 @@ export function App() {
                         </Select>
                       </div>
                     </SimpleTooltip>
+                    <ResearchContextPicker
+                      notes={activeProject?.researchNotes ?? []}
+                      selectedNoteIds={activePost.meta.tabResearchNoteIds}
+                      inlineProvider={ws.settings.inlineModel.provider}
+                      inlineContextWindow={inlineContextWindow}
+                      onChangeSelectedNoteIds={ws.handleChangePostResearchNotes}
+                    />
                   </div>
 
                   <textarea
@@ -829,12 +843,10 @@ export function App() {
                     key={activePost.meta.id}
                     ref={editorRef}
                     postId={activePost.meta.id}
+                    postTitle={activePost.meta.title}
                     initialMarkdown={activePost.markdown}
                     projectName={activeProject?.meta.name}
-                    projectResearchDigest={activeProject?.researchDigest}
-                    recentChatTurns={(ws.activeChatThread?.messages ?? []).filter(
-                      (m) => m.kind !== "compaction",
-                    )}
+                    researchNoteIds={activePost.meta.tabResearchNoteIds ?? null}
                     cadence={cadence}
                     pageFont={pageFont}
                     onMarkdownChange={ws.handleMarkdownChange}

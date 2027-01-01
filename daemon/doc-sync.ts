@@ -16,7 +16,6 @@ const DEFAULT_EXCLUDE_RULES = [
   "!projects/",
   "!projects/*/",
   "!projects/*/project.yaml",
-  "!projects/*/research-digest.md",
   "!projects/*/research/",
   "!projects/*/research/*.md",
   "",
@@ -106,7 +105,7 @@ function describeConflictPath(
     };
   }
 
-  const projectMatch = normalized.match(/^projects\/([^/]+)\/(project\.yaml|research-digest\.md)$/);
+  const projectMatch = normalized.match(/^projects\/([^/]+)\/project\.yaml$/);
   if (projectMatch) {
     return {
       entityKind: "project",
