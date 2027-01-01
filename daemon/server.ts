@@ -25,7 +25,6 @@ import {
   getProject,
   getResearchNote,
   getTrajectoryStats,
-  hasProjectOrPostAssets,
   listPosts,
   listProjectChatThreads,
   listProjects,
@@ -733,6 +732,150 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
       // -----------------------------------------------------------------
       // Project-scoped Multi-thread Chats & Ephemeral Attachments
       // -----------------------------------------------------------------
+      const buildWorkspaceToolCallbacks = (
+        defaultProjectId: string,
+        defaultPostId?: string,
+        liveActive?: { kind: "post" | "research"; id: string; title: string; markdown: string },
+      ) => {
+        const listWorkspaceProjects = () =>
+          listProjects(dataDir).map((p) => ({ id: p.id, name: p.name }));
+        const getProjectName = (pid: string): string =>
+          getProject(dataDir, pid)?.meta.name ?? (pid === INBOX_PROJECT_ID ? "Inbox" : pid);
+
+        return {
+          workspaceProjects: listWorkspaceProjects(),
+          readWorkspacePost: (postId: string) => {
+            const p = getPost(dataDir, postId);
+            if (!p) return null;
+            const pid = p.meta.projectId ?? INBOX_PROJECT_ID;
+            return {
+              id: p.meta.id,
+              title: p.meta.title,
+              markdown: p.markdown,
+              projectId: pid,
+              projectName: getProjectName(pid),
+            };
+          },
+          readWorkspaceResearchNote: (noteId: string, projectId?: string) => {
+            const explicitPid = projectId?.trim();
+            if (explicitPid) {
+              const n = getResearchNote(dataDir, explicitPid, noteId);
+              if (!n) return null;
+              return {
+                id: n.id,
+                title: n.title,
+                markdown: n.markdown,
+                projectId: explicitPid,
+                projectName: getProjectName(explicitPid),
+              };
+            }
+            // Default project first, then scan all projects.
+            const direct = getResearchNote(dataDir, defaultProjectId, noteId);
+            if (direct) {
+              return {
+                id: direct.id,
+                title: direct.title,
+                markdown: direct.markdown,
+                projectId: defaultProjectId,
+                projectName: getProjectName(defaultProjectId),
+              };
+            }
+            for (const proj of listProjects(dataDir)) {
+              if (proj.id === defaultProjectId) continue;
+              const n = getResearchNote(dataDir, proj.id, noteId);
+              if (n) {
+                return {
+                  id: n.id,
+                  title: n.title,
+                  markdown: n.markdown,
+                  projectId: proj.id,
+                  projectName: proj.name,
+                };
+              }
+            }
+            return null;
+          },
+          readWorkspaceAssetPath: (filename: string, projectId?: string) => {
+            const explicitPid = projectId?.trim();
+            if (explicitPid) {
+              return readProjectAssetPath(dataDir, explicitPid, filename);
+            }
+            if (defaultPostId) {
+              const fromPost = readAssetPath(dataDir, defaultPostId, filename);
+              if (fromPost) return fromPost;
+            }
+            const fromProj = readProjectAssetPath(dataDir, defaultProjectId, filename);
+            if (fromProj) return fromProj;
+            // Scan other projects' asset folders.
+            for (const proj of listProjects(dataDir)) {
+              if (proj.id === defaultProjectId) continue;
+              const p = readProjectAssetPath(dataDir, proj.id, filename);
+              if (p) return p;
+            }
+            // Scan other posts' asset folders as fallback.
+            for (const postMeta of listPosts(dataDir)) {
+              if (postMeta.id === defaultPostId) continue;
+              const p = readAssetPath(dataDir, postMeta.id, filename);
+              if (p) return p;
+            }
+            return null;
+          },
+          searchLocalWorkspace: (opts: {
+            query: string;
+            projectId?: string;
+            kind?: "all" | "post" | "research";
+          }) => {
+            const types: SearchResultKind[] =
+              opts.kind === "post"
+                ? ["post"]
+                : opts.kind === "research"
+                  ? ["research"]
+                  : ["post", "research"];
+            const res = searchWorkspace(dataDir, {
+              query: opts.query,
+              projectId: opts.projectId,
+              types,
+              limit: 20,
+            });
+            const hits = res.results
+              .filter((r): r is typeof r & { kind: "post" | "research" } => r.kind === "post" || r.kind === "research")
+              .map((r) => ({
+                kind: r.kind,
+                id: r.id,
+                title: r.title,
+                projectId: r.projectId,
+                projectName: r.projectName,
+                snippet: r.snippet ?? "",
+              }));
+
+            // Overlay live unsaved active doc match if not already included.
+            const q = opts.query.trim().toLowerCase();
+            if (
+              liveActive &&
+              q &&
+              (!opts.projectId || opts.projectId === defaultProjectId) &&
+              (!opts.kind || opts.kind === "all" || opts.kind === liveActive.kind) &&
+              !hits.some((h) => h.kind === liveActive.kind && h.id === liveActive.id)
+            ) {
+              const combined = `${liveActive.title}\n${liveActive.markdown}`;
+              const idx = combined.toLowerCase().indexOf(q);
+              if (idx !== -1) {
+                const start = Math.max(0, idx - 60);
+                hits.unshift({
+                  kind: liveActive.kind,
+                  id: liveActive.id,
+                  title: liveActive.title,
+                  projectId: defaultProjectId,
+                  projectName: getProjectName(defaultProjectId),
+                  snippet: combined.slice(start, start + 220).replace(/\s+/g, " ").trim(),
+                });
+              }
+            }
+            return hits.slice(0, 20);
+          },
+        };
+      };
+
       const loadProjectChatInputs = (
         projectId: string,
         activeDocument?: ChatActiveDocumentContext,
@@ -765,6 +908,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
 
         const siblingDrafts = projectPosts.filter((p) => p.id !== activePostId);
         const allowedPostIds = new Set(projectPosts.map((p) => p.id));
+        const liveActive =
+          activeDocument?.kind === "post" && activePostId
+            ? { kind: "post" as const, id: activePostId, title: activeTitle, markdown: activeMarkdown }
+            : activeDocument?.kind === "research"
+              ? { kind: "research" as const, id: activeDocument.noteId, title: activeTitle, markdown: activeMarkdown }
+              : undefined;
 
         return {
           project,
@@ -778,6 +927,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           activePostId,
           activeTitle,
           activeMarkdown,
+          workspaceCallbacks: buildWorkspaceToolCallbacks(projectId, activePostId, liveActive),
           readSiblingDraft: (draftId: string) => {
             if (!allowedPostIds.has(draftId)) return null;
             const sib = getPost(dataDir, draftId);
@@ -794,27 +944,29 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           makeDirectResearchWrite:
             () =>
             async (writeInput: {
+              projectId?: string;
               action: "create_note" | "append_note" | "replace_note";
               noteId?: string;
               title: string;
               content: string;
               rationale: string;
             }): Promise<AppliedResearchWrite> => {
-              const currentProject = getProject(dataDir, projectId);
+              const targetProjectId = writeInput.projectId?.trim() || projectId;
+              const currentProject = getProject(dataDir, targetProjectId);
               if (!currentProject) {
-                throw new Error(`Project not found: ${projectId}`);
+                throw new Error(`Project not found: ${targetProjectId}`);
               }
               let existingNote = null;
               if (writeInput.action !== "create_note") {
                 if (writeInput.noteId) {
-                  existingNote = getResearchNote(dataDir, projectId, writeInput.noteId);
+                  existingNote = getResearchNote(dataDir, targetProjectId, writeInput.noteId);
                 } else {
                   const lower = writeInput.title.trim().toLowerCase();
                   const hit = currentProject.researchNotes.find(
                     (n) => n.title.trim().toLowerCase() === lower,
                   );
                   if (hit) {
-                    existingNote = getResearchNote(dataDir, projectId, hit.id);
+                    existingNote = getResearchNote(dataDir, targetProjectId, hit.id);
                   }
                 }
               }
@@ -825,7 +977,7 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
                     updatedAt: existingNote.updatedAt,
                   }
                 : null;
-              const applied = applyResearchUpdate(dataDir, projectId, {
+              const applied = applyResearchUpdate(dataDir, targetProjectId, {
                 action: writeInput.action,
                 noteId: existingNote?.id ?? writeInput.noteId,
                 title: writeInput.title,
@@ -837,7 +989,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
               }
               return {
                 id: randomUUID(),
-                projectId,
+                projectId: targetProjectId,
+                projectName: currentProject.meta.name,
                 action: writeInput.action,
                 noteId: applied.note.id,
                 title: applied.note.title,
@@ -1166,12 +1319,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             models: rt.models,
             harnessManager,
             storageFile,
+            ...activeBundle.workspaceCallbacks,
             readDraftAssetPath: activeBundle.readDraftAssetPath,
-            hasAvailableAssets: hasProjectOrPostAssets(
-              dataDir,
-              projectId,
-              activeBundle.activePostId,
-            ),
             readAttachmentPath: (name) =>
               readChatAttachmentPath(dataDir, projectId, threadId, name),
             readAttachmentText: (name) =>
@@ -1328,12 +1477,8 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             models: rt.models,
             harnessManager,
             storageFile,
+            ...activeBundle.workspaceCallbacks,
             readDraftAssetPath: activeBundle.readDraftAssetPath,
-            hasAvailableAssets: hasProjectOrPostAssets(
-              dataDir,
-              projectId,
-              activeBundle.activePostId,
-            ),
             readAttachmentPath: (name) =>
               readChatAttachmentPath(dataDir, projectId, threadId, name),
             readAttachmentText: (name) =>
@@ -1553,13 +1698,14 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
           sendJson(res, 404, { error: "Post creation proposal not found" });
           return;
         }
-        if (proposal.projectId !== projectId) {
-          sendJson(res, 403, { error: "Cannot create a post outside the active project." });
+        const targetProjectId = proposal.projectId || projectId;
+        if (!getProject(dataDir, targetProjectId)) {
+          sendJson(res, 404, { error: `Target project not found: ${targetProjectId}` });
           return;
         }
         const created = createPost(dataDir, {
           title: proposal.title,
-          projectId,
+          projectId: targetProjectId,
           markdown: proposal.markdown,
         });
         peerSync.notifyLocalDocsChanged(`Create post from chat: ${created.meta.title}`);
@@ -2001,12 +2147,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             models: rt.models,
             harnessManager,
             storageFile,
-            readDraftAssetPath: (filename) => readAssetPath(dataDir, postId, filename),
-            hasAvailableAssets: hasProjectOrPostAssets(
-              dataDir,
+            ...buildWorkspaceToolCallbacks(
               post.meta.projectId ?? INBOX_PROJECT_ID,
               postId,
+              { kind: "post", id: postId, title: post.meta.title, markdown: post.markdown },
             ),
+            readDraftAssetPath: (filename) => readAssetPath(dataDir, postId, filename),
             readSiblingDraft: (draftId) => {
               const sib = getPost(dataDir, draftId);
               return sib ? { title: sib.meta.title, markdown: sib.markdown } : null;
@@ -2182,12 +2328,12 @@ export function createAnvilServer(options?: AnvilServerOptions): http.Server {
             mcpServers: resolved.mcpServers,
             models: rt.models,
             storageDir,
-            readDraftAssetPath: (filename) => readAssetPath(dataDir, postId, filename),
-            hasAvailableAssets: hasProjectOrPostAssets(
-              dataDir,
+            ...buildWorkspaceToolCallbacks(
               post.meta.projectId ?? INBOX_PROJECT_ID,
               postId,
+              { kind: "post", id: postId, title: post.meta.title, markdown: post.markdown },
             ),
+            readDraftAssetPath: (filename) => readAssetPath(dataDir, postId, filename),
             readSiblingDraft: (draftId) => {
               const sib = getPost(dataDir, draftId);
               return sib ? { title: sib.meta.title, markdown: sib.markdown } : null;

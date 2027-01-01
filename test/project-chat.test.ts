@@ -16,6 +16,7 @@ import {
   computeContextTokensFromMessages,
   runCritiqueChatWithMcp,
 } from "../daemon/chat-engine.ts";
+import { ChatHarnessManager } from "../daemon/chat-store.ts";
 import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
 import { createMemorySecrets } from "../daemon/secrets.ts";
 import { createAnvilServer } from "../daemon/server.ts";
@@ -381,7 +382,8 @@ describe("project-scoped chat HTTP API", () => {
       const { thread } = (await chatRes.json()) as { thread: { meta: { id: string } } };
       const threadId = thread.meta.id;
 
-      // Save a proposed new post directly into thread storage and approve over HTTP
+      // Save both same-project and cross-project proposed posts before first harness open (single-store migration)
+      const otherProj = createProject(tempDir, { name: "Other Target" });
       appendProjectChatMessage(tempDir, projectId, threadId, {
         role: "assistant",
         content: "Here is a new post draft.",
@@ -392,6 +394,15 @@ describe("project-scoped chat HTTP API", () => {
             title: "Spin-off Post",
             markdown: "# Spin-off\n\nBody.",
             rationale: "Separate argument",
+            status: "pending",
+          },
+          {
+            id: "pp-cross",
+            projectId: otherProj.meta.id,
+            projectName: otherProj.meta.name,
+            title: "Cross-Project Post",
+            markdown: "# Cross\n\nBody.",
+            rationale: "Belongs in Other Target",
             status: "pending",
           },
         ],
@@ -412,6 +423,18 @@ describe("project-scoped chat HTTP API", () => {
       expect(approved.messages[0].proposedPostCreations?.[0].createdPostId).toBe(
         approved.post.meta.id,
       );
+
+      // Cross-project post creation approval over HTTP creates the post in the target project
+      const crossApproveRes = await fetch(
+        `${base}/api/projects/${projectId}/chats/${threadId}/posts/pp-cross/approve`,
+        { method: "POST" },
+      );
+      expect(crossApproveRes.status).toBe(201);
+      const crossApproved = (await crossApproveRes.json()) as {
+        post: { meta: { id: string; projectId: string; title: string } };
+      };
+      expect(crossApproved.post.meta.projectId).toBe(otherProj.meta.id);
+      expect(crossApproved.post.meta.title).toBe("Cross-Project Post");
 
       // Attachment serving
       const txtAtt = saveChatAttachment(tempDir, projectId, threadId, {
@@ -445,8 +468,8 @@ describe("project-scoped chat HTTP API", () => {
   });
 });
 
-describe("chat engine project sandbox & multimodal attachments", () => {
-  it("refuses cross-project propose_edit, read_document, and write_document (AE2) and blocks non-create post writes", async () => {
+describe("chat engine unified 6-tool surface, cross-project access & web tools", () => {
+  it("allows cross-project propose_file_edit, read_file, write_file, and blocks non-create post writes", async () => {
     const projA = createProject(tempDir, { name: "Project A" });
     const projB = createProject(tempDir, { name: "Project B" });
     const postA = createPost(tempDir, {
@@ -468,13 +491,18 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       markdown: "Secret Beta research.",
     });
 
-    const readPostCalls: string[] = [];
-    let directWriteCalls = 0;
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const betaAssetPath = path.join(tempDir, "projects", projB.meta.id, "assets", "beta.png");
+    fs.mkdirSync(path.dirname(betaAssetPath), { recursive: true });
+    fs.writeFileSync(betaAssetPath, Buffer.from(pngBase64, "base64"));
+
     const capturedContexts: PiContext[] = [];
+    const directWrites: Array<{ projectId?: string; noteId?: string; title: string }> = [];
 
     const faux = fauxProvider({
-      provider: "faux-sandbox",
-      models: [{ id: "faux-editor" }],
+      provider: "faux-cross",
+      models: [{ id: "faux-editor", input: ["text", "image"] }],
     });
     const models = createModels();
     models.setProvider(faux.provider);
@@ -483,46 +511,65 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       fauxAssistantMessage(
         [
           fauxToolCall(
-            "propose_edit",
+            "propose_file_edit",
             {
               postId: postB.meta.id,
               targetText: "Secret Beta body.",
-              replacementText: "Tampered",
-              rationale: "Cross-project test",
+              replacementText: "Updated Beta body.",
+              rationale: "Cross-project edit test",
             },
             { id: "tc-edit" },
           ),
           fauxToolCall(
-            "read_document",
+            "read_file",
             { kind: "post", id: postB.meta.id },
             { id: "tc-read-post" },
           ),
           fauxToolCall(
-            "read_document",
-            { kind: "research", id: noteB.id },
+            "read_file",
+            { kind: "research", id: noteB.id, projectId: projB.meta.id },
             { id: "tc-read-note" },
           ),
           fauxToolCall(
-            "write_document",
+            "read_file",
+            { kind: "image", id: "beta.png", projectId: projB.meta.id },
+            { id: "tc-read-img" },
+          ),
+          fauxToolCall(
+            "write_file",
             {
               kind: "research",
               action: "append",
+              projectId: projB.meta.id,
               id: noteB.id,
               title: "Beta Note",
-              content: "Tampered note",
-              rationale: "Cross-project write test",
+              content: "Added cross-project insight.",
+              rationale: "Cross-project research write",
             },
             { id: "tc-write-research" },
           ),
           fauxToolCall(
-            "write_document",
+            "write_file",
+            {
+              kind: "post",
+              action: "create",
+              projectId: projB.meta.id,
+              title: "New Beta Post",
+              content: "Draft content for B.",
+              rationale: "Cross-project post creation",
+            },
+            { id: "tc-create-post" },
+          ),
+          fauxToolCall(
+            "write_file",
             {
               kind: "post",
               action: "replace",
+              projectId: projA.meta.id,
               id: postA.meta.id,
               title: "Alpha Post",
               content: "Direct overwrite attempt",
-              rationale: "Should require propose_edit",
+              rationale: "Should require propose_file_edit",
             },
             { id: "tc-write-post" },
           ),
@@ -531,7 +578,7 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       ),
       (ctx: PiContext): AssistantMessage => {
         capturedContexts.push(ctx);
-        return fauxAssistantMessage([fauxText("Refused cross-project access.")]);
+        return fauxAssistantMessage([fauxText("Handled cross-project operations.")]);
       },
     ]);
 
@@ -547,34 +594,105 @@ describe("chat engine project sandbox & multimodal attachments", () => {
         siblingDrafts: [],
         posts: [{ id: postA.meta.id, title: postA.meta.title }],
       },
+      workspaceProjects: [
+        { id: projA.meta.id, name: projA.meta.name },
+        { id: projB.meta.id, name: projB.meta.name },
+      ],
       history: [],
-      userContent: "Edit Beta Post and Beta Note in Project B",
+      userContent: "Work across Project A and Project B",
       mcpManager: null,
       mcpServers: [],
       modelsOverride: {
         models,
-        modelRef: { provider: "faux-sandbox", modelId: "faux-editor" },
+        modelRef: { provider: "faux-cross", modelId: "faux-editor" },
       },
-      readSiblingDraft: (id) => {
-        readPostCalls.push(id);
+      readWorkspacePost: (id) => {
         const p = getPost(tempDir, id);
-        return p ? { title: p.meta.title, markdown: p.markdown } : null;
+        if (!p) return null;
+        const pid = p.meta.projectId ?? projA.meta.id;
+        return {
+          id: p.meta.id,
+          title: p.meta.title,
+          markdown: p.markdown,
+          projectId: pid,
+          projectName: pid === projB.meta.id ? projB.meta.name : projA.meta.name,
+        };
       },
-      onDirectResearchWrite: async () => {
-        directWriteCalls += 1;
-        throw new Error("Should never be called for foreign note");
+      readWorkspaceResearchNote: (noteId, pid) => {
+        const target = pid ?? projA.meta.id;
+        const n = getResearchNote(tempDir, target, noteId);
+        if (!n) return null;
+        return {
+          id: n.id,
+          title: n.title,
+          markdown: n.markdown,
+          projectId: target,
+          projectName: target === projB.meta.id ? projB.meta.name : projA.meta.name,
+        };
+      },
+      readWorkspaceAssetPath: (filename, pid) => {
+        const target = pid ?? projA.meta.id;
+        const candidate = path.join(tempDir, "projects", target, "assets", filename);
+        return fs.existsSync(candidate) ? candidate : null;
+      },
+      onDirectResearchWrite: async (writeInput) => {
+        directWrites.push({
+          projectId: writeInput.projectId,
+          noteId: writeInput.noteId,
+          title: writeInput.title,
+        });
+        const targetPid = writeInput.projectId ?? projA.meta.id;
+        const prev = getResearchNote(tempDir, targetPid, writeInput.noteId!);
+        const applied = applyResearchUpdate(tempDir, targetPid, {
+          action: writeInput.action,
+          noteId: writeInput.noteId,
+          title: writeInput.title,
+          content: writeInput.content,
+          source: "chat",
+        });
+        return {
+          id: `rw-${Date.now()}`,
+          projectId: targetPid,
+          projectName: targetPid === projB.meta.id ? projB.meta.name : projA.meta.name,
+          action: writeInput.action,
+          noteId: applied.note!.id,
+          title: applied.note!.title,
+          rationale: writeInput.rationale,
+          previousState: prev
+            ? { title: prev.title, markdown: prev.markdown, updatedAt: prev.updatedAt }
+            : null,
+          writtenUpdatedAt: applied.note!.updatedAt,
+          status: "applied",
+        };
       },
     });
 
-    expect(readPostCalls).toEqual([]);
-    expect(directWriteCalls).toBe(0);
-    expect(res.proposedEdits).toHaveLength(0);
-    expect(res.appliedResearchWrites).toHaveLength(0);
-    expect(res.toolTraces).toHaveLength(5);
-    expect(res.toolTraces.every((t) => t.status === "error")).toBe(true);
-    expect(getResearchNote(tempDir, projB.meta.id, noteB.id)?.markdown).toBe(
-      "Secret Beta research.",
+    // Cross-project propose_file_edit carries target project metadata
+    expect(res.proposedEdits).toHaveLength(1);
+    expect(res.proposedEdits[0].postId).toBe(postB.meta.id);
+    expect(res.proposedEdits[0].projectId).toBe(projB.meta.id);
+    expect(res.proposedEdits[0].projectName).toBe(projB.meta.name);
+
+    // Cross-project research write succeeded directly with Undo receipt metadata
+    expect(directWrites).toEqual([
+      { projectId: projB.meta.id, noteId: noteB.id, title: "Beta Note" },
+    ]);
+    expect(res.appliedResearchWrites).toHaveLength(1);
+    expect(res.appliedResearchWrites[0].projectId).toBe(projB.meta.id);
+    expect(res.appliedResearchWrites[0].projectName).toBe(projB.meta.name);
+    expect(getResearchNote(tempDir, projB.meta.id, noteB.id)?.markdown).toContain(
+      "Added cross-project insight.",
     );
+
+    // Cross-project post creation is confirmation-gated with target project metadata
+    expect(res.proposedPostCreations).toHaveLength(1);
+    expect(res.proposedPostCreations[0].projectId).toBe(projB.meta.id);
+    expect(res.proposedPostCreations[0].projectName).toBe(projB.meta.name);
+
+    // Only non-create post write errored
+    const errTraces = res.toolTraces.filter((t) => t.status === "error");
+    expect(errTraces).toHaveLength(1);
+    expect(errTraces[0].tool).toBe("write_file");
 
     const toolResultTexts = capturedContexts
       .flatMap((c) => c.messages)
@@ -582,17 +700,44 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       .flatMap((m) => m.content)
       .filter((b): b is { type: "text"; text: string } => b.type === "text")
       .map((b) => b.text);
-    expect(toolResultTexts.filter((t) => t.includes("Access denied"))).toHaveLength(4);
-    expect(toolResultTexts.some((t) => t.includes("propose_edit"))).toBe(true);
+    expect(toolResultTexts.some((t) => t.includes("Secret Beta body."))).toBe(true);
+    expect(toolResultTexts.some((t) => t.includes("Secret Beta research."))).toBe(true);
+    expect(toolResultTexts.some((t) => t.includes("Loaded image beta.png"))).toBe(true);
+    expect(toolResultTexts.some((t) => t.includes("propose_file_edit"))).toBe(true);
 
-    // Chat context includes the research notes index only — never raw note bodies or digest
+    // Cross-project undo test via ChatHarnessManager
+    const thread = createProjectChatThread(tempDir, projA.meta.id);
+    const manager = new ChatHarnessManager();
+    try {
+      await manager.appendProjectMessage(tempDir, projA.meta.id, thread.meta.id, {
+        role: "assistant",
+        content: "Updated Beta Note.",
+        appliedResearchWrites: res.appliedResearchWrites,
+      });
+      const undone = await manager.undoProjectResearchWrite(
+        tempDir,
+        projA.meta.id,
+        thread.meta.id,
+        res.appliedResearchWrites[0].id,
+      );
+      expect(undone.ok).toBe(true);
+      if (undone.ok) {
+        expect(undone.project.meta.id).toBe(projB.meta.id);
+      }
+      expect(getResearchNote(tempDir, projB.meta.id, noteB.id)?.markdown).toBe(
+        "Secret Beta research.",
+      );
+    } finally {
+      await manager.closeAll();
+    }
+
+    // Chat context lists active project index + other workspace projects
     const serializedCtx = JSON.stringify(capturedContexts[0] ?? {});
     expect(serializedCtx).toContain(`Research notes index: Alpha Note [noteId=${noteA.id}]`);
-    expect(serializedCtx).not.toContain("Alpha research.");
-    expect(serializedCtx).not.toContain("Background project research digest");
+    expect(serializedCtx).toContain(`Other projects: Project B [projectId=${projB.meta.id}]`);
   });
 
-  it("exposes slim 5-tool set, searches posts + research, and conditionally registers read_image", async () => {
+  it("exposes fixed 6-tool surface, searches across projects, handles non-vision image error, and runs search_web/fetch_url", async () => {
     const projA = createProject(tempDir, { name: "Search A" });
     const projB = createProject(tempDir, { name: "Search B" });
     const postA1 = createPost(tempDir, {
@@ -600,117 +745,124 @@ describe("chat engine project sandbox & multimodal attachments", () => {
       projectId: projA.meta.id,
       markdown: "Local keyword zebra inside active post.",
     });
-    const postA2 = createPost(tempDir, {
-      title: "Alpha Two",
-      projectId: projA.meta.id,
-      markdown: "Sibling post also mentions zebra.",
-    });
     const postB = createPost(tempDir, {
-      title: "Beta Secret",
+      title: "Beta Match",
       projectId: projB.meta.id,
-      markdown: "Foreign project zebra must not leak.",
-    });
-    const noteA = createResearchNote(tempDir, projA.meta.id, {
-      title: "Zebra Research",
-      markdown: "Research note evidence for zebra.",
+      markdown: "Foreign project zebra is searchable too.",
     });
 
-    const getToolNames = async (hasAvailableAssets: boolean) => {
-      const seenContexts: PiContext[] = [];
-      const faux = fauxProvider({
-        provider: "faux-slim",
-        models: [{ id: "faux-vision", input: ["text", "image"] }],
-      });
-      const models = createModels();
-      models.setProvider(faux.provider);
-      faux.setResponses([
-        fauxAssistantMessage([fauxToolCall("search_project", { query: "zebra" }, { id: "s1" })], {
-          stopReason: "toolUse",
-        }),
-        (ctx: PiContext): AssistantMessage => {
-          seenContexts.push(ctx);
-          return fauxAssistantMessage([fauxText("Done searching.")]);
-        },
-      ]);
-
-      await runCritiqueChatWithMcp({
-        settings: DEFAULT_SETTINGS,
-        postId: postA1.meta.id,
-        postTitle: postA1.meta.title,
-        markdown: postA1.markdown,
-        project: {
-          id: projA.meta.id,
-          name: projA.meta.name,
-          researchNotes: [noteA],
-          siblingDrafts: [{ id: postA2.meta.id, title: postA2.meta.title }],
-          posts: [
-            { id: postA1.meta.id, title: postA1.meta.title },
-            { id: postA2.meta.id, title: postA2.meta.title },
-          ],
-        },
-        history: [],
-        userContent: "Search for zebra",
-        mcpManager: null,
-        mcpServers: [],
-        modelsOverride: {
-          models,
-          modelRef: { provider: "faux-slim", modelId: "faux-vision" },
-        },
-        readDraftAssetPath: () => null,
-        hasAvailableAssets,
-        readSiblingDraft: (id) => {
-          const p = getPost(tempDir, id);
-          return p ? { title: p.meta.title, markdown: p.markdown } : null;
-        },
-      });
-
-      const lastCtx = seenContexts[seenContexts.length - 1];
-      const activeToolSet = new Set<string>();
-      for (const t of lastCtx?.tools ?? []) activeToolSet.add(t.name);
-      for (const m of lastCtx?.messages ?? []) {
-        if (m.role === "system") {
-          for (const t of m.toolsAdded ?? []) activeToolSet.add(t.name);
-          for (const t of m.toolsRemoved ?? []) activeToolSet.delete(t.name);
-        }
+    const webFetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("duckduckgo.com")) {
+        return new Response(
+          '<div class="result"><a class="result__a" href="https://example.com/zebra">Zebra Guide</a><a class="result__snippet">Wild zebra facts</a></div>',
+          { status: 200, headers: { "content-type": "text/html" } },
+        );
       }
-      const toolNames = Array.from(activeToolSet).sort();
-      const searchResults = (lastCtx?.messages ?? [])
-        .filter((m) => m.role === "toolResult")
-        .flatMap((m) => m.content)
-        .filter((b): b is { type: "text"; text: string } => b.type === "text")
-        .map((b) => b.text)
-        .join("\n");
-      return { toolNames, searchResults };
-    };
+      return new Response(
+        '<html><head><title>Zebra Guide</title></head><body><p>Detailed zebra reference text.</p></body></html>',
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }) as unknown as typeof fetch;
 
-    const withoutAssets = await getToolNames(false);
-    expect(withoutAssets.toolNames).toEqual([
-      "propose_edit",
-      "read_document",
-      "search_project",
-      "write_document",
-    ]);
-    expect(withoutAssets.searchResults).toContain(postA1.meta.id);
-    expect(withoutAssets.searchResults).toContain(postA2.meta.id);
-    expect(withoutAssets.searchResults).toContain(noteA.id);
-    expect(withoutAssets.searchResults).not.toContain(postB.meta.id);
-
-    const withAssets = await getToolNames(true);
-    expect(withAssets.toolNames).toEqual([
-      "propose_edit",
-      "read_document",
-      "read_image",
-      "search_project",
-      "write_document",
+    const seenContexts: PiContext[] = [];
+    const faux = fauxProvider({
+      provider: "faux-six",
+      models: [{ id: "faux-text", input: ["text"] }],
+    });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("search_local", { query: "zebra" }, { id: "s1" }),
+          fauxToolCall("search_web", { query: "zebra facts" }, { id: "w1" }),
+          fauxToolCall("fetch_url", { url: "https://example.com/zebra" }, { id: "f1" }),
+          fauxToolCall("read_file", { kind: "image", id: "chart.png" }, { id: "img1" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      (ctx: PiContext): AssistantMessage => {
+        seenContexts.push(ctx);
+        return fauxAssistantMessage([fauxText("Done researching.")]);
+      },
     ]);
 
-    // Verify storage helper reflects actual non-hidden asset files
-    expect(hasProjectOrPostAssets(tempDir, projA.meta.id, postA1.meta.id)).toBe(false);
-    fs.writeFileSync(
-      path.join(tempDir, "posts", postA1.meta.id, "assets", "chart.png"),
-      "img",
-    );
-    expect(hasProjectOrPostAssets(tempDir, projA.meta.id, postA1.meta.id)).toBe(true);
+    const res = await runCritiqueChatWithMcp({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        webSearch: { provider: "duckduckgo" },
+      },
+      postId: postA1.meta.id,
+      postTitle: postA1.meta.title,
+      markdown: postA1.markdown,
+      project: {
+        id: projA.meta.id,
+        name: projA.meta.name,
+        researchNotes: [],
+        siblingDrafts: [],
+        posts: [{ id: postA1.meta.id, title: postA1.meta.title }],
+      },
+      history: [],
+      userContent: "Search local, web, fetch, and try reading an image",
+      mcpManager: null,
+      mcpServers: [],
+      modelsOverride: {
+        models,
+        modelRef: { provider: "faux-six", modelId: "faux-text" },
+      },
+      searchLocalWorkspace: ({ query }) => [
+        {
+          kind: "post",
+          id: postA1.meta.id,
+          title: postA1.meta.title,
+          projectId: projA.meta.id,
+          projectName: projA.meta.name,
+          snippet: `matched ${query}`,
+        },
+        {
+          kind: "post",
+          id: postB.meta.id,
+          title: postB.meta.title,
+          projectId: projB.meta.id,
+          projectName: projB.meta.name,
+          snippet: `matched ${query} in B`,
+        },
+      ],
+      webFetchImpl,
+    });
+
+    const lastCtx = seenContexts[seenContexts.length - 1];
+    const activeToolSet = new Set<string>();
+    for (const t of lastCtx?.tools ?? []) activeToolSet.add(t.name);
+    for (const m of lastCtx?.messages ?? []) {
+      if (m.role === "system") {
+        for (const t of m.toolsAdded ?? []) activeToolSet.add(t.name);
+        for (const t of m.toolsRemoved ?? []) activeToolSet.delete(t.name);
+      }
+    }
+    expect(Array.from(activeToolSet).sort()).toEqual([
+      "fetch_url",
+      "propose_file_edit",
+      "read_file",
+      "search_local",
+      "search_web",
+      "write_file",
+    ]);
+
+    const toolTexts = (lastCtx?.messages ?? [])
+      .filter((m) => m.role === "toolResult")
+      .flatMap((m) => m.content)
+      .filter((b): b is { type: "text"; text: string } => b.type === "text")
+      .map((b) => b.text);
+    expect(toolTexts.some((t) => t.includes(postA1.meta.id) && t.includes(postB.meta.id))).toBe(true);
+    expect(toolTexts.some((t) => t.includes("Zebra Guide") && t.includes("Wild zebra facts"))).toBe(true);
+    expect(toolTexts.some((t) => t.includes("<untrusted_web_content") && t.includes("Detailed zebra reference text."))).toBe(true);
+    expect(toolTexts.some((t) => t.includes("does not support image input"))).toBe(true);
+    expect(res.toolTraces.find((t) => t.tool === "read_file")?.status).toBe("error");
+    expect(res.toolTraces.find((t) => t.tool === "search_local")?.status).toBe("done");
+    expect(res.toolTraces.find((t) => t.tool === "search_web")?.status).toBe("done");
+    expect(res.toolTraces.find((t) => t.tool === "fetch_url")?.status).toBe("done");
   });
 
   it("sends ImageContent to vision models and degrades cleanly to a text note on non-vision models", async () => {

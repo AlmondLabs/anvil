@@ -1,5 +1,6 @@
 import type {
   VoiceProfile,
+  WebSearchSettings,
   WorkspaceSettings,
 } from "./types.ts";
 
@@ -23,6 +24,14 @@ export const DEFAULT_VOICE_PROFILE: VoiceProfile = {
 - Stay grounded in the writer's thesis and voice rather than lecturing the reader.`,
   excerpts: "",
   maxCompletionWords: 20,
+};
+
+export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
+  provider: "auto",
+  tavilyApiKey: "",
+  exaApiKey: "",
+  braveApiKey: "",
+  searxngUrl: "",
 };
 
 export const DEFAULT_SETTINGS: WorkspaceSettings = {
@@ -62,4 +71,5 @@ export const DEFAULT_SETTINGS: WorkspaceSettings = {
   coreTabPrompt: DEFAULT_CORE_TAB_PROMPT,
   voiceProfile: DEFAULT_VOICE_PROFILE,
   mcpServers: [],
+  webSearch: DEFAULT_WEB_SEARCH_SETTINGS,
 };

@@ -3,8 +3,11 @@ import type {
   McpServerConfig,
   SecretStatus,
   TabProviderKind,
+  WebSearchSecretProvider,
+  WebSearchSettings,
   WorkspaceSettings,
 } from "../shared/types.ts";
+import { DEFAULT_WEB_SEARCH_SETTINGS } from "../shared/defaults.ts";
 import { getSettings, saveSettings } from "./storage.ts";
 
 export interface SecretBackend {
@@ -45,6 +48,19 @@ export function providerSecretAccount(kind: TabProviderKind): string {
 export function mcpServerSecretAccount(serverId: string): string {
   return `mcp:${serverId}:token`;
 }
+
+export function webSearchSecretAccount(provider: WebSearchSecretProvider): string {
+  return `web-search:${provider}`;
+}
+
+const WEB_SEARCH_SECRET_FIELDS: ReadonlyArray<{
+  provider: WebSearchSecretProvider;
+  field: "tavilyApiKey" | "exaApiKey" | "braveApiKey";
+}> = [
+  { provider: "tavily", field: "tavilyApiKey" },
+  { provider: "exa", field: "exaApiKey" },
+  { provider: "brave", field: "braveApiKey" },
+];
 
 function isNotFoundError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -142,6 +158,16 @@ export function stripSettingsSecrets(
       ...s,
       bearerToken: "",
     })),
+    ...(settings.webSearch
+      ? {
+          webSearch: {
+            ...settings.webSearch,
+            tavilyApiKey: "",
+            exaApiKey: "",
+            braveApiKey: "",
+          },
+        }
+      : {}),
   };
 }
 
@@ -158,10 +184,15 @@ function buildSecretStatus(
   for (const [kind, cfg] of Object.entries(resolved.providerConfigs)) {
     providers[kind] = Boolean(providers[kind] || cfg.apiKey?.trim());
   }
+  const webSearch: Partial<Record<WebSearchSecretProvider, boolean>> = {};
+  for (const { provider, field } of WEB_SEARCH_SECRET_FIELDS) {
+    webSearch[provider] = Boolean(resolved.webSearch?.[field]?.trim());
+  }
   return {
     backend,
     providers,
     mcpServers,
+    webSearch,
   };
 }
 
@@ -205,6 +236,15 @@ export async function loadSettingsWithSecrets(
         migrated = true;
       }
     }
+    if (disk.webSearch) {
+      for (const { provider, field } of WEB_SEARCH_SECRET_FIELDS) {
+        const diskKey = disk.webSearch[field]?.trim();
+        if (diskKey) {
+          await secrets.set(webSearchSecretAccount(provider), diskKey);
+          migrated = true;
+        }
+      }
+    }
     if (migrated) {
       saveSettings(dataDir, stripSettingsSecrets(disk));
     }
@@ -230,6 +270,15 @@ export async function loadSettingsWithSecrets(
       const token = await secrets.get(mcpServerSecretAccount(server.id));
       server.bearerToken = token ?? "";
     }
+    const resolvedWebSearch: WebSearchSettings = {
+      ...DEFAULT_WEB_SEARCH_SETTINGS,
+      ...resolved.webSearch,
+    };
+    for (const { provider, field } of WEB_SEARCH_SECRET_FIELDS) {
+      const key = await secrets.get(webSearchSecretAccount(provider));
+      resolvedWebSearch[field] = key ?? "";
+    }
+    resolved.webSearch = resolvedWebSearch;
 
     return {
       resolved,
@@ -287,6 +336,16 @@ export async function saveSettingsWithSecrets(
       }
     }
 
+    // Write newly supplied non-empty web search API keys.
+    if (patch.webSearch) {
+      for (const { provider, field } of WEB_SEARCH_SECRET_FIELDS) {
+        const nextKey = patch.webSearch[field];
+        if (typeof nextKey === "string" && nextKey.trim().length > 0) {
+          await secrets.set(webSearchSecretAccount(provider), nextKey.trim());
+        }
+      }
+    }
+
     // Explicitly delete cleared secrets.
     if (clearSecrets?.providers) {
       for (const kind of clearSecrets.providers) {
@@ -298,9 +357,25 @@ export async function saveSettingsWithSecrets(
         await secrets.delete(mcpServerSecretAccount(serverId));
       }
     }
+    if (clearSecrets?.webSearch) {
+      for (const provider of clearSecrets.webSearch) {
+        await secrets.delete(webSearchSecretAccount(provider));
+      }
+    }
 
     const sanitizedServers: McpServerConfig[] | undefined = Array.isArray(patch.mcpServers)
       ? patch.mcpServers.map((s) => ({ ...s, bearerToken: "" }))
+      : undefined;
+
+    const sanitizedWebSearch: WebSearchSettings | undefined = patch.webSearch
+      ? {
+          ...DEFAULT_WEB_SEARCH_SETTINGS,
+          ...currentDisk.webSearch,
+          ...patch.webSearch,
+          tavilyApiKey: "",
+          exaApiKey: "",
+          braveApiKey: "",
+        }
       : undefined;
 
     const sanitizedProviderConfigs: WorkspaceSettings["providerConfigs"] | undefined =
@@ -321,6 +396,7 @@ export async function saveSettingsWithSecrets(
       ...patch,
       ...(sanitizedProviderConfigs ? { providerConfigs: sanitizedProviderConfigs } : {}),
       ...(sanitizedServers ? { mcpServers: sanitizedServers } : {}),
+      ...(sanitizedWebSearch ? { webSearch: sanitizedWebSearch } : {}),
     };
     saveSettings(dataDir, sanitizedPatch);
     return loadSettingsWithSecrets(dataDir, secrets);
@@ -370,10 +446,26 @@ export async function saveSettingsWithSecrets(
         clearedMcpIds.has(s.id) ? { ...s, bearerToken: "" } : s,
       );
 
+  const clearedWebSearch = new Set(clearSecrets?.webSearch ?? []);
+  const nextWebSearch: WebSearchSettings = {
+    ...DEFAULT_WEB_SEARCH_SETTINGS,
+    ...currentDisk.webSearch,
+    ...patch.webSearch,
+  };
+  for (const { provider, field } of WEB_SEARCH_SECRET_FIELDS) {
+    if (clearedWebSearch.has(provider)) {
+      nextWebSearch[field] = "";
+    } else {
+      const incomingKey = patch.webSearch?.[field]?.trim();
+      nextWebSearch[field] = incomingKey || currentDisk.webSearch?.[field] || "";
+    }
+  }
+
   saveSettings(dataDir, {
     ...patch,
     providerConfigs: nextProviderConfigs,
     mcpServers: nextMcpServers,
+    webSearch: nextWebSearch,
   });
   return loadSettingsWithSecrets(dataDir, secrets);
 }

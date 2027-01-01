@@ -497,7 +497,7 @@ describe("tab-engine", () => {
     }
   });
 
-  it("runs durable pi-ai chat with structured propose_edit/propose_research_update and MCP approval gating", async () => {
+  it("runs durable pi-ai chat with structured propose_file_edit/write_file and MCP approval gating", async () => {
     const calledTools: string[] = [];
     const fakeMcp = {
       discoverAllTools: async () => ({
@@ -571,7 +571,7 @@ describe("tab-engine", () => {
           fauxToolCall("srv__search", { q: "thesis" }, { id: "tc1" }),
           fauxToolCall("srv__delete_note", { id: "n1" }, { id: "tc2" }),
           fauxToolCall(
-            "propose_edit",
+            "propose_file_edit",
             {
               targetText: "Body",
               replacementText: "Sharper body",
@@ -580,7 +580,7 @@ describe("tab-engine", () => {
             { id: "tc3" },
           ),
           fauxToolCall(
-            "write_document",
+            "write_file",
             {
               kind: "research",
               action: "create",
@@ -624,6 +624,12 @@ describe("tab-engine", () => {
       settings,
       postTitle: "Test",
       markdown: "Body",
+      project: {
+        id: "proj-test",
+        name: "Test Project",
+        researchNotes: [],
+        siblingDrafts: [],
+      },
       history: [],
       userContent: "Search, refine, and clean up",
       mcpManager: fakeMcp,
@@ -637,7 +643,7 @@ describe("tab-engine", () => {
 
     expect(calledTools).toEqual(["search"]);
     expect(res.toolTraces.map((t) => t.tool)).toContain("search");
-    expect(res.toolTraces.map((t) => t.tool)).toContain("propose_edit");
+    expect(res.toolTraces.map((t) => t.tool)).toContain("propose_file_edit");
     expect(res.toolTraces.every((t) => t.status === "done")).toBe(true);
     expect(events.some((e) => e.type === "tool_trace_update")).toBe(true);
     expect(res.proposedToolCalls).toHaveLength(1);

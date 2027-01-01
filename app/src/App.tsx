@@ -85,6 +85,7 @@ export function App() {
 
   const editorRef = useRef<RichEditorHandle | null>(null);
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
+  const proposalOriginRef = useRef<Map<string, { projectId: string; threadId: string }>>(new Map());
   const lastExternalRevisionRef = useRef(ws.externalDocRevision);
   const pendingFocusPostIdRef = useRef<string | null>(null);
   const [focusResearchNoteId, setFocusResearchNoteId] = useState<string | null>(
@@ -244,6 +245,12 @@ export function App() {
   const handlePreviewChatEdit = (edit: ProposedEdit): boolean => {
     const targetPostId = edit.postId || ws.activePost?.meta.id;
     if (!targetPostId) return false;
+    if (ws.activeChatThread) {
+      proposalOriginRef.current.set(edit.id, {
+        projectId: ws.activeChatThread.meta.projectId,
+        threadId: ws.activeChatThread.meta.id,
+      });
+    }
     if (ws.activeView.kind !== "post" || ws.activePost?.meta.id !== targetPostId) {
       void ws.handleSelectPost(targetPostId).then(() => {
         setTimeout(() => {
@@ -856,9 +863,16 @@ export function App() {
                     onMlxStarting={() => void ws.refreshMlxStatus()}
                     onTabError={ws.handleTabError}
                     onTabSuccess={ws.handleTabSuccess}
-                    onChatEditResolved={(chatEditId, status) =>
-                      void ws.handleUpdateChatProposalStatus(chatEditId, status)
-                    }
+                    onChatEditResolved={(chatEditId, status) => {
+                      const origin = proposalOriginRef.current.get(chatEditId);
+                      proposalOriginRef.current.delete(chatEditId);
+                      void ws.handleUpdateChatProposalStatus(
+                        chatEditId,
+                        status,
+                        undefined,
+                        origin,
+                      );
+                    }}
                   />
                 </div>
               )}
@@ -894,6 +908,8 @@ export function App() {
                         }
                 }
                 projectResearchNotes={viewProject?.researchNotes ?? []}
+                projects={ws.projects}
+                projectBundles={ws.projectBundles}
                 messages={ws.activeChatThread?.messages ?? []}
                 sending={ws.sendingChat}
                 streamingReply={ws.streamingReply}

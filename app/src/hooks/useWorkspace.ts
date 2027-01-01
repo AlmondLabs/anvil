@@ -1645,6 +1645,11 @@ export function useWorkspace() {
       });
       if (result.usage) setChatUsage(result.usage);
       applyResearchSyncAfterWrite(projectId, result.project);
+      for (const w of result.assistantMessage.appliedResearchWrites ?? []) {
+        if (w.projectId && w.projectId !== projectId) {
+          void refreshProjectBundle(w.projectId);
+        }
+      }
     } catch (err) {
       if ((err as { name?: string })?.name !== "AbortError" && activeStreamIdRef.current === streamId) {
         reportError("Chat request failed", err);
@@ -1706,6 +1711,11 @@ export function useWorkspace() {
       );
       if (result.usage) setChatUsage(result.usage);
       applyResearchSyncAfterWrite(projectId, result.project);
+      for (const w of result.assistantMessage.appliedResearchWrites ?? []) {
+        if (w.projectId && w.projectId !== projectId) {
+          void refreshProjectBundle(w.projectId);
+        }
+      }
     } catch (err) {
       if ((err as { name?: string })?.name !== "AbortError" && activeStreamIdRef.current === streamId) {
         reportError("Retry failed", err);
@@ -1767,10 +1777,11 @@ export function useWorkspace() {
     proposalId: string,
     status: "pending" | "accepted" | "rejected" | "applied" | "dismissed",
     appliedTarget?: { projectId: string; noteId?: string },
+    origin?: { projectId: string; threadId: string },
   ) => {
-    if (!activeChatThread) return;
-    const projectId = activeChatThread.meta.projectId;
-    const threadId = activeChatThread.meta.id;
+    const projectId = origin?.projectId ?? activeChatThread?.meta.projectId;
+    const threadId = origin?.threadId ?? activeChatThread?.meta.id;
+    if (!projectId || !threadId) return;
     try {
       const { messages } = await apiUpdateProjectChatProposal(
         projectId,
@@ -1803,6 +1814,9 @@ export function useWorkspace() {
       );
       const updatedList = await apiListPosts();
       setPosts(updatedList);
+      if (post.meta.projectId) {
+        void refreshProjectBundle(post.meta.projectId);
+      }
       showToast(`Created "${post.meta.title}"`);
       return post;
     } catch (err) {
@@ -1822,13 +1836,14 @@ export function useWorkspace() {
         threadId,
         writeId,
       );
+      const targetProjectId = res.project.meta.id;
       setActiveChatThread((prev) =>
         prev && prev.meta.id === threadId ? { ...prev, messages: res.messages } : prev,
       );
-      setProjectBundles((prev) => ({ ...prev, [projectId]: res.project }));
-      if (activeView.kind === "research" && activeView.projectId === projectId) {
+      setProjectBundles((prev) => ({ ...prev, [targetProjectId]: res.project }));
+      if (activeView.kind === "research" && activeView.projectId === targetProjectId) {
         if (res.note === null) {
-          await handleEnterProject(projectId);
+          await handleEnterProject(targetProjectId);
         } else if (res.note && activeNote?.id === res.note.id) {
           setActiveNote(res.note);
         }

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
-import { DEFAULT_SETTINGS } from "../shared/defaults.ts";
+import { DEFAULT_SETTINGS, DEFAULT_WEB_SEARCH_SETTINGS } from "../shared/defaults.ts";
 import { estimateResearchNoteTokens } from "../shared/research-context.ts";
 import {
   INBOX_PROJECT_ID,
@@ -32,6 +32,8 @@ import {
   type TrajectorySettleEntry,
   type TrajectorySettleInput,
   type VoiceProfile,
+  type WebSearchProvider,
+  type WebSearchSettings,
   type WorkspaceSettings,
 } from "../shared/types.ts";
 
@@ -2001,6 +2003,29 @@ function mergeSettings(raw: Partial<WorkspaceSettings>): WorkspaceSettings {
             Boolean(s && typeof s.id === "string" && typeof s.name === "string"),
         )
       : structuredClone(DEFAULT_SETTINGS.mcpServers),
+    webSearch: (() => {
+      const validProviders = new Set<WebSearchProvider>([
+        "auto",
+        "duckduckgo",
+        "tavily",
+        "exa",
+        "brave",
+        "searxng",
+      ]);
+      const ws = raw.webSearch;
+      const provider: WebSearchProvider =
+        ws && typeof ws.provider === "string" && validProviders.has(ws.provider as WebSearchProvider)
+          ? (ws.provider as WebSearchProvider)
+          : DEFAULT_WEB_SEARCH_SETTINGS.provider;
+      const normalized: WebSearchSettings = {
+        provider,
+        tavilyApiKey: typeof ws?.tavilyApiKey === "string" ? ws.tavilyApiKey.trim() : "",
+        exaApiKey: typeof ws?.exaApiKey === "string" ? ws.exaApiKey.trim() : "",
+        braveApiKey: typeof ws?.braveApiKey === "string" ? ws.braveApiKey.trim() : "",
+        searxngUrl: typeof ws?.searxngUrl === "string" ? ws.searxngUrl.trim() : "",
+      };
+      return normalized;
+    })(),
   };
 }
 
@@ -2089,6 +2114,15 @@ export function saveSettings(
       ...current.voiceProfile,
       ...next.voiceProfile,
     },
+    ...(next.webSearch || current.webSearch
+      ? {
+          webSearch: {
+            ...DEFAULT_WEB_SEARCH_SETTINGS,
+            ...current.webSearch,
+            ...next.webSearch,
+          },
+        }
+      : {}),
   });
   const filePath = settingsPath(dataDir);
   fs.writeFileSync(filePath, `${JSON.stringify(merged, null, 2)}\n`, {
